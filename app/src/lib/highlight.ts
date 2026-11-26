@@ -5,25 +5,25 @@ let highlighterPromise: Promise<HighlighterCore> | null = null;
 const THEME = "github-dark-default";
 
 const LANG_LOADERS: Record<string, () => Promise<{ default: LanguageRegistration[] }>> = {
-  typescript: () => import("@shikijs/langs/typescript"),
-  javascript: () => import("@shikijs/langs/javascript"),
-  tsx: () => import("@shikijs/langs/tsx"),
-  jsx: () => import("@shikijs/langs/jsx"),
-  rust: () => import("@shikijs/langs/rust"),
-  lua: () => import("@shikijs/langs/lua"),
-  python: () => import("@shikijs/langs/python"),
-  bash: () => import("@shikijs/langs/bash"),
-  json: () => import("@shikijs/langs/json"),
-  toml: () => import("@shikijs/langs/toml"),
-  yaml: () => import("@shikijs/langs/yaml"),
-  markdown: () => import("@shikijs/langs/markdown"),
-  html: () => import("@shikijs/langs/html"),
-  css: () => import("@shikijs/langs/css"),
-  sql: () => import("@shikijs/langs/sql"),
-  diff: () => import("@shikijs/langs/diff"),
-  go: () => import("@shikijs/langs/go"),
-  c: () => import("@shikijs/langs/c"),
-  cpp: () => import("@shikijs/langs/cpp"),
+  typescript: () => import("shiki/dist/langs/typescript.mjs"),
+  javascript: () => import("shiki/dist/langs/javascript.mjs"),
+  tsx: () => import("shiki/dist/langs/tsx.mjs"),
+  jsx: () => import("shiki/dist/langs/jsx.mjs"),
+  rust: () => import("shiki/dist/langs/rust.mjs"),
+  lua: () => import("shiki/dist/langs/lua.mjs"),
+  python: () => import("shiki/dist/langs/python.mjs"),
+  bash: () => import("shiki/dist/langs/bash.mjs"),
+  json: () => import("shiki/dist/langs/json.mjs"),
+  toml: () => import("shiki/dist/langs/toml.mjs"),
+  yaml: () => import("shiki/dist/langs/yaml.mjs"),
+  markdown: () => import("shiki/dist/langs/markdown.mjs"),
+  html: () => import("shiki/dist/langs/html.mjs"),
+  css: () => import("shiki/dist/langs/css.mjs"),
+  sql: () => import("shiki/dist/langs/sql.mjs"),
+  diff: () => import("shiki/dist/langs/diff.mjs"),
+  go: () => import("shiki/dist/langs/go.mjs"),
+  c: () => import("shiki/dist/langs/c.mjs"),
+  cpp: () => import("shiki/dist/langs/cpp.mjs"),
 };
 
 const LANG_ALIASES: Record<string, string> = {
@@ -49,7 +49,7 @@ async function getHighlighter(): Promise<HighlighterCore> {
       const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, theme] = await Promise.all([
         import("shiki/core"),
         import("shiki/engine/javascript"),
-        import("@shikijs/themes/github-dark-default"),
+        import("shiki/dist/themes/github-dark-default.mjs"),
       ]);
       return createHighlighterCore({
         themes: [theme.default],

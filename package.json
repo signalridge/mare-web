@@ -1,0 +1,25 @@
+{
+  "name": "mare-web-workspace",
+  "private": true,
+  "workspaces": [
+    "app",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run --cwd app dev",
+    "build": "bun run --cwd app build",
+    "check": "bun run --filter '*' check",
+    "test": "bun run --sequential --filter '*' test",
+    "smoke": "bun run scripts/smoke.ts",
+    "e2e": "bun run scripts/e2e.ts"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.13",
+    "@happy-dom/global-registrator": "^20.0.11",
+    "@types/bun": "latest",
+    "babel-preset-solid": "^1.9.19",
+    "happy-dom": "^20.11.1",
+    "playwright": "^1.65.1",
+    "typescript": "^5.9.3"
+  }
+}

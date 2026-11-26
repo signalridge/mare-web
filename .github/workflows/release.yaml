@@ -1,5 +1,5 @@
 # mare installs packages straight from git, so the built UI has to live in the
-# tagged tree. main keeps sources only; this job commits plugins/web/dist on the
+# tagged tree. main keeps sources only; this job commits plugins/web-ui/dist on the
 # `release` branch and tags that commit vX.Y.Z (what `version = "^x"` resolves).
 name: release
 on:
@@ -17,8 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile && bun run check && bun run build
-        working-directory: app
+      - run: bun install --frozen-lockfile && bun run check && bun run test && bun run build
       - name: Commit build on release branch and tag it
         env:
           VERSION: ${{ inputs.version }}
@@ -27,7 +26,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           src=$(git rev-parse HEAD)
           git switch -C release
-          git add -f plugins/web/dist
+          git add -f plugins/web-ui/dist
           git commit -m "release v$VERSION (built from $src)"
           git tag "v$VERSION"
           git push -f origin release "v$VERSION"

@@ -1,0 +1,25 @@
+{
+  "name": "@mare-web/node-renderer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "bun test --conditions=browser --preload ../../app/test/solid-jsx.ts --preload ../../app/test/happydom.ts ./src ./test"
+  },
+  "dependencies": {
+    "diff": "^9.0.0",
+    "marked": "^18.3.0",
+    "shiki": "^4.6.0",
+    "solid-js": "^1.9.20"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^20.0.11",
+    "@types/bun": "latest",
+    "happy-dom": "^20.11.1",
+    "typescript": "^5.9.3"
+  }
+}

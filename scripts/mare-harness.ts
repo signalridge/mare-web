@@ -10,9 +10,9 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const APP_DIR = resolve(import.meta.dir, "..");
-export const REPO_ROOT = resolve(APP_DIR, "..");
-export const DIST_INDEX = join(REPO_ROOT, "plugins/web/dist/index.html");
+export const REPO_ROOT = resolve(import.meta.dir, "..");
+export const APP_DIR = join(REPO_ROOT, "app");
+export const DIST_INDEX = join(REPO_ROOT, "plugins/web-ui/dist/index.html");
 
 export interface MareTestHarness {
   workDir: string;
