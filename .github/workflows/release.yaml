@@ -1,0 +1,34 @@
+# mare installs packages straight from git, so the built UI has to live in the
+# tagged tree. main keeps sources only; this job commits plugins/web/dist on the
+# `release` branch and tags that commit vX.Y.Z (what `version = "^x"` resolves).
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the v prefix, e.g. 0.1.0"
+        required: true
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json}
+      - run: npm ci && npm run check && npm run build
+        working-directory: app
+      - name: Commit build on release branch and tag it
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          src=$(git rev-parse HEAD)
+          git switch -C release
+          git add -f plugins/web/dist
+          git commit -m "release v$VERSION (built from $src)"
+          git tag "v$VERSION"
+          git push -f origin release "v$VERSION"
