@@ -1,7 +1,8 @@
 import { Collapsible } from "@kobalte/core/collapsible";
-import { NodeView } from "@mare-web/node-renderer";
+import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import type { MarkdownPresentationSnapshot } from "../rpc/types";
 import type { AssistantBlock, TimelineEntry } from "../state/timeline";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
@@ -37,7 +38,44 @@ export function ReasoningBlock(props: { text: string; streaming: boolean; durati
   );
 }
 
-function AssistantEntry(props: { entry: Extract<TimelineEntry, { kind: "assistant" }> }) {
+function PresentedTextBlock(props: {
+  documentId: string;
+  text: string;
+  streaming: boolean;
+  widthCols?: number;
+  presentation?: MarkdownPresentationSnapshot;
+  onRequestPresentation?: (documentId: string, source: string) => void;
+}) {
+  createEffect(() => {
+    if (!props.streaming && props.text && props.onRequestPresentation) {
+      props.onRequestPresentation(props.documentId, props.text);
+    }
+  });
+
+  const activeNode = () => {
+    const snap = props.presentation;
+    if (!snap || props.streaming || !snap.enhanced || snap.source !== props.text || !snap.node) {
+      return null;
+    }
+    return snap.node as WireNode;
+  };
+
+  return (
+    <Show
+      when={activeNode()}
+      fallback={<Markdown text={props.text} streaming={props.streaming} />}
+    >
+      {(node) => <NodeView node={node()} widthCols={props.widthCols} />}
+    </Show>
+  );
+}
+
+function AssistantEntry(props: {
+  entry: Extract<TimelineEntry, { kind: "assistant" }>;
+  widthCols?: number;
+  presentations?: Record<string, MarkdownPresentationSnapshot>;
+  onRequestPresentation?: (documentId: string, source: string) => void;
+}) {
   return (
     <div class="msg-assistant" data-entry-kind="assistant">
       <div class="msg-assistant-header">
@@ -50,7 +88,7 @@ function AssistantEntry(props: { entry: Extract<TimelineEntry, { kind: "assistan
         </Show>
       </div>
       <For each={props.entry.blocks}>
-        {(blk: AssistantBlock) => (
+        {(blk: AssistantBlock, idx) => (
           <Switch>
             <Match when={blk.type === "reasoning"}>
               {(() => {
@@ -65,10 +103,19 @@ function AssistantEntry(props: { entry: Extract<TimelineEntry, { kind: "assistan
               })()}
             </Match>
             <Match when={blk.type === "text"}>
-              <Markdown
-                text={(blk as Extract<AssistantBlock, { type: "text" }>).text}
-                streaming={props.entry.streaming}
-              />
+              {(() => {
+                const docId = `${props.entry.id}:text:${idx()}`;
+                return (
+                  <PresentedTextBlock
+                    documentId={docId}
+                    text={(blk as Extract<AssistantBlock, { type: "text" }>).text}
+                    streaming={props.entry.streaming}
+                    widthCols={props.widthCols}
+                    presentation={props.presentations?.[docId]}
+                    onRequestPresentation={props.onRequestPresentation}
+                  />
+                );
+              })()}
             </Match>
             <Match when={blk.type === "tool_call"}>
               <ToolCard tool={blk as Extract<AssistantBlock, { type: "tool_call" }>} />
@@ -83,7 +130,12 @@ function AssistantEntry(props: { entry: Extract<TimelineEntry, { kind: "assistan
   );
 }
 
-function TimelineEntryView(props: { entry: TimelineEntry; widthCols?: number }) {
+function TimelineEntryView(props: {
+  entry: TimelineEntry;
+  widthCols?: number;
+  presentations?: Record<string, MarkdownPresentationSnapshot>;
+  onRequestPresentation?: (documentId: string, source: string) => void;
+}) {
   return (
     <Switch>
       <Match when={props.entry.kind === "user"}>
@@ -115,7 +167,12 @@ function TimelineEntryView(props: { entry: TimelineEntry; widthCols?: number }) 
         })()}
       </Match>
       <Match when={props.entry.kind === "assistant"}>
-        <AssistantEntry entry={props.entry as Extract<TimelineEntry, { kind: "assistant" }>} />
+        <AssistantEntry
+          entry={props.entry as Extract<TimelineEntry, { kind: "assistant" }>}
+          widthCols={props.widthCols}
+          presentations={props.presentations}
+          onRequestPresentation={props.onRequestPresentation}
+        />
       </Match>
       <Match when={props.entry.kind === "tool_call"}>
         <ToolCard tool={(props.entry as Extract<TimelineEntry, { kind: "tool_call" }>).tool} />
@@ -168,7 +225,13 @@ function TimelineEntryView(props: { entry: TimelineEntry; widthCols?: number }) 
   );
 }
 
-export function Timeline(props: { entries: TimelineEntry[]; loading?: boolean; widthCols?: number }) {
+export function Timeline(props: {
+  entries: TimelineEntry[];
+  loading?: boolean;
+  widthCols?: number;
+  presentations?: Record<string, MarkdownPresentationSnapshot>;
+  onRequestPresentation?: (documentId: string, source: string) => void;
+}) {
   let scrollRef!: HTMLDivElement;
   const [stickBottom, setStickBottom] = createSignal(true);
 
@@ -242,7 +305,16 @@ export function Timeline(props: { entries: TimelineEntry[]; loading?: boolean; w
                       transform: `translateY(${vRow.start}px)`,
                     }}
                   >
-                    <Show when={entry()}>{(e) => <TimelineEntryView entry={e()} widthCols={props.widthCols} />}</Show>
+                    <Show when={entry()}>
+                      {(e) => (
+                        <TimelineEntryView
+                          entry={e()}
+                          widthCols={props.widthCols}
+                          presentations={props.presentations}
+                          onRequestPresentation={props.onRequestPresentation}
+                        />
+                      )}
+                    </Show>
                   </div>
                 );
               }}

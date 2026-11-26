@@ -438,4 +438,30 @@ describe("Plugin UI surfaces (W3)", () => {
       { context: "workflow", action: "workflow.next" },
     ]);
   });
+
+  test("renders presented_markdown fenced diagram image via @mare-web/node-renderer (W6)", () => {
+    const source = "Intro\n\n```mermaid\ngraph LR\nA-->B\n```";
+    const root = mount(() => (
+      <Markdown
+        text={source}
+        presentedBlocks={[
+          {
+            start: 7,
+            end: source.length,
+            node: {
+              type: "image",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+              image_id: 99,
+            },
+          },
+        ]}
+        renderNode={(n) =>
+          typeof n === "object" && n && "data" in n ? (
+            <img src={`data:image/png;base64,${(n as any).data}`} />
+          ) : null
+        }
+      />
+    ));
+    expect(root.querySelector('[data-component="presented-block"] img')).not.toBeNull();
+  });
 });

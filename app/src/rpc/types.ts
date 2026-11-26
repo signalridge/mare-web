@@ -435,6 +435,28 @@ export interface KeymapSnapshot {
   contexts?: Array<{ name: string; bindable: boolean; chain: string[]; core: boolean; parents: string[] }>;
 }
 
+export interface MarkdownPresenterInfo {
+  language: string;
+  preview: boolean;
+  requires_artifact_images: boolean;
+  timeout_ms: number;
+}
+
+export interface MarkdownPresentationSnapshot {
+  document_id: string;
+  source: string;
+  revision: number;
+  render_seq: number;
+  session_id?: string | null;
+  session_epoch?: string | null;
+  pending: number;
+  enhanced: boolean;
+  supports_artifact_images?: boolean;
+  diagnostic?: string | null;
+  node: unknown;
+  expanded_node?: unknown;
+}
+
 export interface UiQuestionItem {
   id?: string;
   header?: string;

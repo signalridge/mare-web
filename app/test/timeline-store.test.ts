@@ -324,7 +324,12 @@ describe("createMareStore baseline + callbacks", () => {
                 },
               },
             });
-          } else if (msg.method === "session.list" || msg.method === "llm.list_models" || msg.method === "commands.list") {
+          } else if (
+            msg.method === "session.list" ||
+            msg.method === "llm.list_models" ||
+            msg.method === "commands.list" ||
+            msg.method === "ui.list_markdown_presenters"
+          ) {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
           } else if (msg.method === "status.get") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } });
@@ -580,6 +585,41 @@ describe("createMareStore baseline + callbacks", () => {
             });
           } else if (msg.method === "ui.invalidate") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: {} });
+          } else if (msg.method === "ui.list_markdown_presenters") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [{ language: "mermaid", preview: true, requires_artifact_images: false, timeout_ms: 3000 }],
+              },
+            });
+          } else if (msg.method === "ui.render_markdown") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                document_id: msg.params?.document_id,
+                source: msg.params?.source,
+                revision: 1,
+                render_seq: 1,
+                pending: 0,
+                enhanced: true,
+                node: {
+                  type: "presented_markdown",
+                  text: msg.params?.source,
+                  blocks: [
+                    {
+                      start: 7,
+                      node: {
+                        type: "image",
+                        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                        image_id: 1,
+                      },
+                    },
+                  ],
+                },
+              },
+            });
           } else if (msg.method === "session.list_items") {
             ws.emit({
               jsonrpc: "2.0",
@@ -605,9 +645,27 @@ describe("createMareStore baseline + callbacks", () => {
         supports_images: true,
         supports_artifact_images: false,
       });
-      await Bun.sleep(10);
+      const mdSource = "Intro\n\n```mermaid\ngraph LR\nA-->B\n```";
+      await store.requestMarkdownPresentation("doc-m1", mdSource);
+      await Bun.sleep(15);
       clearInterval(responder);
       expect(sentAll.some((m) => m.method === "ui.invalidate" && m.params?.viewport?.width === 110)).toBe(true);
+      expect(store.markdownPresentations()["doc-m1"]?.enhanced).toBe(true);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.markdown_changed",
+        params: {
+          document_id: "doc-m1",
+          source: mdSource,
+          revision: 2,
+          render_seq: 2,
+          pending: 0,
+          enhanced: true,
+          node: { type: "span", text: "Updated mermaid node" },
+        },
+      });
+      await Bun.sleep(10);
+      expect((store.markdownPresentations()["doc-m1"]?.node as any)?.text).toBe("Updated mermaid node");
 
       store.stop();
       cleanup();

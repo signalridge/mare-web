@@ -11,6 +11,8 @@ import type {
   InitializeResult,
   KeymapSnapshot,
   LiveSession,
+  MarkdownPresentationSnapshot,
+  MarkdownPresenterInfo,
   McpElicitationParams,
   ModelInfo,
   QueuedInput,
@@ -144,12 +146,17 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [overlay, setOverlay] = createSignal<UiOverlayParams | null>(null);
   const [uiResponder, setUiResponder] = createSignal(true);
   const [viewport, setViewport] = createSignal<UiViewport>(measureViewport(null));
+  const [markdownPresenters, setMarkdownPresenters] = createSignal<MarkdownPresenterInfo[]>([]);
+  const [markdownPresentations, setMarkdownPresentations] = createSignal<
+    Record<string, MarkdownPresentationSnapshot>
+  >({});
 
   const [pendingApprovals, setPendingApprovals] = createSignal<PendingApproval[]>([]);
   const [pendingDialogs, setPendingDialogs] = createSignal<PendingDialog[]>([]);
   const [toasts, setToasts] = createSignal<ToastNotice[]>([]);
 
   let nextToastId = 1;
+  const requestedPresentationKeys = new Set<string>();
   let lastSeq: number | null = null;
   let subscribedEpoch: string | null = null;
   let hydratingBaseline = false;
@@ -362,6 +369,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   rpc.onNotification<UiStatusParams>("ui.status", upsertStatusSegment);
 
   rpc.onNotification<UiOverlayParams>("ui.overlay", applyOverlayState);
+
+  rpc.onNotification<MarkdownPresentationSnapshot>("ui.markdown_changed", (snap) => {
+    if (!snap || !snap.document_id || !isActiveSessionTarget(snap.session_id)) return;
+    setMarkdownPresentations((prev) => ({ ...prev, [snap.document_id]: snap }));
+  });
 
   rpc.onNotification<UiComponentUpdateParams>("ui/component-updated", (params) => {
     if (!params || !isActiveSessionTarget(params.session_id)) return;
@@ -609,6 +621,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       pushToast(data.text, lvl);
     } else if (ev.type === "theme/changed") {
       applyThemeSnapshot(data as unknown as ThemeSnapshot);
+    } else if (ev.type === "ui/presenter-changed") {
+      void refreshMarkdownPresenters();
     } else if (ev.type === "session/changed" && typeof data.session_id === "string") {
       void refreshSessions();
     }
@@ -715,6 +729,18 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  async function refreshMarkdownPresenters(): Promise<void> {
+    try {
+      const res = await rpc.call<{ data: MarkdownPresenterInfo[] }>(
+        "ui.list_markdown_presenters",
+        {},
+      );
+      setMarkdownPresenters(res.data ?? []);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   async function hydrateAfterConnect(init: InitializeResult): Promise<void> {
     try {
       await Promise.all([
@@ -723,6 +749,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         refreshCommands(),
         refreshStatus(),
         refreshTheme(),
+        refreshMarkdownPresenters(),
       ]);
       let session = init.session ?? null;
       if (!session) {
@@ -846,6 +873,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setWidgets([]);
       setOverlay(null);
       setStatusSegments((prev) => prev.filter((seg) => seg.keep));
+      setMarkdownPresentations({});
+      requestedPresentationKeys.clear();
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -865,6 +894,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setWidgets([]);
       setOverlay(null);
       setStatusSegments((prev) => prev.filter((seg) => seg.keep));
+      setMarkdownPresentations({});
+      requestedPresentationKeys.clear();
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -886,6 +917,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setWidgets([]);
       setOverlay(null);
       setStatusSegments((prev) => prev.filter((seg) => seg.keep));
+      setMarkdownPresentations({});
+      requestedPresentationKeys.clear();
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -1119,6 +1152,38 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  function hasPresentableFence(source: string): boolean {
+    const langs = new Set(markdownPresenters().map((p) => p.language.toLowerCase()));
+    if (langs.size === 0) return false;
+    const re = /(?:^|\n)[ \t]*```([a-zA-Z0-9_-]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(source)) !== null) {
+      if (langs.has((m[1] ?? "").toLowerCase())) return true;
+    }
+    return false;
+  }
+
+  async function requestMarkdownPresentation(documentId: string, source: string): Promise<void> {
+    const sid = activeSession()?.session_id;
+    if (!sid || !source || !hasPresentableFence(source)) return;
+    const cacheKey = `${sid}\0${documentId}\0${source}`;
+    if (requestedPresentationKeys.has(cacheKey)) return;
+    requestedPresentationKeys.add(cacheKey);
+    try {
+      const snap = await rpc.call<MarkdownPresentationSnapshot>("ui.render_markdown", {
+        session_id: sid,
+        document_id: documentId,
+        source,
+        viewport: viewport(),
+      });
+      if (snap && snap.document_id && activeSession()?.session_id === sid) {
+        setMarkdownPresentations((prev) => ({ ...prev, [snap.document_id]: snap }));
+      }
+    } catch {
+      // Fall back silently to client Markdown rendering
+    }
+  }
+
   return {
     rpc,
     connectionState,
@@ -1146,6 +1211,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     overlay,
     uiResponder,
     viewport,
+    markdownPresentations,
     pendingApprovals,
     pendingDialogs,
     toasts,
@@ -1174,6 +1240,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     closeOverlay,
     getKeymap,
     callKeymap,
+    requestMarkdownPresentation,
     applyShellSnapshot,
     // Expose internal snapshot/event handlers for deterministic tests
     _handleSnapshotForTest: handleSnapshot,

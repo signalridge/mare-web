@@ -216,6 +216,8 @@ export function App(props: AppProps) {
           entries={store.timeline()}
           loading={store.sessionLoading()}
           widthCols={store.viewport().width}
+          presentations={store.markdownPresentations()}
+          onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
         />
 
         <Show when={store.uiResponder() && store.pendingApprovals()[0]}>
