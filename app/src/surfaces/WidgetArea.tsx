@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import { NodeView, type WireNode } from "@mare-web/node-renderer";
+import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
 import type { UiWidgetParams } from "../rpc/types";
 
 export interface WidgetAreaProps {
@@ -9,7 +9,7 @@ export interface WidgetAreaProps {
 }
 
 export function WidgetArea(props: WidgetAreaProps) {
-  const items = () => props.widgets.filter((w) => w.slot === props.slot && w.node != null);
+  const items = () => props.widgets.filter((w) => w.slot === props.slot && !isEmptyNode(w.node));
 
   return (
     <Show when={items().length > 0}>

@@ -205,3 +205,40 @@ export interface ThemeSnapshot {
   icons?: Record<string, unknown>;
   component?: WireNode;
 }
+
+/** Returns true when a WireNode carries no visible text, items, or chrome. */
+export function isEmptyNode(node: unknown): boolean {
+  if (node === null || node === undefined || node === "") return true;
+  if (typeof node === "string") return false;
+  if (Array.isArray(node)) return node.every((item) => isEmptyNode(item));
+  if (typeof node !== "object") return false;
+  const n = node as WireNodeObject;
+  switch (n.type) {
+    case "span":
+      return !n.text;
+    case "line":
+    case "paragraph":
+      return (!Array.isArray(n.spans) || n.spans.every((s) => isEmptyNode(s))) && isEmptyNode(n.indent);
+    case "lines":
+    case "row":
+    case "list":
+      return !Array.isArray(n.items) || n.items.every((item) => isEmptyNode(item));
+    case "markdown":
+    case "presented_markdown":
+      return !n.text;
+    case "code":
+      return !n.code;
+    case "checklist":
+      return !Array.isArray(n.items) || n.items.length === 0;
+    case "clip":
+      return isEmptyNode(n.child);
+    case "indent":
+      return isEmptyNode(n.child) && isEmptyNode(n.first) && isEmptyNode(n.rest);
+    case "block":
+      return isEmptyNode(n.child) && isEmptyNode(n.title as unknown) && isEmptyNode(n.footer as unknown);
+    case "gap":
+      return typeof n.n === "number" ? n.n <= 0 : true;
+    default:
+      return false;
+  }
+}

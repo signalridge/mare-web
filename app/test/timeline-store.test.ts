@@ -872,5 +872,56 @@ describe("createMareStore baseline + callbacks", () => {
     });
     await dispose;
   });
+
+  test("backfills streamed tool_arguments placeholder name on finalized assistant_message", () => {
+    const entries: TimelineEntry[] = [];
+    applyTimelineEvent(entries, {
+      seq: 1,
+      type: "item/started",
+      session_epoch: "ep1",
+      data: {
+        item_id: "msg-1",
+        item: { item_id: "msg-1", type: "assistant_message" },
+      },
+    });
+    applyTimelineEvent(entries, {
+      seq: 2,
+      type: "item/delta",
+      session_epoch: "ep1",
+      data: {
+        item_id: "msg-1",
+        kind: "tool_arguments",
+        tool_call_id: "tc-1",
+        delta: '{"todos":[]}',
+        offset: 0,
+      },
+    });
+    applyTimelineEvent(entries, {
+      seq: 3,
+      type: "item/completed",
+      session_epoch: "ep1",
+      data: {
+        item_id: "msg-1",
+        status: "completed",
+        item: {
+          item_id: "msg-1",
+          type: "assistant_message",
+          message: {
+            role: "assistant",
+            content: [{ type: "tool_call", id: "tc-1", name: "todo_write", arguments: { todos: [] } }],
+          },
+        },
+      },
+    });
+    const assistant = entries[0]!;
+    expect(assistant.kind).toBe("assistant");
+    if (assistant.kind === "assistant") {
+      const tool = assistant.blocks[0]!;
+      expect(tool.type).toBe("tool_call");
+      if (tool.type === "tool_call") {
+        expect(tool.name).toBe("todo_write");
+      }
+    }
+  });
 });
 

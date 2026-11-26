@@ -1,5 +1,5 @@
 import { Dialog } from "@kobalte/core/dialog";
-import { NodeView, type WireNode } from "@mare-web/node-renderer";
+import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type {
   ModelInfo,
@@ -66,11 +66,11 @@ export function StatusBar(props: StatusBarProps) {
 
   const extraLeftSegments = createMemo(() =>
     (props.statusSegments ?? []).filter(
-      (s) => s.align === "left" && s.status_id !== "left" && s.node != null,
+      (s) => s.align === "left" && s.status_id !== "left" && !isEmptyNode(s.node),
     ),
   );
   const extraRightSegments = createMemo(() =>
-    (props.statusSegments ?? []).filter((s) => s.align !== "left" && s.node != null),
+    (props.statusSegments ?? []).filter((s) => s.align !== "left" && !isEmptyNode(s.node)),
   );
 
   const filteredModels = createMemo(() => {

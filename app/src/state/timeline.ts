@@ -586,6 +586,12 @@ export function applyTimelineEvent(
       );
       const cid = typeof data.tool_call_id === "string" ? data.tool_call_id : "";
       if (!assistant || !cid) return { offsetMismatch: false };
+      const toolName =
+        typeof data.name === "string"
+          ? data.name
+          : typeof data.tool_name === "string"
+            ? data.tool_name
+            : undefined;
       let tool = assistant.blocks.find(
         (b): b is ToolCallView => b.type === "tool_call" && b.toolCallId === cid,
       );
@@ -593,13 +599,15 @@ export function applyTimelineEvent(
         tool = {
           type: "tool_call",
           toolCallId: cid,
-          name: "tool",
+          name: toolName || "tool",
           argumentsText: "",
           status: "pending",
           output: "",
           outputByteOffset: 0,
         };
         assistant.blocks.push(tool);
+      } else if (toolName && tool.name === "tool") {
+        tool.name = toolName;
       }
       tool.argumentsText += delta;
       try {
@@ -674,7 +682,13 @@ export function applyTimelineEvent(
           const prev = current.blocks.find(
             (b): b is ToolCallView => b.type === "tool_call" && b.toolCallId === blk.toolCallId,
           );
-          return prev ?? { ...blk, status: "pending" as const };
+          if (!prev) return { ...blk, status: "pending" as const };
+          return {
+            ...prev,
+            name: blk.name && blk.name !== "tool" ? blk.name : prev.name,
+            arguments: blk.arguments ?? prev.arguments,
+            argumentsText: blk.argumentsText || prev.argumentsText,
+          };
         });
         entries[existingIdx] = {
           ...current,

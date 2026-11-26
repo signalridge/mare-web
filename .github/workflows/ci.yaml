@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mare_version:
+        description: "Optional signalridge/mare release tag to download for browser E2E (e.g. v1.0.0)"
+        required: false
+      mare_download_url:
+        description: "Optional direct tarball or binary URL for mare (overrides mare_version)"
+        required: false
+
+jobs:
+  verify:
+    name: Typecheck, test, and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run test
+      - run: bun run build
+
+  # smoke and browser e2e require a compiled `mare` binary, so this job stays manual
+  # via workflow_dispatch (downloading a release asset from `signalridge/mare` or URL).
+  e2e:
+    name: Smoke & Playwright E2E
+    if: github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Install mare binary
+        env:
+          MARE_VERSION: ${{ inputs.mare_version }}
+          MARE_DOWNLOAD_URL: ${{ inputs.mare_download_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/dl"
+          if [ -n "$MARE_DOWNLOAD_URL" ]; then
+            curl -fsSL "$MARE_DOWNLOAD_URL" -o "$RUNNER_TEMP/dl/mare-asset"
+            archive="$RUNNER_TEMP/dl/mare-asset"
+          elif [ -n "$MARE_VERSION" ]; then
+            gh release download "$MARE_VERSION" \
+              --repo signalridge/mare \
+              --pattern "*linux*" \
+              --dir "$RUNNER_TEMP/dl"
+            archive="$(find "$RUNNER_TEMP/dl" -type f | head -n 1)"
+          else
+            echo "Set mare_version or mare_download_url when triggering workflow_dispatch E2E." >&2
+            exit 1
+          fi
+          case "$archive" in
+            *.tar.gz|*.tgz|*.tar.xz) tar -xf "$archive" -C "$RUNNER_TEMP/bin" ;;
+            *.zip) unzip -q "$archive" -d "$RUNNER_TEMP/bin" ;;
+            *) install -m 0755 "$archive" "$RUNNER_TEMP/bin/mare" ;;
+          esac
+          mare_bin="$(find "$RUNNER_TEMP/bin" -type f -name mare | head -n 1)"
+          if [ -z "$mare_bin" ]; then
+            echo "Downloaded archive did not contain a mare binary" >&2
+            exit 1
+          fi
+          chmod +x "$mare_bin"
+          echo "MARE_BIN=$mare_bin" >> "$GITHUB_ENV"
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Run smoke & Playwright E2E
+        run: |
+          bun run smoke
+          bun run e2e

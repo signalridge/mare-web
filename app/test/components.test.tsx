@@ -554,4 +554,33 @@ describe("Plugin UI surfaces (W3)", () => {
     expect(banner?.textContent).toContain("Incompatible mare RPC protocol version");
     store.stop();
   });
+
+  test("omits empty WireNodes in WidgetArea and StatusBar", () => {
+    const emptyLines = { type: "lines", items: [] };
+    const wRoot = mount(() => (
+      <WidgetArea
+        slot="above-editor"
+        widgets={[{ widget_id: "empty-w", slot: "above-editor", order: 1, node: emptyLines }]}
+      />
+    ));
+    expect(wRoot.querySelector('[data-component="widget-area-above-editor"]')).toBeNull();
+
+    const sRoot = mount(() => (
+      <StatusBar
+        model={null}
+        models={[]}
+        effort={null}
+        usage={null}
+        permission={{ preset: "auto" }}
+        statusSegments={[{ status_id: "empty-s", align: "right", order: 1, node: emptyLines }]}
+        hostStatus={null}
+        busy={false}
+        canAnswerApprovals={true}
+        onSelectModel={async () => {}}
+        onSelectEffort={async () => {}}
+        onSelectPermission={async () => {}}
+      />
+    ));
+    expect(sRoot.querySelector(".plugin-status-seg")).toBeNull();
+  });
 });
