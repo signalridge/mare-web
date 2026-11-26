@@ -83,7 +83,7 @@ function AssistantEntry(props: { entry: Extract<TimelineEntry, { kind: "assistan
   );
 }
 
-function TimelineEntryView(props: { entry: TimelineEntry }) {
+function TimelineEntryView(props: { entry: TimelineEntry; widthCols?: number }) {
   return (
     <Switch>
       <Match when={props.entry.kind === "user"}>
@@ -158,7 +158,7 @@ function TimelineEntryView(props: { entry: TimelineEntry }) {
                 when={p.node !== undefined && p.node !== null}
                 fallback={<pre class="print-text">{p.text}</pre>}
               >
-                <NodeView node={p.node} />
+                <NodeView node={p.node} widthCols={props.widthCols} />
               </Show>
             </div>
           );
@@ -168,7 +168,7 @@ function TimelineEntryView(props: { entry: TimelineEntry }) {
   );
 }
 
-export function Timeline(props: { entries: TimelineEntry[]; loading?: boolean }) {
+export function Timeline(props: { entries: TimelineEntry[]; loading?: boolean; widthCols?: number }) {
   let scrollRef!: HTMLDivElement;
   const [stickBottom, setStickBottom] = createSignal(true);
 
@@ -242,7 +242,7 @@ export function Timeline(props: { entries: TimelineEntry[]; loading?: boolean })
                       transform: `translateY(${vRow.start}px)`,
                     }}
                   >
-                    <Show when={entry()}>{(e) => <TimelineEntryView entry={e()} />}</Show>
+                    <Show when={entry()}>{(e) => <TimelineEntryView entry={e()} widthCols={props.widthCols} />}</Show>
                   </div>
                 );
               }}

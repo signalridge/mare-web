@@ -300,9 +300,11 @@ describe("createMareStore baseline + callbacks", () => {
       await Bun.sleep(0);
 
       // Respond to initialize + initial hydration calls
+      const sentAll: any[] = [];
       const responder = setInterval(() => {
         while (ws.sent.length > 0) {
           const msg = ws.sent.shift();
+          sentAll.push(msg);
           if (!msg.method) continue;
           if (msg.method === "initialize") {
             ws.emit({
@@ -511,9 +513,11 @@ describe("createMareStore baseline + callbacks", () => {
       ws.emitOpen();
       await Bun.sleep(0);
 
+      const sentAll: any[] = [];
       const responder = setInterval(() => {
         while (ws.sent.length > 0) {
           const msg = ws.sent.shift();
+          sentAll.push(msg);
           if (!msg.method) continue;
           if (msg.method === "initialize") {
             ws.emit({
@@ -558,6 +562,24 @@ describe("createMareStore baseline + callbacks", () => {
             if (sid === "s2") {
               ws.emit({ jsonrpc: "2.0", method: "snapshot", params: { session_id: "s2", session_epoch: "ep2", seq: 5, retained: {}, parts: [] } });
             }
+          } else if (msg.method === "ui.attach") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                session_id: msg.params?.session_id,
+                session_epoch: "ep1",
+                responder: true,
+                takeover: [],
+                snapshot: {
+                  widgets: [{ widget_id: "attached-w", slot: "above-editor", order: 1, node: "From snapshot" }],
+                  statuses: [],
+                  overlays: [],
+                },
+              },
+            });
+          } else if (msg.method === "ui.invalidate") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: {} });
           } else if (msg.method === "session.list_items") {
             ws.emit({
               jsonrpc: "2.0",
@@ -571,11 +593,21 @@ describe("createMareStore baseline + callbacks", () => {
       await Bun.sleep(40);
       await store.switchSession("s1");
       await Bun.sleep(40);
-      clearInterval(responder);
 
       expect(store.activeSession()?.session_id).toBe("s1");
       expect(store.timeline().length).toBe(1);
       expect(store.timeline()[0]?.kind === "user" ? store.timeline()[0]!.text : "").toBe("restored history");
+      expect(store.widgets().some((w) => w.widget_id === "attached-w")).toBe(true);
+
+      await store.setViewportAndInvalidate({
+        width: 110,
+        height: 40,
+        supports_images: true,
+        supports_artifact_images: false,
+      });
+      await Bun.sleep(10);
+      clearInterval(responder);
+      expect(sentAll.some((m) => m.method === "ui.invalidate" && m.params?.viewport?.width === 110)).toBe(true);
 
       store.stop();
       cleanup();

@@ -18,6 +18,7 @@ import type {
   SessionSummary,
   SnapshotNotification,
   StatusSnapshot,
+  UiAttachResult,
   UiComponentUpdateParams,
   UiConfirmParams,
   UiEditorParams,
@@ -28,9 +29,11 @@ import type {
   UiSelectParams,
   UiShellSnapshot,
   UiStatusParams,
+  UiViewport,
   UiWidgetParams,
   UsageSnapshot,
 } from "../rpc/types";
+import { measureViewport } from "../surfaces/viewport";
 import {
   applyTimelineEvent,
   buildTimelineFromBaseline,
@@ -138,6 +141,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [widgets, setWidgets] = createSignal<UiWidgetParams[]>([]);
   const [statusSegments, setStatusSegments] = createSignal<UiStatusParams[]>([]);
   const [overlay, setOverlay] = createSignal<UiOverlayParams | null>(null);
+  const [uiResponder, setUiResponder] = createSignal(true);
+  const [viewport, setViewport] = createSignal<UiViewport>(measureViewport(null));
 
   const [pendingApprovals, setPendingApprovals] = createSignal<PendingApproval[]>([]);
   const [pendingDialogs, setPendingDialogs] = createSignal<PendingDialog[]>([]);
@@ -662,6 +667,21 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     return next;
   }
 
+  async function attachSessionUi(sessionId: string): Promise<void> {
+    try {
+      const res = await rpc.call<UiAttachResult>("ui.attach", {
+        session_id: sessionId,
+        takeover: [],
+        viewport: viewport(),
+      });
+      if (activeSession()?.session_id !== sessionId) return;
+      setUiResponder(res.responder !== false);
+      applyShellSnapshot(res.snapshot);
+    } catch {
+      // Older or restricted hosts may decline ui.attach; keep fallback event state.
+    }
+  }
+
   async function hydrateSessionState(session: LiveSession, resetCursor = true): Promise<void> {
     setActiveSession(session);
     setSessions((prev) => mergeLiveSession(prev, session));
@@ -672,6 +692,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
     await Promise.all([
       subscribeToSession(session.session_id, session.session_epoch, resetCursor),
+      attachSessionUi(session.session_id),
       refreshModelAndUsage(session.session_id),
       refreshAgentState(session.session_id),
       refreshPermissionFallback(session.session_id),
@@ -1042,6 +1063,24 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  async function setViewportAndInvalidate(next: UiViewport): Promise<void> {
+    const prev = viewport();
+    const changed =
+      prev.width !== next.width ||
+      prev.height !== next.height ||
+      prev.supports_images !== next.supports_images ||
+      prev.supports_artifact_images !== next.supports_artifact_images;
+    setViewport(next);
+    if (!changed) return;
+    const sid = activeSession()?.session_id;
+    if (!sid || connectionState() !== "connected") return;
+    try {
+      await rpc.call("ui.invalidate", { session_id: sid, viewport: next });
+    } catch {
+      // Non-fatal
+    }
+  }
+
   function closeOverlay(): void {
     setOverlay(null);
   }
@@ -1071,6 +1110,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     widgets,
     statusSegments,
     overlay,
+    uiResponder,
+    viewport,
     pendingApprovals,
     pendingDialogs,
     toasts,
@@ -1094,6 +1135,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     selectPermissionPreset,
     answerApproval,
     invalidateUi,
+    setViewportAndInvalidate,
     fetchSelectPreview,
     closeOverlay,
     applyShellSnapshot,

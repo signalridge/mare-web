@@ -329,4 +329,66 @@ describe("Plugin UI surfaces (W3)", () => {
     expect(document.body.querySelector('[data-component="select-body"]')?.textContent).toContain("Choose a target below");
     expect(document.body.querySelector('[data-component="select-preview"]')?.textContent).toContain("Preview for item #1");
   });
+
+  test("renders read-only UI banner when ui.attach returns responder: false (W4)", async () => {
+    class ReadOnlyWs implements WebSocketLike {
+      readyState = 1;
+      private listeners = new Map<string, Set<(ev: any) => void>>();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        this.listeners.get(type)?.delete(fn);
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        const emit = (res: unknown) =>
+          queueMicrotask(() => {
+            this.listeners
+              .get("message")
+              ?.forEach((fn) => fn({ data: JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: res }) }));
+          });
+        if (msg.method === "initialize") {
+          emit({
+            protocol_version: "3.0",
+            server: { name: "mare", version: "1.0.0" },
+            capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+            session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+          });
+        } else if (msg.method === "ui.attach") {
+          emit({ session_id: "s1", session_epoch: "ep1", responder: false, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          emit({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "status.get") {
+          emit({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        } else if (msg.method === "theme.get") {
+          emit({ appearance: "dark", revision: 1, styles: {} });
+        } else {
+          emit({ data: [] });
+        }
+      }
+      close() {
+        this.readyState = 3;
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+    }
+
+    let ws!: ReadOnlyWs;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => (ws = new ReadOnlyWs()),
+    });
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(50);
+
+    expect(store.connectionState()).toBe("connected");
+    expect(store.uiResponder()).toBe(false);
+    expect(root.querySelector('[data-component="readonly-banner"]')?.textContent).toContain("Read-only UI session");
+    store.stop();
+  });
 });

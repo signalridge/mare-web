@@ -398,6 +398,21 @@ export interface UiShellSnapshot {
   flags?: Record<string, boolean>;
 }
 
+export interface UiViewport {
+  width?: number;
+  height?: number;
+  supports_images?: boolean;
+  supports_artifact_images?: boolean;
+}
+
+export interface UiAttachResult {
+  session_id: string;
+  session_epoch: string;
+  responder: boolean;
+  takeover: string[];
+  snapshot: UiShellSnapshot;
+}
+
 export interface UiQuestionItem {
   id?: string;
   header?: string;

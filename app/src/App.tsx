@@ -8,6 +8,7 @@ import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
 import { createMareStore, type MareStore } from "./state/store";
 import { OverlaySurface } from "./surfaces/OverlaySurface";
+import { measureViewport } from "./surfaces/viewport";
 import { WidgetArea } from "./surfaces/WidgetArea";
 
 export interface AppProps {
@@ -19,9 +20,28 @@ export function App(props: AppProps) {
   const [sidebarOpen, setSidebarOpen] = createSignal(true);
   const [renaming, setRenaming] = createSignal(false);
   const [renameDraft, setRenameDraft] = createSignal("");
+  let mainColRef: HTMLDivElement | undefined;
 
   onMount(() => {
     store.start();
+    const syncViewportNow = () => {
+      if (mainColRef) {
+        void store.setViewportAndInvalidate(measureViewport(mainColRef));
+      }
+    };
+    syncViewportNow();
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleViewportSync = () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(syncViewportNow, 150);
+    };
+    const observer =
+      typeof ResizeObserver !== "undefined" && mainColRef
+        ? new ResizeObserver(scheduleViewportSync)
+        : null;
+    if (observer && mainColRef) {
+      observer.observe(mainColRef);
+    }
     const onOnline = () => store.setNetworkAvailable(true);
     const onOffline = () => store.setNetworkAvailable(false);
     const onVisibility = () => {
@@ -29,10 +49,14 @@ export function App(props: AppProps) {
         void store.probeOrReconnect();
       }
     };
+    window.addEventListener("resize", scheduleViewportSync);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     document.addEventListener("visibilitychange", onVisibility);
     onCleanup(() => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      observer?.disconnect();
+      window.removeEventListener("resize", scheduleViewportSync);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       document.removeEventListener("visibilitychange", onVisibility);
@@ -91,7 +115,7 @@ export function App(props: AppProps) {
         onDelete={(sid) => void store.deleteSession(sid)}
       />
 
-      <div class="main-column">
+      <div ref={mainColRef} class="main-column">
         <header class="topbar">
           <div class="topbar-left">
             <button
@@ -178,9 +202,23 @@ export function App(props: AppProps) {
           </div>
         </Show>
 
-        <Timeline entries={store.timeline()} loading={store.sessionLoading()} />
+        <Show when={!store.uiResponder() && store.connectionState() === "connected"}>
+          <div class="auth-banner" role="status" data-component="readonly-banner">
+            <div>
+              <strong>Read-only UI session.</strong> This connection does not hold the UI responder
+              lease (interactive dialogs and approvals require local loopback or{" "}
+              <code>remote_admin</code>).
+            </div>
+          </div>
+        </Show>
 
-        <Show when={store.pendingApprovals()[0]}>
+        <Timeline
+          entries={store.timeline()}
+          loading={store.sessionLoading()}
+          widthCols={store.viewport().width}
+        />
+
+        <Show when={store.uiResponder() && store.pendingApprovals()[0]}>
           {(approval) => (
             <ApprovalCard
               approval={approval()}
@@ -192,7 +230,11 @@ export function App(props: AppProps) {
         </Show>
 
         <footer class="composer-area">
-          <WidgetArea slot="above-editor" widgets={store.widgets()} />
+          <WidgetArea
+            slot="above-editor"
+            widgets={store.widgets()}
+            widthCols={store.viewport().width}
+          />
           <Composer
             disabled={store.connectionState() !== "connected" || !store.activeSession()}
             busy={store.busy()}
@@ -212,18 +254,26 @@ export function App(props: AppProps) {
             statusSegments={store.statusSegments()}
             hostStatus={store.hostStatus()}
             busy={store.busy()}
-            canAnswerApprovals={store.capabilities().approvals}
+            canAnswerApprovals={store.capabilities().approvals && store.uiResponder()}
             onSelectModel={(ref) => store.selectModel(ref)}
             onSelectEffort={(eff) => store.selectEffort(eff)}
             onSelectPermission={(preset) => store.selectPermissionPreset(preset)}
           />
-          <WidgetArea slot="below-editor" widgets={store.widgets()} />
+          <WidgetArea
+            slot="below-editor"
+            widgets={store.widgets()}
+            widthCols={store.viewport().width}
+          />
         </footer>
       </div>
 
-      <OverlaySurface overlay={store.overlay()} onClose={store.closeOverlay} />
+      <OverlaySurface
+        overlay={store.overlay()}
+        widthCols={store.viewport().width}
+        onClose={store.closeOverlay}
+      />
       <InteractionDialog
-        dialog={store.pendingDialogs()[0]}
+        dialog={store.uiResponder() ? store.pendingDialogs()[0] : undefined}
         onFetchSelectPreview={(sid, idx, tab) => store.fetchSelectPreview(sid, idx, tab)}
       />
 
