@@ -118,6 +118,7 @@ export class MareRpcClient {
   private readonly probeTimeoutMs: number;
 
   private ws: WebSocketLike | null = null;
+  private immediateReconnectRequested = false;
   private initialized = false;
   private running = false;
   private networkAvailable = true;
@@ -182,7 +183,10 @@ export class MareRpcClient {
 
   reconnect(): void {
     this.attempt = 0;
+    this.networkAvailable = true;
+    this.immediateReconnectRequested = true;
     if (!this.running) {
+      this.immediateReconnectRequested = false;
       this.start();
       return;
     }
@@ -297,10 +301,14 @@ export class MareRpcClient {
   }
 
   notify(method: string, params?: unknown): void {
-    if (!this.ws) return;
+    if (!this.ws || !this.initialized) return;
     const payload: JsonRpcEnvelope = { jsonrpc: "2.0", method };
     if (params !== undefined) payload.params = params;
-    this.ws.send(JSON.stringify(payload));
+    try {
+      this.ws.send(JSON.stringify(payload));
+    } catch {
+      // Ignore send errors on closed sockets during teardown.
+    }
   }
 
   private setState(next: ConnectionState, detail?: string): void {
@@ -372,7 +380,7 @@ export class MareRpcClient {
         continue;
       }
 
-      if (isRetry) {
+      if (isRetry && !this.immediateReconnectRequested) {
         this.attempt += 1;
         this.setState("reconnecting");
         const delayAc = new AbortController();
@@ -384,6 +392,7 @@ export class MareRpcClient {
         this.retryAbort = null;
         if (!this.running || loopSignal.aborted) return;
       } else {
+        this.immediateReconnectRequested = false;
         this.setState("connecting");
       }
 

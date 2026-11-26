@@ -169,6 +169,90 @@ function findToolCall(entries: TimelineEntry[], toolCallId: string): ToolCallVie
   return undefined;
 }
 
+function findToolCallEntryIndex(entries: TimelineEntry[], toolCallId: string): number {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    if (entry.kind === "tool_call" && entry.tool.toolCallId === toolCallId) {
+      return i;
+    }
+    if (entry.kind === "assistant") {
+      for (let j = entry.blocks.length - 1; j >= 0; j--) {
+        const blk = entry.blocks[j]!;
+        if (blk.type === "tool_call" && blk.toolCallId === toolCallId) {
+          return i;
+        }
+      }
+    }
+  }
+  return -1;
+}
+
+function cloneTimelineEntry(e: TimelineEntry): TimelineEntry {
+  if (e.kind === "assistant") {
+    return { ...e, blocks: e.blocks.map((b) => ({ ...b })) };
+  }
+  if (e.kind === "tool_call") {
+    return { ...e, tool: { ...e.tool } };
+  }
+  return { ...e };
+}
+
+/**
+ * Copy-on-write wrapper around `applyTimelineEvent` so streaming deltas clone only the
+ * single mutated entry rather than all O(N) entries in long sessions.
+ */
+export function applyTimelineEventImmutable(
+  entries: TimelineEntry[],
+  ev: AgentEventEnvelope,
+): { next: TimelineEntry[]; offsetMismatch: boolean } {
+  const next = entries.slice();
+  const data = ev.data ?? {};
+  const itemId = typeof data.item_id === "string" ? data.item_id : "";
+  const cloned = new Set<number>();
+  const ensureCloned = (idx: number) => {
+    if (idx >= 0 && idx < next.length && !cloned.has(idx)) {
+      cloned.add(idx);
+      next[idx] = cloneTimelineEntry(next[idx]!);
+    }
+  };
+
+  if (itemId) {
+    for (let i = next.length - 1; i >= 0; i--) {
+      if (next[i]!.id === itemId) {
+        ensureCloned(i);
+        break;
+      }
+    }
+  }
+  const cid =
+    typeof data.tool_call_id === "string"
+      ? data.tool_call_id
+      : (data.item as SessionItem | undefined)?.tool_call_id;
+  if (typeof cid === "string" && cid) {
+    ensureCloned(findToolCallEntryIndex(next, cid));
+  } else if (ev.type === "item/delta" && data.kind === "tool_output" && itemId) {
+    ensureCloned(findToolCallEntryIndex(next, itemId));
+  }
+  if (ev.type === "item/started" && (data.item as SessionItem | undefined)?.type === "tool_call") {
+    for (let i = next.length - 1; i >= 0; i--) {
+      if (next[i]!.kind === "assistant") {
+        ensureCloned(i);
+        break;
+      }
+    }
+  }
+  if (ev.type === "item/completed") {
+    const item = data.item as SessionItem | undefined;
+    const msg = item?.message;
+    if (msg?.role === "tool_result" && typeof msg.tool_call_id === "string") {
+      ensureCloned(findToolCallEntryIndex(next, msg.tool_call_id));
+    }
+  }
+
+  const res = applyTimelineEvent(next, ev);
+  return { next, offsetMismatch: res.offsetMismatch };
+}
+
 function applyToolResultToView(
   tool: ToolCallView,
   msg: WireMessage | undefined,

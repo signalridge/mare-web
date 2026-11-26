@@ -343,4 +343,66 @@ describe("MareRpcClient", () => {
     expect(detailMsg).toContain("Server requires protocol 4.0");
     client.stop();
   });
+
+  test("never buffers or auto-replays write operations across disconnects or reconnects", async () => {
+    const sockets: MockWebSocket[] = [];
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      reconnect: { backoffBaseMs: 5 },
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      probeAuth: async () => true,
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    const ws1 = sockets[0]!;
+    ws1.emitOpen();
+    await Bun.sleep(0);
+    const init1 = JSON.parse(ws1.sent[0]!);
+    ws1.emitMessage({
+      jsonrpc: "2.0",
+      id: init1.id,
+      result: {
+        protocol_version: "3.0",
+        server: { name: "mare", version: "1.0.0" },
+        capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+      },
+    });
+    await Bun.sleep(0);
+
+    // In-flight write fails immediately when socket drops and must NOT be replayed on ws2.
+    const inflightWrite = client.call("agent.prompt", { session_id: "s1", input: "write-once" });
+    ws1.emitClose(1006, "killed");
+    await expect(inflightWrite).rejects.toThrow("connection closed");
+
+    // Calling while disconnected rejects immediately without queuing.
+    await expect(client.call("permissions.set", { session_id: "s1", name: "auto" })).rejects.toThrow(
+      "RPC connection is not ready",
+    );
+
+    await Bun.sleep(20);
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
+    const ws2 = sockets[1]!;
+    ws2.emitOpen();
+    await Bun.sleep(0);
+    const init2 = JSON.parse(ws2.sent[0]!);
+    ws2.emitMessage({
+      jsonrpc: "2.0",
+      id: init2.id,
+      result: {
+        protocol_version: "3.0",
+        server: { name: "mare", version: "1.0.0" },
+        capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+      },
+    });
+    await Bun.sleep(10);
+
+    const replayedMethods = ws2.sent.map((raw) => JSON.parse(raw).method);
+    expect(replayedMethods).toEqual(["initialize"]);
+    client.stop();
+  });
 });

@@ -11,7 +11,8 @@
     "check": "bun run --filter '*' check",
     "test": "bun run --sequential --filter '*' test",
     "smoke": "bun run scripts/smoke.ts",
-    "e2e": "bun run scripts/e2e.ts"
+    "e2e": "bun run scripts/e2e.ts",
+    "e2e:polish": "bun run scripts/e2e-polish.ts"
   },
   "devDependencies": {
     "@babel/core": "^7.29.13",

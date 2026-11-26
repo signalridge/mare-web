@@ -1,6 +1,6 @@
 import { Dialog } from "@kobalte/core/dialog";
 import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   ModelInfo,
   PermissionPresetEntry,
@@ -57,12 +57,20 @@ export interface StatusBarProps {
   onSelectModel: (ref: string) => Promise<void>;
   onSelectEffort: (effort: string) => Promise<void>;
   onSelectPermission: (preset: string) => Promise<void>;
+  onRegisterTriggers?: (api: { openModel: () => void; openPermission: () => void }) => void;
 }
 
 export function StatusBar(props: StatusBarProps) {
   const [modelOpen, setModelOpen] = createSignal(false);
   const [permOpen, setPermOpen] = createSignal(false);
   const [modelFilter, setModelFilter] = createSignal("");
+
+  createEffect(() => {
+    props.onRegisterTriggers?.({
+      openModel: () => setModelOpen(true),
+      openPermission: () => setPermOpen(true),
+    });
+  });
 
   const extraLeftSegments = createMemo(() =>
     (props.statusSegments ?? []).filter(

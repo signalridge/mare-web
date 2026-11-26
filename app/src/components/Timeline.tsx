@@ -7,8 +7,19 @@ import type { AssistantBlock, TimelineEntry } from "../state/timeline";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
 
-export function ReasoningBlock(props: { text: string; streaming: boolean; durationMs?: number }) {
+export function ReasoningBlock(props: {
+  text: string;
+  streaming: boolean;
+  durationMs?: number;
+  expandSignal?: { seq: number; expanded: boolean };
+}) {
   const [open, setOpen] = createSignal(false);
+  createEffect(() => {
+    const sig = props.expandSignal;
+    if (sig && sig.seq > 0) {
+      setOpen(sig.expanded);
+    }
+  });
   const lineCount = () => (props.text ? props.text.split("\n").length : 0);
   const titleText = () => {
     if (props.streaming) return "Thinking…";
@@ -22,7 +33,7 @@ export function ReasoningBlock(props: { text: string; streaming: boolean; durati
 
   return (
     <Collapsible open={open()} onOpenChange={setOpen} class="collapsible-card" data-component="reasoning-block">
-      <Collapsible.Trigger class="collapsible-trigger">
+      <Collapsible.Trigger class="collapsible-trigger" aria-expanded={open()}>
         <span class="collapsible-trigger-left">
           <span class={`status-dot ${props.streaming ? "dot-running" : "dot-completed"}`} />
           <span class="collapsible-title">{titleText()}</span>
@@ -75,6 +86,7 @@ function AssistantEntry(props: {
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
+  expandSignal?: { seq: number; expanded: boolean };
 }) {
   return (
     <div class="msg-assistant" data-entry-kind="assistant">
@@ -98,6 +110,7 @@ function AssistantEntry(props: {
                     text={r.text}
                     streaming={props.entry.streaming}
                     durationMs={r.durationMs}
+                    expandSignal={props.expandSignal}
                   />
                 );
               })()}
@@ -118,7 +131,10 @@ function AssistantEntry(props: {
               })()}
             </Match>
             <Match when={blk.type === "tool_call"}>
-              <ToolCard tool={blk as Extract<AssistantBlock, { type: "tool_call" }>} />
+              <ToolCard
+                tool={blk as Extract<AssistantBlock, { type: "tool_call" }>}
+                expandSignal={props.expandSignal}
+              />
             </Match>
           </Switch>
         )}
@@ -135,6 +151,7 @@ export function TimelineEntryView(props: {
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
+  expandSignal?: { seq: number; expanded: boolean };
 }) {
   return (
     <Switch>
@@ -172,10 +189,14 @@ export function TimelineEntryView(props: {
           widthCols={props.widthCols}
           presentations={props.presentations}
           onRequestPresentation={props.onRequestPresentation}
+          expandSignal={props.expandSignal}
         />
       </Match>
       <Match when={props.entry.kind === "tool_call"}>
-        <ToolCard tool={(props.entry as Extract<TimelineEntry, { kind: "tool_call" }>).tool} />
+        <ToolCard
+          tool={(props.entry as Extract<TimelineEntry, { kind: "tool_call" }>).tool}
+          expandSignal={props.expandSignal}
+        />
       </Match>
       <Match when={props.entry.kind === "compaction"}>
         {(() => {
@@ -275,6 +296,7 @@ export function Timeline(props: {
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
+  expandSignal?: { seq: number; expanded: boolean };
 }) {
   let scrollRef!: HTMLDivElement;
   const [stickBottom, setStickBottom] = createSignal(true);
@@ -317,7 +339,14 @@ export function Timeline(props: {
 
   return (
     <div class="timeline-wrapper">
-      <div ref={scrollRef} class="timeline-scroll" onScroll={handleScroll}>
+      <div
+        ref={scrollRef}
+        class="timeline-scroll"
+        role="log"
+        aria-label="Conversation messages"
+        aria-live="off"
+        onScroll={handleScroll}
+      >
         <Show
           when={props.entries.length > 0}
           fallback={
@@ -356,6 +385,7 @@ export function Timeline(props: {
                           widthCols={props.widthCols}
                           presentations={props.presentations}
                           onRequestPresentation={props.onRequestPresentation}
+                          expandSignal={props.expandSignal}
                         />
                       )}
                     </Show>

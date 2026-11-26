@@ -9,6 +9,8 @@ export interface ComposerProps {
   onSend: (text: string, mode: "prompt" | "steer") => Promise<void>;
   onCancel: () => void;
   onDeleteQueued: (inputId: string) => void;
+  onOpenHelp?: () => void;
+  onRegisterApi?: (api: { focus: () => void; setDraft: (value: string) => void }) => void;
 }
 
 export function Composer(props: ComposerProps) {
@@ -17,6 +19,18 @@ export function Composer(props: ComposerProps) {
   const [sending, setSending] = createSignal(false);
   const [slashDismissed, setSlashDismissed] = createSignal(false);
   const [slashIndex, setSlashIndex] = createSignal(0);
+
+  createEffect(() => {
+    props.onRegisterApi?.({
+      focus: () => textareaRef?.focus(),
+      setDraft: (value: string) => {
+        setText(value);
+        setSlashDismissed(true);
+        textareaRef?.focus();
+        queueMicrotask(autoResize);
+      },
+    });
+  });
 
   const slashPrefix = createMemo(() => {
     const val = text();
@@ -63,12 +77,11 @@ export function Composer(props: ComposerProps) {
     queueMicrotask(autoResize);
     try {
       await props.onSend(val, mode);
-    } catch (err) {
+    } catch {
       if (!text()) {
         setText(val);
         queueMicrotask(autoResize);
       }
-      throw err;
     } finally {
       setSending(false);
     }
@@ -116,7 +129,46 @@ export function Composer(props: ComposerProps) {
       return;
     }
 
-    if (ev.key === "Enter" && !ev.shiftKey) {
+    if (
+      ev.key === "?" &&
+      !ev.ctrlKey &&
+      !ev.metaKey &&
+      !ev.altKey &&
+      !text() &&
+      cmds.length === 0 &&
+      props.onOpenHelp
+    ) {
+      ev.preventDefault();
+      props.onOpenHelp();
+      return;
+    }
+
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === "j") {
+      ev.preventDefault();
+      const start = textareaRef.selectionStart ?? text().length;
+      const end = textareaRef.selectionEnd ?? start;
+      const next = text().slice(0, start) + "\n" + text().slice(end);
+      setText(next);
+      queueMicrotask(() => {
+        textareaRef.selectionStart = textareaRef.selectionEnd = start + 1;
+        autoResize();
+      });
+      return;
+    }
+
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === "s" && props.busy) {
+      ev.preventDefault();
+      void submit("steer");
+      return;
+    }
+
+    if (ev.altKey && ev.key === "Enter" && props.busy) {
+      ev.preventDefault();
+      void submit("prompt");
+      return;
+    }
+
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.altKey) {
       ev.preventDefault();
       void submit("prompt");
     }
@@ -147,11 +199,14 @@ export function Composer(props: ComposerProps) {
       </Show>
 
       <Show when={matchingCommands().length > 0}>
-        <div class="slash-popup" role="listbox">
+        <div class="slash-popup" role="listbox" aria-label="Slash commands">
           <For each={matchingCommands()}>
             {(cmd, idx) => (
               <button
+                id={`slash-cmd-${idx()}`}
                 type="button"
+                role="option"
+                aria-selected={slashIndex() === idx()}
                 class={`slash-item ${slashIndex() === idx() ? "selected" : ""}`}
                 onClick={() => applySlashCommand(cmd)}
               >
@@ -170,6 +225,12 @@ export function Composer(props: ComposerProps) {
         <textarea
           ref={textareaRef}
           class="composer-textarea"
+          aria-label="Message input"
+          aria-autocomplete="list"
+          aria-expanded={matchingCommands().length > 0}
+          aria-activedescendant={
+            matchingCommands().length > 0 ? `slash-cmd-${slashIndex()}` : undefined
+          }
           placeholder={
             props.disabled
               ? "Connect to mare to send messages…"

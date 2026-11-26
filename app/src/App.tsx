@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { MareThemeProvider } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
@@ -7,6 +7,7 @@ import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
 import { createMareStore, type MareStore } from "./state/store";
+import { CommandPalette, type PaletteItem } from "./surfaces/CommandPalette";
 import { OverlaySurface } from "./surfaces/OverlaySurface";
 import { measureViewport } from "./surfaces/viewport";
 import { WidgetArea } from "./surfaces/WidgetArea";
@@ -17,10 +18,171 @@ export interface AppProps {
 
 export function App(props: AppProps) {
   const store = props.store ?? createMareStore();
-  const [sidebarOpen, setSidebarOpen] = createSignal(true);
+  const isNarrowViewport = () => typeof window !== "undefined" && window.innerWidth <= 760;
+  const [sidebarOpen, setSidebarOpen] = createSignal(!isNarrowViewport());
+  const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [expandSignal, setExpandSignal] = createSignal({ seq: 0, expanded: false });
   const [renaming, setRenaming] = createSignal(false);
   const [renameDraft, setRenameDraft] = createSignal("");
   let mainColRef: HTMLDivElement | undefined;
+  let sidebarToggleRef: HTMLButtonElement | undefined;
+  let statusTriggers: { openModel: () => void; openPermission: () => void } | undefined;
+  let composerApi: { focus: () => void; setDraft: (value: string) => void } | undefined;
+
+  const closeSidebarIfNarrow = () => {
+    if (isNarrowViewport()) {
+      setSidebarOpen(false);
+      queueMicrotask(() => sidebarToggleRef?.focus());
+    }
+  };
+
+  const cycleModel = () => {
+    const all = store.models();
+    const pool = all.filter((m) => m.ready);
+    const list = pool.length > 0 ? pool : all;
+    if (list.length < 2) return;
+    const curRef = store.currentModel()?.ref;
+    const idx = curRef ? list.findIndex((m) => m.ref === curRef) : -1;
+    const next = list[(idx + 1) % list.length];
+    if (next) void store.selectModel(next.ref);
+  };
+
+  const stepEffort = (delta: -1 | 1) => {
+    const efforts = store.currentModel()?.efforts ?? [];
+    if (efforts.length === 0) return;
+    const cur = store.currentEffort();
+    const idx = cur ? efforts.indexOf(cur) : 0;
+    const nextIdx = Math.max(0, Math.min(efforts.length - 1, idx + delta));
+    const next = efforts[nextIdx];
+    if (next && next !== cur) void store.selectEffort(next);
+  };
+
+  const toggleExpandAll = () => {
+    setExpandSignal((prev) => ({ seq: prev.seq + 1, expanded: !prev.expanded }));
+  };
+
+  const paletteItems = createMemo<PaletteItem[]>(() => {
+    const items: PaletteItem[] = [
+      {
+        id: "action:new-session",
+        category: "Action",
+        title: "New session",
+        shortcut: "Ctrl+Shift+O",
+        run: () => void store.createSession(),
+      },
+      {
+        id: "action:toggle-sidebar",
+        category: "Action",
+        title: "Toggle sessions sidebar",
+        shortcut: "Ctrl+B",
+        run: () => void setSidebarOpen((v) => !v),
+      },
+      {
+        id: "action:model-picker",
+        category: "Action",
+        title: "Select model & reasoning effort",
+        shortcut: "Alt+P",
+        run: () => statusTriggers?.openModel(),
+      },
+      {
+        id: "action:cycle-model",
+        category: "Action",
+        title: "Cycle ready model",
+        shortcut: "Alt+M",
+        run: () => cycleModel(),
+      },
+      {
+        id: "action:effort-up",
+        category: "Action",
+        title: "Raise reasoning effort",
+        shortcut: "Alt+.",
+        run: () => stepEffort(1),
+      },
+      {
+        id: "action:effort-down",
+        category: "Action",
+        title: "Lower reasoning effort",
+        shortcut: "Alt+,",
+        run: () => stepEffort(-1),
+      },
+      {
+        id: "action:permission-picker",
+        category: "Action",
+        title: "Switch permission preset",
+        run: () => statusTriggers?.openPermission(),
+      },
+      {
+        id: "action:toggle-expand",
+        category: "Action",
+        title: "Expand / collapse reasoning & tool cards",
+        shortcut: "Ctrl+O",
+        run: () => toggleExpandAll(),
+      },
+      {
+        id: "action:focus-composer",
+        category: "Action",
+        title: "Focus message input",
+        run: () => composerApi?.focus(),
+      },
+    ];
+    if (store.busy()) {
+      items.unshift({
+        id: "action:cancel-turn",
+        category: "Action",
+        title: "Cancel active turn",
+        shortcut: "Esc",
+        run: () => void store.cancelTurn(),
+      });
+    }
+    for (const cmd of store.commands()) {
+      items.push({
+        id: `cmd:${cmd.name}`,
+        category: "Command",
+        title: `/${cmd.name}${cmd.args ? ` ${cmd.args}` : ""}`,
+        subtitle: cmd.description,
+        run: () => {
+          if (cmd.args) {
+            composerApi?.setDraft(`/${cmd.name} `);
+          } else {
+            void store.sendPrompt(`/${cmd.name}`, "prompt");
+          }
+        },
+      });
+    }
+    for (const sess of store.sessions().slice(0, 12)) {
+      items.push({
+        id: `session:${sess.session_id}`,
+        category: "Session",
+        title: sess.name || sess.session_id.slice(0, 8),
+        subtitle: sess.cwd,
+        run: () => void store.switchSession(sess.session_id),
+      });
+    }
+    items.push(
+      {
+        id: "shortcut:palette",
+        category: "Shortcut",
+        title: "Command Palette / Shortcut Help",
+        shortcut: "Ctrl+K / ?",
+        run: () => void setPaletteOpen(true),
+      },
+      {
+        id: "shortcut:steer",
+        category: "Shortcut",
+        title: "Steer running turn (in composer)",
+        shortcut: "Ctrl+S",
+        run: () => composerApi?.focus(),
+      },
+      {
+        id: "shortcut:followup",
+        category: "Shortcut",
+        title: "Queue follow-up while running (in composer)",
+        shortcut: "Alt+Enter",
+        run: () => composerApi?.focus(),
+      },
+    );
+    return items;
+  });
 
   onMount(() => {
     store.start();
@@ -49,9 +211,69 @@ export function App(props: AppProps) {
         void store.probeOrReconnect();
       }
     };
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      const lower = e.key.toLowerCase();
+      if (((e.metaKey || e.ctrlKey) && !e.altKey && lower === "k") || (e.altKey && !e.ctrlKey && !e.metaKey && lower === "x")) {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (paletteOpen()) return;
+      const hasModal = Boolean(store.overlay()?.open) || store.pendingDialogs().length > 0;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "b") {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && lower === "o") {
+        e.preventDefault();
+        void store.createSession();
+        return;
+      }
+      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && lower === "o") {
+        e.preventDefault();
+        toggleExpandAll();
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (lower === "p") {
+          e.preventDefault();
+          statusTriggers?.openModel();
+          return;
+        }
+        if (lower === "m") {
+          e.preventDefault();
+          cycleModel();
+          return;
+        }
+        if (e.key === ",") {
+          e.preventDefault();
+          stepEffort(-1);
+          return;
+        }
+        if (e.key === ".") {
+          e.preventDefault();
+          stepEffort(1);
+          return;
+        }
+      }
+      if (e.key === "Escape" && !hasModal) {
+        if (sidebarOpen() && isNarrowViewport()) {
+          e.preventDefault();
+          closeSidebarIfNarrow();
+          return;
+        }
+        if (store.busy()) {
+          e.preventDefault();
+          void store.cancelTurn();
+        }
+      }
+    };
     window.addEventListener("resize", scheduleViewportSync);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    window.addEventListener("keydown", onGlobalKeyDown);
     document.addEventListener("visibilitychange", onVisibility);
     onCleanup(() => {
       if (resizeTimer) clearTimeout(resizeTimer);
@@ -59,6 +281,7 @@ export function App(props: AppProps) {
       window.removeEventListener("resize", scheduleViewportSync);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      window.removeEventListener("keydown", onGlobalKeyDown);
       document.removeEventListener("visibilitychange", onVisibility);
       if (!props.store) store.stop();
     });
@@ -107,24 +330,48 @@ export function App(props: AppProps) {
   return (
     <MareThemeProvider theme={store.theme()}>
       <div class="app-layout" data-component="mare-app">
+      <a href="#main-timeline" class="skip-link">
+        Skip to conversation
+      </a>
+      <Show when={sidebarOpen() && isNarrowViewport()}>
+        <div
+          class="sidebar-backdrop"
+          data-component="sidebar-backdrop"
+          onClick={closeSidebarIfNarrow}
+        />
+      </Show>
       <Sidebar
         open={sidebarOpen()}
         sessions={store.sessions()}
         activeSessionId={store.activeSession()?.session_id}
-        onSelect={(sid) => void store.switchSession(sid)}
-        onCreate={() => void store.createSession()}
-        onFork={(sid) => void store.forkSession(sid)}
+        onSelect={(sid) => {
+          void store.switchSession(sid);
+          closeSidebarIfNarrow();
+        }}
+        onCreate={() => {
+          void store.createSession();
+          closeSidebarIfNarrow();
+        }}
+        onFork={(sid) => {
+          void store.forkSession(sid);
+          closeSidebarIfNarrow();
+        }}
         onDelete={(sid) => void store.deleteSession(sid)}
+        onClose={closeSidebarIfNarrow}
       />
 
       <div ref={mainColRef} class="main-column">
         <header class="topbar">
           <div class="topbar-left">
             <button
+              ref={sidebarToggleRef}
               type="button"
               class="btn btn-ghost btn-sm"
               onClick={() => setSidebarOpen((v) => !v)}
-              title="Toggle sessions sidebar"
+              aria-label="Toggle sessions sidebar"
+              aria-expanded={sidebarOpen()}
+              aria-controls="sessions-sidebar"
+              title="Toggle sessions sidebar (Ctrl+B)"
             >
               ☰
             </button>
@@ -162,6 +409,15 @@ export function App(props: AppProps) {
           </div>
 
           <div class="topbar-right">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              aria-label="Open command palette"
+              title="Command palette & shortcuts (Ctrl+K or ?)"
+              onClick={() => setPaletteOpen(true)}
+            >
+              ⌘K
+            </button>
             <Show when={store.connectionState() === "connected" && store.syncState() === "syncing"}>
               <span class="conn-badge">Syncing session…</span>
             </Show>
@@ -230,13 +486,20 @@ export function App(props: AppProps) {
           </div>
         </Show>
 
-        <Timeline
-          entries={store.timeline()}
-          loading={store.sessionLoading()}
-          widthCols={store.viewport().width}
-          presentations={store.markdownPresentations()}
-          onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
-        />
+        <main id="main-timeline" class="timeline-main" aria-label="Conversation">
+          <Timeline
+            entries={store.timeline()}
+            loading={store.sessionLoading()}
+            widthCols={store.viewport().width}
+            presentations={store.markdownPresentations()}
+            onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
+            expandSignal={expandSignal()}
+          />
+        </main>
+
+        <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {store.busy() ? "Assistant is working" : `${connLabel()} · ${sessionTitle()}`}
+        </div>
 
         <Show when={store.uiResponder() && store.pendingApprovals()[0]}>
           {(approval) => (
@@ -263,6 +526,10 @@ export function App(props: AppProps) {
             onSend={(text, mode) => store.sendPrompt(text, mode)}
             onCancel={() => void store.cancelTurn()}
             onDeleteQueued={(id) => void store.deleteQueuedInput(id)}
+            onOpenHelp={() => setPaletteOpen(true)}
+            onRegisterApi={(api) => {
+              composerApi = api;
+            }}
           />
 
           <StatusBar
@@ -279,6 +546,9 @@ export function App(props: AppProps) {
             onSelectModel={(ref) => store.selectModel(ref)}
             onSelectEffort={(eff) => store.selectEffort(eff)}
             onSelectPermission={(preset) => store.selectPermissionPreset(preset)}
+            onRegisterTriggers={(api) => {
+              statusTriggers = api;
+            }}
           />
           <WidgetArea
             slot="below-editor"
@@ -320,6 +590,11 @@ export function App(props: AppProps) {
           </For>
         </div>
       </Show>
+      <CommandPalette
+        open={paletteOpen()}
+        onClose={() => setPaletteOpen(false)}
+        items={paletteItems()}
+      />
       </div>
     </MareThemeProvider>
   );

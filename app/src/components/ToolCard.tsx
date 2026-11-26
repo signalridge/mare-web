@@ -1,18 +1,28 @@
 import { Collapsible } from "@kobalte/core/collapsible";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
 import { resolveToolPresenter } from "./tool-registry";
 
 const OUTPUT_PREVIEW_CHARS = 16_000;
 
-export function ToolCard(props: { tool: ToolCallView }) {
+export function ToolCard(props: {
+  tool: ToolCallView;
+  expandSignal?: { seq: number; expanded: boolean };
+}) {
   const presenter = createMemo(() => resolveToolPresenter(props.tool.name));
   const diffProps = createMemo(() => presenter().extractDiff?.(props.tool) ?? null);
   const [open, setOpen] = createSignal(
     props.tool.status === "error" || props.tool.status === "denied",
   );
   const [showFullOutput, setShowFullOutput] = createSignal(false);
+
+  createEffect(() => {
+    const sig = props.expandSignal;
+    if (sig && sig.seq > 0) {
+      setOpen(sig.expanded);
+    }
+  });
 
   const rawBodyText = createMemo(() => props.tool.resultText ?? props.tool.output ?? "");
   const isTruncatedOutput = createMemo(
@@ -45,7 +55,7 @@ export function ToolCard(props: { tool: ToolCallView }) {
 
   return (
     <Collapsible open={open()} onOpenChange={setOpen} class="collapsible-card" data-component="tool-card">
-      <Collapsible.Trigger class="collapsible-trigger">
+      <Collapsible.Trigger class="collapsible-trigger" aria-expanded={open()}>
         <span class="collapsible-trigger-left">
           <span class={`status-dot dot-${props.tool.status}`} />
           <span class="collapsible-title">{presenter().summarize(props.tool)}</span>

@@ -22,6 +22,8 @@ export interface MareTestHarness {
   token: string;
   env: Record<string, string | undefined>;
   mareBin: string;
+  stopServer: () => void;
+  restartServer: () => Promise<void>;
   cleanup: () => void;
 }
 
@@ -141,57 +143,84 @@ export async function startMareWebHarness(opts?: {
     args.push("--set", `plugins.permissions.preset=${opts.preset}`);
   }
 
-  const mareProc = Bun.spawn(args, {
-    cwd: wsDir,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-    stdin: "ignore",
-  });
+  let mareProc: ReturnType<typeof Bun.spawn> | null = null;
+  const startServer = async () => {
+    mareProc = Bun.spawn(args, {
+      cwd: wsDir,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+      stdin: "ignore",
+    });
 
-  const readyDeadline = Date.now() + 10_000;
-  let ready = false;
-  while (Date.now() < readyDeadline) {
-    try {
-      const r = await fetch(`${baseUrl}/readyz`);
-      if (r.ok) {
-        ready = true;
-        break;
+    const readyDeadline = Date.now() + 10_000;
+    let ready = false;
+    while (Date.now() < readyDeadline) {
+      try {
+        const r = await fetch(`${baseUrl}/readyz`);
+        if (r.ok) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // Wait for listener bind
       }
-    } catch {
-      // Wait for listener bind
+      await Bun.sleep(50);
     }
-    await Bun.sleep(50);
-  }
-  if (!ready) {
-    const errText = await new Response(mareProc.stderr as ReadableStream).text();
-    mareProc.kill();
+    if (!ready) {
+      const errText = mareProc ? await new Response(mareProc.stderr as ReadableStream).text() : "";
+      mareProc?.kill();
+      throw new Error(`mare --web-listen timed out: ${errText}`);
+    }
+  };
+
+  try {
+    await startServer();
+  } catch (err) {
     rmSync(workDir, { recursive: true, force: true });
-    throw new Error(`mare --web-listen timed out: ${errText}`);
+    throw err;
   }
 
-  const urlRes = Bun.spawnSync([mareBin, "web", "url"], {
-    cwd: wsDir,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const printedUrl = urlRes.stdout.toString().trim().split(/\s+/).find((s) => s.startsWith("http"));
-  const token =
-    printedUrl && new URL(printedUrl).searchParams.get("token")
+  const readCurrentToken = () => {
+    const urlRes = Bun.spawnSync([mareBin, "web", "url"], {
+      cwd: wsDir,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const printedUrl = urlRes.stdout.toString().trim().split(/\s+/).find((s) => s.startsWith("http"));
+    return printedUrl && new URL(printedUrl).searchParams.get("token")
       ? new URL(printedUrl).searchParams.get("token")!
       : readFileSync(join(stateDir, "mare/host/token"), "utf8").trim();
+  };
+  let token = readCurrentToken();
+
+  const stopServer = () => {
+    if (mareProc) {
+      mareProc.kill("SIGKILL");
+      mareProc = null;
+    }
+  };
 
   return {
     workDir,
     wsDir,
     baseUrl,
     port,
-    token,
+    get token() {
+      return token;
+    },
     env,
     mareBin,
+    stopServer,
+    restartServer: async () => {
+      stopServer();
+      await Bun.sleep(200);
+      await startServer();
+      token = readCurrentToken();
+    },
     cleanup: () => {
-      mareProc.kill();
+      stopServer();
       rmSync(workDir, { recursive: true, force: true });
     },
   };

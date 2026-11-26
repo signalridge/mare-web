@@ -41,6 +41,7 @@ import type {
 import { measureViewport } from "../surfaces/viewport";
 import {
   applyTimelineEvent,
+  applyTimelineEventImmutable,
   buildTimelineFromBaseline,
   buildTimelineFromSessionItems,
   type TimelineEntry,
@@ -105,17 +106,7 @@ export interface PermissionState {
   desc?: string;
 }
 
-function cloneEntries(entries: TimelineEntry[]): TimelineEntry[] {
-  return entries.map((e) => {
-    if (e.kind === "assistant") {
-      return { ...e, blocks: e.blocks.map((b) => ({ ...b })) };
-    }
-    if (e.kind === "tool_call") {
-      return { ...e, tool: { ...e.tool } };
-    }
-    return { ...e };
-  });
-}
+const MAX_PRESENTATION_CACHE = 200;
 
 export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [connectionState, setConnectionState] = createSignal<ConnectionState>("disconnected");
@@ -376,9 +367,22 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   rpc.onNotification<UiOverlayParams>("ui.overlay", applyOverlayState);
 
+  function setBoundedPresentation(snap: MarkdownPresentationSnapshot): void {
+    setMarkdownPresentations((prev) => {
+      const next: Record<string, MarkdownPresentationSnapshot> = { ...prev, [snap.document_id]: snap };
+      const keys = Object.keys(next);
+      if (keys.length > MAX_PRESENTATION_CACHE) {
+        for (let i = 0; i < keys.length - MAX_PRESENTATION_CACHE; i++) {
+          delete next[keys[i]!];
+        }
+      }
+      return next;
+    });
+  }
+
   rpc.onNotification<MarkdownPresentationSnapshot>("ui.markdown_changed", (snap) => {
     if (!snap || !snap.document_id || !isActiveSessionTarget(snap.session_id)) return;
-    setMarkdownPresentations((prev) => ({ ...prev, [snap.document_id]: snap }));
+    setBoundedPresentation(snap);
   });
 
   rpc.onNotification<UiComponentUpdateParams>("ui/component-updated", (params) => {
@@ -638,9 +642,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   function applyLiveEvent(ev: AgentEventEnvelope): void {
     applySideEffects(ev);
-    const next = cloneEntries(timeline());
-    const res = applyTimelineEvent(next, ev);
-    setTimeline(next);
+    const res = applyTimelineEventImmutable(timeline(), ev);
+    setTimeline(res.next);
     if (res.offsetMismatch && activeSession()?.session_id) {
       void subscribeToSession(activeSession()!.session_id, undefined, true);
     }
@@ -753,6 +756,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function hydrateAfterConnect(init: InitializeResult): Promise<void> {
+    const prevSid = activeSession()?.session_id;
     try {
       await Promise.all([
         refreshSessions(),
@@ -765,10 +769,19 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       let session = init.session ?? null;
       if (!session) {
         const list = sessions();
-        if (list.length > 0) {
-          session = await rpc.call<LiveSession>("session.load", {
-            session_id: list[0]!.session_id,
-          });
+        const preferred = prevSid ? list.find((s) => s.session_id === prevSid) : undefined;
+        const target = preferred ?? list[0];
+        if (target) {
+          try {
+            session = await rpc.call<LiveSession>("session.load", {
+              session_id: target.session_id,
+            });
+          } catch {
+            const fallback = list.find((s) => s.session_id !== target.session_id);
+            session = fallback
+              ? await rpc.call<LiveSession>("session.load", { session_id: fallback.session_id })
+              : await rpc.call<LiveSession>("session.create", {});
+          }
         } else {
           session = await rpc.call<LiveSession>("session.create", {});
         }
@@ -1002,40 +1015,45 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     const trimmed = text.trim();
     if (!trimmed) return;
 
-    if (trimmed.startsWith("/") && mode === "prompt") {
-      const res = await rpc.call<{ result?: unknown }>("commands.run", {
-        line: trimmed,
-        session_id: s.session_id,
-      });
-      if (res?.result !== undefined && res.result !== null) {
-        pushToast(typeof res.result === "string" ? res.result : JSON.stringify(res.result), "info");
+    try {
+      if (trimmed.startsWith("/") && mode === "prompt") {
+        const res = await rpc.call<{ result?: unknown }>("commands.run", {
+          line: trimmed,
+          session_id: s.session_id,
+        });
+        if (res?.result !== undefined && res.result !== null) {
+          pushToast(typeof res.result === "string" ? res.result : JSON.stringify(res.result), "info");
+        }
+        return;
       }
-      return;
-    }
 
-    const requestId =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const requestId =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
-    if (mode === "steer" && busy()) {
-      await rpc.call("agent.steer", {
+      if (mode === "steer" && busy()) {
+        await rpc.call("agent.steer", {
+          session_id: s.session_id,
+          expected_epoch: s.session_epoch,
+          input: trimmed,
+          request_id: requestId,
+          source: "web",
+        });
+        return;
+      }
+
+      await rpc.call("agent.prompt", {
         session_id: s.session_id,
         expected_epoch: s.session_epoch,
         input: trimmed,
         request_id: requestId,
         source: "web",
       });
-      return;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      throw err;
     }
-
-    await rpc.call("agent.prompt", {
-      session_id: s.session_id,
-      expected_epoch: s.session_epoch,
-      input: trimmed,
-      request_id: requestId,
-      source: "web",
-    });
   }
 
   async function cancelTurn(clearQueue = false): Promise<void> {
@@ -1225,6 +1243,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     if (!sid || !source || !hasPresentableFence(source)) return;
     const cacheKey = `${sid}\0${documentId}\0${source}`;
     if (requestedPresentationKeys.has(cacheKey)) return;
+    if (requestedPresentationKeys.size >= MAX_PRESENTATION_CACHE) {
+      requestedPresentationKeys.clear();
+    }
     requestedPresentationKeys.add(cacheKey);
     try {
       const snap = await rpc.call<MarkdownPresentationSnapshot>("ui.render_markdown", {
@@ -1234,7 +1255,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         viewport: viewport(),
       });
       if (snap && snap.document_id && activeSession()?.session_id === sid) {
-        setMarkdownPresentations((prev) => ({ ...prev, [snap.document_id]: snap }));
+        setBoundedPresentation(snap);
       }
     } catch {
       // Fall back silently to client Markdown rendering

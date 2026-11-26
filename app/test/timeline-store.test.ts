@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   applyTimelineEvent,
+  applyTimelineEventImmutable,
   buildTimelineFromBaseline,
   type TimelineEntry,
 } from "../src/state/timeline";
@@ -922,6 +923,107 @@ describe("createMareStore baseline + callbacks", () => {
         expect(tool.name).toBe("todo_write");
       }
     }
+  });
+
+  test("applyTimelineEventImmutable uses structural sharing on 1000-turn timelines and reconnect preserves active session", async () => {
+    const entries: TimelineEntry[] = [];
+    for (let i = 0; i < 1000; i++) {
+      entries.push({ kind: "user", id: `u-${i}`, text: `Prompt ${i}`, images: [] });
+      entries.push({
+        kind: "assistant",
+        id: `a-${i}`,
+        streaming: i === 999,
+        blocks: [{ type: "text", text: `Reply ${i}`, byteOffset: 7 + String(i).length }],
+      });
+    }
+    const { next } = applyTimelineEventImmutable(entries, {
+      seq: 1,
+      type: "item/delta",
+      session_epoch: "ep1",
+      data: { item_id: "a-999", kind: "text", delta: "!", offset: entries[1999]!.kind === "assistant" ? (entries[1999]!.blocks[0] as any).byteOffset : 0 },
+    });
+    expect(next.length).toBe(2000);
+    // Unmodified entries keep exact object reference
+    expect(next[0]).toBe(entries[0]);
+    expect(next[1997]).toBe(entries[1997]);
+    // Mutated tail entry gets new identity
+    expect(next[1999]).not.toBe(entries[1999]);
+
+    // Verify reconnect restores previous active session when init.session is null
+    let ws!: StoreMockWs;
+    const loadedIds: string[] = [];
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new StoreMockWs()),
+      });
+      store.start();
+      let gen = 0;
+      const timer = setInterval(() => {
+        while (ws?.sent.length > 0) {
+          const msg = ws.sent.shift()!;
+          if (msg.method === "initialize") {
+            gen += 1;
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.0",
+                server: { name: "mare", version: "1.0.0" },
+                capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+                session:
+                  gen === 1
+                    ? { session_id: "s-target", session_epoch: "ep-t", cwd: "/repo", loaded: true, created_at_ms: 2, updated_at_ms: 2 }
+                    : null,
+              },
+            });
+          } else if (msg.method === "session.list") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-other", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 10 },
+                  { session_id: "s-target", cwd: "/repo", loaded: true, created_at_ms: 2, updated_at_ms: 5 },
+                ],
+              },
+            });
+          } else if (msg.method === "session.load") {
+            loadedIds.push(msg.params.session_id);
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: msg.params.session_id, session_epoch: "ep-t2", cwd: "/repo", loaded: true, created_at_ms: 2, updated_at_ms: 5 },
+            });
+          } else if (msg.method === "events.subscribe") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-t2", seq: 1 } });
+          } else if (msg.method === "session.list_items" || msg.method === "llm.list_models" || msg.method === "commands.list" || msg.method === "ui.list_markdown_presenters" || msg.method === "permissions.list") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+          } else if (msg.method === "permissions.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { preset: "auto", label: "AUTO", partial: false, rules: [], grants: {}, policy_revision: 1 } });
+          } else {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: {} });
+          }
+        }
+      }, 5);
+
+      await Bun.sleep(5);
+      ws.emitOpen();
+      await Bun.sleep(60);
+      expect(store.activeSession()?.session_id).toBe("s-target");
+
+      store.reconnect();
+      await Bun.sleep(20);
+      ws.emitOpen();
+      await Bun.sleep(80);
+      clearInterval(timer);
+
+      expect(loadedIds).toContain("s-target");
+      expect(store.activeSession()?.session_id).toBe("s-target");
+      store.stop();
+      cleanup();
+    });
+    await dispose;
   });
 });
 

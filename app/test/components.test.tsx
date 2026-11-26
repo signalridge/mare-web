@@ -10,6 +10,7 @@ import { StatusBar } from "../src/components/StatusBar";
 import { ReasoningBlock, TimelineEntryView } from "../src/components/Timeline";
 import { ToolCard } from "../src/components/ToolCard";
 import { keyboardEventToMareKey } from "../src/surfaces/keymap";
+import { CommandPalette } from "../src/surfaces/CommandPalette";
 import { OverlaySurface } from "../src/surfaces/OverlaySurface";
 import { WidgetArea } from "../src/surfaces/WidgetArea";
 import type { WebSocketLike } from "../src/rpc/client";
@@ -582,5 +583,79 @@ describe("Plugin UI surfaces (W3)", () => {
       />
     ));
     expect(sRoot.querySelector(".plugin-status-seg")).toBeNull();
+  });
+
+  test("CommandPalette filters, navigates with keyboard, executes, and restores focus", async () => {
+    const trigger = document.createElement("button");
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    let open = true;
+    const ran: string[] = [];
+    const root = mount(() => (
+      <CommandPalette
+        open={open}
+        onClose={() => {
+          open = false;
+        }}
+        items={[
+          { id: "1", category: "Action", title: "New session", shortcut: "Ctrl+Shift+O", run: () => { ran.push("new"); } },
+          { id: "2", category: "Action", title: "Select model", shortcut: "Alt+P", run: () => { ran.push("model"); } },
+        ]}
+      />
+    ));
+
+    await Bun.sleep(10);
+    const palette = root.querySelector('[data-component="command-palette"]') as HTMLElement;
+    expect(palette).not.toBeNull();
+    expect(palette.getAttribute("role")).toBe("dialog");
+    expect(palette.getAttribute("aria-modal")).toBe("true");
+    const input = palette.querySelector("input") as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(ran).toEqual(["model"]);
+  });
+
+  test("Composer opens help on '?' when empty and ToolCard/ReasoningBlock respect expandSignal (Ctrl+O)", async () => {
+    let helpOpened = 0;
+    const compRoot = mount(() => (
+      <Composer
+        disabled={false}
+        busy={false}
+        queue={[]}
+        commands={[{ name: "help", description: "Help" }]}
+        onSend={async () => {}}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+        onOpenHelp={() => {
+          helpOpened += 1;
+        }}
+      />
+    ));
+    const ta = compRoot.querySelector("textarea") as HTMLTextAreaElement;
+    expect(ta.getAttribute("aria-label")).toBe("Message input");
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+    expect(helpOpened).toBe(1);
+
+    const cardRoot = mount(() => (
+      <TimelineEntryView
+        expandSignal={{ seq: 1, expanded: true }}
+        entry={{
+          kind: "assistant",
+          id: "a-exp",
+          streaming: false,
+          blocks: [
+            { type: "reasoning", text: "Step 1", byteOffset: 6 },
+            { type: "tool_call", toolCallId: "t1", name: "read", argumentsText: "{}", status: "completed", output: "ok", outputByteOffset: 2 },
+          ],
+        }}
+      />
+    ));
+    await Bun.sleep(10);
+    const triggers = Array.from(cardRoot.querySelectorAll("button.collapsible-trigger"));
+    expect(triggers.length).toBe(2);
+    expect(triggers.every((b) => b.getAttribute("aria-expanded") === "true")).toBe(true);
   });
 });

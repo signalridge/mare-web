@@ -1,6 +1,18 @@
 import type { HighlighterCore, LanguageRegistration, ThemedToken } from "shiki/core";
 
 let highlighterPromise: Promise<HighlighterCore> | null = null;
+const MAX_HIGHLIGHT_CACHE = 400;
+const MAX_CACHED_CODE_CHARS = 32_768;
+const highlightCache = new Map<string, ThemedToken[][]>();
+
+function cacheHighlight(key: string, tokens: ThemedToken[][]): void {
+  if (highlightCache.has(key)) highlightCache.delete(key);
+  highlightCache.set(key, tokens);
+  if (highlightCache.size > MAX_HIGHLIGHT_CACHE) {
+    const oldest = highlightCache.keys().next().value;
+    if (oldest !== undefined) highlightCache.delete(oldest);
+  }
+}
 
 export type ThemeAppearance = "dark" | "light";
 
@@ -82,6 +94,16 @@ export async function highlightCodeTokens(
   if (!loader) {
     return code.split("\n").map((line) => [{ content: line, offset: 0 }]);
   }
+  const cacheable = code.length <= MAX_CACHED_CODE_CHARS;
+  const cacheKey = cacheable ? `${appearance}:${normalized}:${code}` : "";
+  if (cacheable) {
+    const cached = highlightCache.get(cacheKey);
+    if (cached) {
+      highlightCache.delete(cacheKey);
+      highlightCache.set(cacheKey, cached);
+      return cached;
+    }
+  }
   try {
     const hl = await getHighlighter();
     if (!hl.getLoadedLanguages().includes(normalized)) {
@@ -89,7 +111,9 @@ export async function highlightCodeTokens(
       await hl.loadLanguage(...mod.default);
     }
     const theme = THEME_BY_APPEARANCE[appearance] ?? THEME_BY_APPEARANCE.dark;
-    return hl.codeToTokens(code, { lang: normalized, theme }).tokens;
+    const tokens = hl.codeToTokens(code, { lang: normalized, theme }).tokens;
+    if (cacheable) cacheHighlight(cacheKey, tokens);
+    return tokens;
   } catch {
     return code.split("\n").map((line) => [{ content: line, offset: 0 }]);
   }

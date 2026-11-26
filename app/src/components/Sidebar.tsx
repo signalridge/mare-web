@@ -20,6 +20,7 @@ export interface SidebarProps {
   onCreate: () => void;
   onFork: (sessionId: string) => void;
   onDelete: (sessionId: string) => void;
+  onClose?: () => void;
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -37,17 +38,36 @@ export function Sidebar(props: SidebarProps) {
   });
 
   return (
-    <aside class={`sidebar ${props.open ? "" : "collapsed"}`} data-component="sidebar">
+    <aside
+      id="sessions-sidebar"
+      class={`sidebar ${props.open ? "" : "collapsed"}`}
+      data-component="sidebar"
+      aria-label="Sessions"
+      aria-hidden={!props.open}
+    >
       <div class="sidebar-header">
         <div class="sidebar-brand">
           <span>Sessions</span>
-          <button type="button" class="btn btn-primary btn-sm" onClick={props.onCreate}>
-            + New
-          </button>
+          <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
+            <button type="button" class="btn btn-primary btn-sm" onClick={props.onCreate}>
+              + New
+            </button>
+            <Show when={props.onClose}>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm sidebar-close-btn"
+                aria-label="Close sessions sidebar"
+                onClick={() => props.onClose?.()}
+              >
+                ✕
+              </button>
+            </Show>
+          </div>
         </div>
         <input
           type="text"
           class="sidebar-search"
+          aria-label="Search sessions"
           placeholder="Search sessions…"
           value={query()}
           onInput={(e) => setQuery(e.currentTarget.value)}
@@ -92,6 +112,7 @@ export function Sidebar(props: SidebarProps) {
                         type="button"
                         class="btn btn-ghost btn-sm"
                         title="Fork session"
+                        aria-label={`Fork session ${title()}`}
                         onClick={() => props.onFork(session.session_id)}
                       >
                         ⑂
@@ -100,6 +121,7 @@ export function Sidebar(props: SidebarProps) {
                         type="button"
                         class="btn btn-ghost btn-sm"
                         title="Delete session"
+                        aria-label={`Delete session ${title()}`}
                         onClick={() => props.onDelete(session.session_id)}
                       >
                         ✕
