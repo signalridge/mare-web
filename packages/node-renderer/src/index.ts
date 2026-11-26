@@ -1,5 +1,12 @@
 export * from "./types";
 export * from "./style";
+export {
+  buildThemeStylesheet,
+  applyThemeToDocument,
+  normalizeAppearance,
+  MareThemeProvider,
+  useThemeAppearance,
+} from "./theme";
 export { highlightCodeTokens, type ThemeAppearance } from "./highlight";
 export { DiffView, type DiffViewProps } from "./DiffView";
 export { Markdown, CodeBlock, isSafeHref } from "./Markdown";

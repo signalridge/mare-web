@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { render } from "solid-js/web";
-import { NodeView, type WireNode } from "../src/index";
+import {
+  applyThemeToDocument,
+  buildThemeStylesheet,
+  MareThemeProvider,
+  NodeView,
+  type ThemeSnapshot,
+  type WireNode,
+} from "../src/index";
 import goldenNodes from "../fixtures/nodes.json";
+import goldenTheme from "../fixtures/theme-sample.json";
 
 const cleanupFns: Array<() => void> = [];
 
@@ -118,5 +126,45 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
 
     const unknownBare = mountNode({ type: "future_leaf" });
     expect(unknownBare.textContent).toContain("future_leaf");
+  });
+
+  test("generates CSS variables/.hl-* rules from real ThemeSnapshot and updates rendered nodes on theme change", () => {
+    const sampleTheme = goldenTheme as ThemeSnapshot;
+    const css = buildThemeStylesheet(sampleTheme);
+    expect(css).toContain("--mare-MareAccent-fg: #a0a4ff;");
+    expect(css).toContain(".hl-MareAccent { color: var(--mare-MareAccent-fg); }");
+    expect(css).toContain(".hl-MareBorderActive { color: var(--mare-MareBorderActive-fg); font-weight: 700; }");
+
+    const f = goldenNodes as Record<string, WireNode>;
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    cleanupFns.push(
+      render(
+        () => (
+          <MareThemeProvider theme={sampleTheme}>
+            <NodeView node={f.span_hl_link!} />
+          </MareThemeProvider>
+        ),
+        root,
+      ),
+    );
+    const styleEl = document.getElementById("mare-theme-styles") as HTMLStyleElement;
+    expect(styleEl).not.toBeNull();
+    expect(styleEl.textContent).toContain("#a0a4ff");
+    expect(document.documentElement.dataset.mareAppearance).toBe("dark");
+    expect(root.querySelector("a.hl-MareAccent")).not.toBeNull();
+
+    const updatedTheme: ThemeSnapshot = {
+      ...sampleTheme,
+      revision: sampleTheme.revision + 1,
+      appearance: "light",
+      styles: {
+        ...sampleTheme.styles,
+        MareAccent: { fg: "#0969da", bold: true },
+      },
+    };
+    applyThemeToDocument(updatedTheme);
+    expect(document.documentElement.dataset.mareAppearance).toBe("light");
+    expect(styleEl.textContent).toContain("--mare-MareAccent-fg: #0969da;");
   });
 });

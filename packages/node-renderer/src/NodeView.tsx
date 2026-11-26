@@ -1,5 +1,6 @@
 import { For, Show, type JSX } from "solid-js";
 import type { ThemeAppearance } from "./highlight";
+import { normalizeAppearance, useThemeAppearance } from "./theme";
 import { BlockView, ClipView, FramesView, ListView, RowView, SpinnerView, SplitView } from "./kinds/LayoutNodes";
 import { CodeNodeView, DiffNodeView, ImageNodeView, MarkdownNodeView, PresentedMarkdownNodeView } from "./kinds/RichNodes";
 import { GapView, IndentView, LineView, LinesView, ParagraphView, SpanView } from "./kinds/TextNodes";
@@ -124,6 +125,10 @@ function renderInnerNode(
  * Renders any wire-encoded `mare.Node` inside a monospace container matching terminal column sizing.
  */
 export function NodeView(props: NodeViewProps) {
+  const ctxAppearance = useThemeAppearance();
+  const resolvedAppearance = () =>
+    props.appearance ??
+    (props.theme?.appearance ? normalizeAppearance(props.theme.appearance) : ctxAppearance());
   return (
     <Show when={props.node !== null && props.node !== undefined}>
       <div
@@ -132,7 +137,7 @@ export function NodeView(props: NodeViewProps) {
       >
         {renderInnerNode(props.node, {
           theme: props.theme,
-          appearance: props.appearance,
+          appearance: resolvedAppearance(),
           widthCols: props.widthCols,
         })}
       </div>

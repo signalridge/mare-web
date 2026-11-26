@@ -326,6 +326,12 @@ describe("createMareStore baseline + callbacks", () => {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
           } else if (msg.method === "status.get") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } });
+          } else if (msg.method === "theme.get") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { appearance: "dark", revision: 1, styles: { MareAccent: { fg: "#a0a4ff" } } },
+            });
           } else if (msg.method === "llm.get_model") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { ref: "faux/echo", provider: "faux", model_id: "echo", available: true, ready: true, reasoning: false, efforts: [], images: false, defer_loading: false, parameters: [] } });
           } else if (msg.method === "usage.get") {
@@ -393,6 +399,21 @@ describe("createMareStore baseline + callbacks", () => {
       clearInterval(responder);
 
       expect(store.permission().preset).toBe("read-only");
+      expect(store.theme()?.styles?.MareAccent?.fg).toBe("#a0a4ff");
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "theme/changed",
+          session_id: "s1",
+          session_epoch: "ep1",
+          seq: 7,
+          data: { appearance: "light", revision: 2, styles: { MareAccent: { fg: "#0969da" } } },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.theme()?.appearance).toBe("light");
+      expect(store.theme()?.styles?.MareAccent?.fg).toBe("#0969da");
       expect(store.sessions().map((s) => s.session_id)).toEqual(["s1"]);
       expect(store.timeline().length).toBe(2);
       const assistant = store.timeline()[1]!;
@@ -461,6 +482,12 @@ describe("createMareStore baseline + callbacks", () => {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
           } else if (msg.method === "status.get") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } });
+          } else if (msg.method === "theme.get") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { appearance: "dark", revision: 1, styles: { MareAccent: { fg: "#a0a4ff" } } },
+            });
           } else if (msg.method === "llm.get_model") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { ref: "faux/echo", provider: "faux", model_id: "echo", available: true, ready: true, reasoning: false, efforts: [], images: false, defer_loading: false, parameters: [] } });
           } else if (msg.method === "usage.get") {

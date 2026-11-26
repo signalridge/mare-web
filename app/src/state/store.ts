@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { applyThemeToDocument, type ThemeSnapshot } from "@mare-web/node-renderer";
 import { MareRpcClient, RpcCallError, type ConnectionState, type RpcClientOptions } from "../rpc/client";
 import type {
   AgentEventEnvelope,
@@ -128,6 +129,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [commands, setCommands] = createSignal<CommandInfo[]>([]);
   const [permission, setPermission] = createSignal<PermissionState>({ preset: "auto" });
   const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
+  const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
 
   const [pendingApprovals, setPendingApprovals] = createSignal<PendingApproval[]>([]);
   const [pendingDialogs, setPendingDialogs] = createSignal<PendingDialog[]>([]);
@@ -363,6 +365,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       hasLivePermission = true;
       setPermission({ preset: permEv.preset, label: permEv.label, partial: permEv.partial });
     }
+    const themeEv = retained.events?.["theme/changed"] as ThemeSnapshot | undefined;
+    if (themeEv?.styles) {
+      applyThemeSnapshot(themeEv);
+    }
 
     try {
       const rawEntries: unknown[] = [];
@@ -505,6 +511,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           ? data.level
           : "info";
       pushToast(data.text, lvl);
+    } else if (ev.type === "theme/changed") {
+      applyThemeSnapshot(data as unknown as ThemeSnapshot);
     } else if (ev.type === "session/changed" && typeof data.session_id === "string") {
       void refreshSessions();
     }
@@ -580,9 +588,30 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     ]);
   }
 
+  function applyThemeSnapshot(snap: ThemeSnapshot | null | undefined): void {
+    if (!snap || typeof snap !== "object" || !snap.styles) return;
+    setTheme(snap);
+    applyThemeToDocument(snap);
+  }
+
+  async function refreshTheme(): Promise<void> {
+    try {
+      const snap = await rpc.call<ThemeSnapshot>("theme.get", {});
+      applyThemeSnapshot(snap);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   async function hydrateAfterConnect(init: InitializeResult): Promise<void> {
     try {
-      await Promise.all([refreshSessions(), refreshModels(), refreshCommands(), refreshStatus()]);
+      await Promise.all([
+        refreshSessions(),
+        refreshModels(),
+        refreshCommands(),
+        refreshStatus(),
+        refreshTheme(),
+      ]);
       let session = init.session ?? null;
       if (!session) {
         const list = sessions();
@@ -902,6 +931,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     commands,
     permission,
     hostStatus,
+    theme,
     pendingApprovals,
     pendingDialogs,
     toasts,

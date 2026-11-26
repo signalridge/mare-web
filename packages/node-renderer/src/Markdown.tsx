@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Sw
 import { marked, type Token, type Tokens } from "marked";
 import type { ThemedToken } from "shiki/core";
 import { highlightCodeTokens, type ThemeAppearance } from "./highlight";
+import { useThemeAppearance } from "./theme";
 import type { PresentedMarkdownBlock, WireNode } from "./types";
 
 const STREAMING_RENDER_INTERVAL_MS = 80;
@@ -24,6 +25,7 @@ export function CodeBlock(props: {
   deferHighlight?: boolean;
   appearance?: ThemeAppearance;
 }) {
+  const themeAppearance = useThemeAppearance();
   const [tokens, setTokens] = createSignal<ThemedToken[][]>(
     props.code.split("\n").map((line) => [{ content: line, offset: 0 }]),
   );
@@ -32,7 +34,7 @@ export function CodeBlock(props: {
   createEffect(() => {
     const code = props.code;
     const lang = props.lang;
-    const appearance = props.appearance ?? "dark";
+    const appearance = props.appearance ?? themeAppearance();
     const defer = Boolean(props.deferHighlight);
     if (defer) {
       setTokens(code.split("\n").map((line) => [{ content: line, offset: 0 }]));

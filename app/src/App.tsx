@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { MareThemeProvider } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
 import { InteractionDialog } from "./components/InteractionDialog";
@@ -76,7 +77,8 @@ export function App(props: AppProps) {
   };
 
   return (
-    <div class="app-layout" data-component="mare-app">
+    <MareThemeProvider theme={store.theme()}>
+      <div class="app-layout" data-component="mare-app">
       <Sidebar
         open={sidebarOpen()}
         sessions={store.sessions()}
@@ -235,6 +237,7 @@ export function App(props: AppProps) {
           </For>
         </div>
       </Show>
-    </div>
+      </div>
+    </MareThemeProvider>
   );
 }
