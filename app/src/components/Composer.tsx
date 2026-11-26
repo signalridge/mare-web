@@ -58,11 +58,17 @@ export function Composer(props: ComposerProps) {
     const val = text().trim();
     if (!val || props.disabled || sending()) return;
     setSending(true);
+    setText("");
+    setSlashDismissed(false);
+    queueMicrotask(autoResize);
     try {
       await props.onSend(val, mode);
-      setText("");
-      setSlashDismissed(false);
-      queueMicrotask(autoResize);
+    } catch (err) {
+      if (!text()) {
+        setText(val);
+        queueMicrotask(autoResize);
+      }
+      throw err;
     } finally {
       setSending(false);
     }
