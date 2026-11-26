@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import { applyThemeToDocument, type ThemeSnapshot, type WireNode } from "@mare-web/node-renderer";
+import { runViewTransition } from "../lib/utils";
 import { MareRpcClient, RpcCallError, type ConnectionState, type RpcClientOptions } from "../rpc/client";
 import type {
   AgentEventEnvelope,
@@ -138,6 +139,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [permissionPresets, setPermissionPresets] = createSignal<PermissionPresetEntry[]>([]);
   const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
   const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
+  const [reduceMotion, setReduceMotion] = createSignal(false);
   const [widgets, setWidgets] = createSignal<UiWidgetParams[]>([]);
   const [statusSegments, setStatusSegments] = createSignal<UiStatusParams[]>([]);
   const [overlay, setOverlay] = createSignal<UiOverlayParams | null>(null);
@@ -161,6 +163,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let bufferedEvents: AgentEventEnvelope[] = [];
   let subscribeGeneration = 0;
   let hasLivePermission = false;
+  let pendingTimelineTransition = false;
+
+  function applyReduceMotion(enabled: boolean): void {
+    setReduceMotion(enabled);
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.reduceMotion = enabled ? "true" : "false";
+    }
+  }
 
   function pushToast(text: string, level: ToastNotice["level"] = "info"): void {
     const id = nextToastId++;
@@ -632,7 +642,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           : "info";
       pushToast(data.text, lvl);
     } else if (ev.type === "theme/changed") {
-      applyThemeSnapshot(data as unknown as ThemeSnapshot);
+      const candidate =
+        data && typeof data === "object" && "snapshot" in data
+          ? (data.snapshot as ThemeSnapshot | undefined)
+          : (data as unknown as ThemeSnapshot);
+      applyThemeSnapshot(candidate);
+    } else if (ev.type === "option/changed" && data.name === "reduce_motion") {
+      applyReduceMotion(Boolean(data.value));
     } else if (ev.type === "ui/presenter-changed") {
       void refreshMarkdownPresenters();
     } else if (ev.type === "session/changed" && typeof data.session_id === "string") {
@@ -679,7 +695,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           branch: "current",
         });
         if (activeSession()?.session_id !== sessionId) return;
-        setTimeline(buildTimelineFromSessionItems(itemsRes.data ?? []));
+        const nextEntries = buildTimelineFromSessionItems(itemsRes.data ?? []);
+        if (pendingTimelineTransition) {
+          pendingTimelineTransition = false;
+          runViewTransition(() => setTimeline(nextEntries));
+        } else {
+          setTimeline(nextEntries);
+        }
       }
       setSyncState("live");
     }
@@ -725,7 +747,22 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       refreshModelAndUsage(session.session_id),
       refreshAgentState(session.session_id),
       refreshPermissions(session.session_id, session.session_epoch),
+      refreshMotionPreference(session.session_id),
     ]);
+  }
+
+  async function refreshMotionPreference(sessionId: string): Promise<void> {
+    try {
+      const res = await rpc.call<Record<string, unknown>>("options.get", {
+        session_id: sessionId,
+        keys: ["reduce_motion"],
+      });
+      if (typeof res?.reduce_motion === "boolean") {
+        applyReduceMotion(res.reduce_motion);
+      }
+    } catch {
+      // Non-fatal on older hosts
+    }
   }
 
   function applyThemeSnapshot(snap: ThemeSnapshot | null | undefined): void {
@@ -765,6 +802,12 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         refreshStatus(),
         refreshTheme(),
         refreshMarkdownPresenters(),
+        rpc
+          .call("events.subscribe", {
+            scope: "all",
+            include: ["theme/changed", "option/changed"],
+          })
+          .catch(() => undefined),
       ]);
       let session = init.session ?? null;
       if (!session) {
@@ -945,6 +988,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setSessionLoading(true);
     try {
       const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
+      pendingTimelineTransition = true;
       setTimeline([]);
       setQueue([]);
       setWidgets([]);
@@ -1023,6 +1067,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         });
         if (res?.result !== undefined && res.result !== null) {
           pushToast(typeof res.result === "string" ? res.result : JSON.stringify(res.result), "info");
+        }
+        if (/^\/theme(?:\s|$)/.test(trimmed)) {
+          void refreshTheme();
         }
         return;
       }
@@ -1285,6 +1332,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     permissionPresets,
     hostStatus,
     theme,
+    reduceMotion,
     widgets,
     statusSegments,
     overlay,

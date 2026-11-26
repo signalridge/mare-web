@@ -3,8 +3,10 @@ import { render } from "solid-js/web";
 import {
   applyThemeToDocument,
   buildThemeStylesheet,
+  hexToOklch,
   MareThemeProvider,
   NodeView,
+  resolveThemeAppearance,
   type ThemeSnapshot,
   type WireNode,
 } from "../src/index";
@@ -166,5 +168,23 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     applyThemeToDocument(updatedTheme);
     expect(document.documentElement.dataset.mareAppearance).toBe("light");
     expect(styleEl.textContent).toContain("--mare-MareAccent-fg: #0969da;");
+    expect(styleEl.textContent).toContain("--accent: oklch(");
+    expect(styleEl.textContent).toContain("color-mix(in oklch,");
+    expect(hexToOklch("#a0a4ff")).toMatch(/^oklch\(/);
+
+    // Light theme styles with terminal appearance="dark" (headless mare --web-listen) resolve to light
+    const headlessLightTheme: ThemeSnapshot = {
+      ...sampleTheme,
+      revision: sampleTheme.revision + 2,
+      active: "light",
+      appearance: "dark",
+      styles: {
+        ...sampleTheme.styles,
+        MareText: { fg: "#44475f" },
+        MareCodeBlock: { bg: "#e5e7eb" },
+        MareModeReadOnly: { fg: "#ffffff", bg: "#2f8a5c", bold: true },
+      },
+    };
+    expect(resolveThemeAppearance(headlessLightTheme)).toBe("light");
   });
 });

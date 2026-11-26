@@ -4,6 +4,8 @@ export {
   buildThemeStylesheet,
   applyThemeToDocument,
   normalizeAppearance,
+  resolveThemeAppearance,
+  hexToOklch,
   MareThemeProvider,
   useThemeAppearance,
 } from "./theme";

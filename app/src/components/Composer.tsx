@@ -91,7 +91,7 @@ export function Composer(props: ComposerProps) {
     if (ev.isComposing || ev.keyCode === 229) return;
 
     const cmds = matchingCommands();
-    if (cmds.length > 0) {
+    if (cmds.length > 0 && !text().includes(" ")) {
       if (ev.key === "ArrowDown") {
         ev.preventDefault();
         setSlashIndex((i) => (i + 1) % cmds.length);
@@ -250,7 +250,7 @@ export function Composer(props: ComposerProps) {
 
         <div class="composer-toolbar">
           <div class="composer-toolbar-left">
-            <span style={{ "font-size": "11.5px", color: "var(--text-dim)" }}>
+            <span class="text-[13px] text-dim-foreground tabular-nums">
               <code>/</code> commands · <code>Enter</code> send · <code>Esc</code> cancel
             </span>
           </div>

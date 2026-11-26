@@ -158,6 +158,7 @@ try {
 
   await page.getByTitle("Select model and reasoning effort").click();
   await page.locator(".dialog-content").waitFor({ state: "visible" });
+  await page.waitForTimeout(180);
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "04-model-picker.png") });
   }

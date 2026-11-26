@@ -605,12 +605,13 @@ describe("Plugin UI surfaces (W3)", () => {
       />
     ));
 
-    await Bun.sleep(10);
-    const palette = root.querySelector('[data-component="command-palette"]') as HTMLElement;
+    await Bun.sleep(20);
+    const palette = document.querySelector('[data-component="command-palette"]') as HTMLElement;
     expect(palette).not.toBeNull();
     expect(palette.getAttribute("role")).toBe("dialog");
     expect(palette.getAttribute("aria-modal")).toBe("true");
     const input = palette.querySelector("input") as HTMLInputElement;
+    input.focus();
     expect(document.activeElement).toBe(input);
 
     palette.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));

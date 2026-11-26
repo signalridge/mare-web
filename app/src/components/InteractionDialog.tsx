@@ -1,7 +1,14 @@
-import { Dialog } from "@kobalte/core/dialog";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { PendingDialog } from "../state/store";
+import { Button } from "./ui/button";
+import {
+  AppDialog,
+  AppDialogBody,
+  AppDialogFooter,
+  AppDialogHeader,
+  AppDialogTitle,
+} from "./ui/dialog";
 
 export interface InteractionDialogProps {
   dialog: PendingDialog | undefined;
@@ -109,43 +116,29 @@ export function InteractionDialog(props: InteractionDialogProps) {
   };
 
   return (
-    <Dialog open={Boolean(props.dialog)} onOpenChange={(open) => !open && cancel()}>
-      <Dialog.Portal>
-        <Dialog.Overlay class="dialog-overlay" />
-        <div class="dialog-positioner">
-          <Dialog.Content class="dialog-content">
-            <Show when={props.dialog}>
-              {(d) => (
-                <Switch>
-                  <Match when={d().kind === "confirm"}>
-                    {(() => {
-                      const c = d() as Extract<PendingDialog, { kind: "confirm" }>;
-                      return (
-                        <>
-                          <div class="dialog-header">
-                            <Dialog.Title class="dialog-title">Confirmation</Dialog.Title>
-                          </div>
-                          <div class="dialog-body">{c.params.prompt}</div>
-                          <div class="dialog-footer">
-                            <button
-                              type="button"
-                              class="btn"
-                              onClick={() => c.resolve({ confirmed: false })}
-                            >
-                              No
-                            </button>
-                            <button
-                              type="button"
-                              class="btn btn-primary"
-                              onClick={() => c.resolve({ confirmed: true })}
-                            >
-                              Yes
-                            </button>
-                          </div>
-                        </>
-                      );
-                    })()}
-                  </Match>
+    <AppDialog open={Boolean(props.dialog)} onOpenChange={(open) => !open && cancel()}>
+      <Show when={props.dialog}>
+        {(d) => (
+          <Switch>
+            <Match when={d().kind === "confirm"}>
+              {(() => {
+                const c = d() as Extract<PendingDialog, { kind: "confirm" }>;
+                return (
+                  <>
+                    <AppDialogHeader>
+                      <AppDialogTitle>Confirmation</AppDialogTitle>
+                    </AppDialogHeader>
+                    <AppDialogBody>{c.params.prompt}</AppDialogBody>
+                    <AppDialogFooter>
+                      <Button onClick={() => c.resolve({ confirmed: false })}>No</Button>
+                      <Button variant="primary" onClick={() => c.resolve({ confirmed: true })}>
+                        Yes
+                      </Button>
+                    </AppDialogFooter>
+                  </>
+                );
+              })()}
+            </Match>
 
                   <Match when={d().kind === "input" || d().kind === "editor"}>
                     {(() => {
@@ -153,11 +146,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       const isSecret = p.kind === "input" && p.params.secret;
                       return (
                         <>
-                          <div class="dialog-header">
-                            <Dialog.Title class="dialog-title">
+                          <AppDialogHeader>
+                            <AppDialogTitle>
                               {p.params.title || (p.kind === "editor" ? "Edit text" : "Input")}
-                            </Dialog.Title>
-                          </div>
+                            </AppDialogTitle>
+                          </AppDialogHeader>
                           <div class="dialog-body">
                             <Show
                               when={p.kind === "editor"}
@@ -216,14 +209,14 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       };
                       return (
                         <>
-                          <div class="dialog-header">
-                            <Dialog.Title class="dialog-title">
+                          <AppDialogHeader>
+                            <AppDialogTitle>
                               {s.params.title || "Select"}
-                            </Dialog.Title>
+                            </AppDialogTitle>
                             <Show when={s.params.title_right !== undefined && s.params.title_right !== null}>
                               <NodeView node={s.params.title_right as WireNode} />
                             </Show>
-                          </div>
+                          </AppDialogHeader>
                           <div
                             class="dialog-body"
                             onKeyDown={(e) => {
@@ -354,11 +347,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       const qp = d() as Extract<PendingDialog, { kind: "questions" }>;
                       return (
                         <>
-                          <div class="dialog-header">
-                            <Dialog.Title class="dialog-title">
+                          <AppDialogHeader>
+                            <AppDialogTitle>
                               {qp.params.title || "Questions"}
-                            </Dialog.Title>
-                          </div>
+                            </AppDialogTitle>
+                          </AppDialogHeader>
                           <div class="dialog-body">
                             <For each={qp.params.questions}>
                               {(q, idx) => {
@@ -426,11 +419,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       const el = d() as Extract<PendingDialog, { kind: "elicitation" }>;
                       return (
                         <>
-                          <div class="dialog-header">
-                            <Dialog.Title class="dialog-title">
+                          <AppDialogHeader>
+                            <AppDialogTitle>
                               MCP Request · {el.params.server}
-                            </Dialog.Title>
-                          </div>
+                            </AppDialogTitle>
+                          </AppDialogHeader>
                           <div class="dialog-body">
                             <Show when={el.params.message}>
                               <div>{el.params.message}</div>
@@ -464,9 +457,6 @@ export function InteractionDialog(props: InteractionDialogProps) {
                 </Switch>
               )}
             </Show>
-          </Dialog.Content>
-        </div>
-      </Dialog.Portal>
-    </Dialog>
+    </AppDialog>
   );
 }

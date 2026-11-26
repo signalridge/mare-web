@@ -1,8 +1,9 @@
-import { Collapsible } from "@kobalte/core/collapsible";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
 import { resolveToolPresenter } from "./tool-registry";
+import { Button } from "./ui/button";
+import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
 
 const OUTPUT_PREVIEW_CHARS = 16_000;
 
@@ -54,29 +55,36 @@ export function ToolCard(props: {
   );
 
   return (
-    <Collapsible open={open()} onOpenChange={setOpen} class="collapsible-card" data-component="tool-card">
-      <Collapsible.Trigger class="collapsible-trigger" aria-expanded={open()}>
+    <AppCollapsible
+      open={open()}
+      onOpenChange={setOpen}
+      useViewTransition={true}
+      dataComponent="tool-card"
+    >
+      <AppCollapsibleTrigger class="collapsible-trigger" aria-expanded={open()}>
         <span class="collapsible-trigger-left">
           <span class={`status-dot dot-${props.tool.status}`} />
           <span class="collapsible-title">{presenter().summarize(props.tool)}</span>
         </span>
-        <span style={{ color: "var(--text-dim)", "font-size": "11.5px" }}>
+        <span class="text-[13px] text-dim-foreground tabular-nums">
           {props.tool.status} {open() ? "▾" : "▸"}
         </span>
-      </Collapsible.Trigger>
-      <Collapsible.Content class="collapsible-body">
+      </AppCollapsibleTrigger>
+      <AppCollapsibleContent class="collapsible-body">
         <Show when={hasArguments()}>
-          <div class="tool-section-label">Arguments</div>
-          <pre class="tool-pre">
-            {typeof props.tool.arguments?.command === "string"
-              ? props.tool.arguments.command
-              : JSON.stringify(props.tool.arguments, null, 2)}
-          </pre>
+          <div class="tool-section">
+            <div class="tool-section-label">Arguments</div>
+            <pre class="tool-pre">
+              {typeof props.tool.arguments?.command === "string"
+                ? props.tool.arguments.command
+                : JSON.stringify(props.tool.arguments, null, 2)}
+            </pre>
+          </div>
         </Show>
 
         <Show when={diffProps()}>
           {(dp) => (
-            <div style={{ "margin-bottom": bodyText() ? "10px" : "0" }}>
+            <div class="tool-section">
               <div class="tool-section-label">Diff</div>
               <DiffView {...dp()} />
             </div>
@@ -84,46 +92,47 @@ export function ToolCard(props: {
         </Show>
 
         <Show when={bodyText()}>
-          <div class="tool-section-label">{props.tool.isError ? "Error" : "Output"}</div>
-          <pre class="tool-pre" style={props.tool.isError ? { color: "var(--danger)" } : undefined}>
-            {bodyText()}
-          </pre>
-          <Show when={isTruncatedOutput()}>
-            <button
-              type="button"
-              class="btn btn-sm"
-              style={{ "margin-bottom": "8px" }}
-              onClick={() => setShowFullOutput(true)}
-            >
-              Show full output ({rawBodyText().length} chars)
-            </button>
-          </Show>
+          <div class="tool-section">
+            <div class="tool-section-label">{props.tool.isError ? "Error" : "Output"}</div>
+            <pre class="tool-pre" classList={{ "text-destructive": props.tool.isError }}>
+              {bodyText()}
+            </pre>
+            <Show when={isTruncatedOutput()}>
+              <Button size="sm" class="mt-2" onClick={() => setShowFullOutput(true)}>
+                Show full output ({rawBodyText().length} chars)
+              </Button>
+            </Show>
+          </div>
         </Show>
 
         <Show when={extraDetails()}>
-          <div class="tool-section-label">Details</div>
-          <pre class="tool-pre">{extraDetails()}</pre>
+          <div class="tool-section">
+            <div class="tool-section-label">Details</div>
+            <pre class="tool-pre">{extraDetails()}</pre>
+          </div>
         </Show>
 
         <Show when={props.tool.images && props.tool.images.length > 0}>
-          <div class="tool-section-label">Images</div>
-          <For each={props.tool.images}>
-            {(img) => (
-              <Show when={img.data}>
-                <img
-                  src={`data:${img.mime};base64,${img.data}`}
-                  alt={img.path ?? "tool image"}
-                  style={{ "max-width": "100%", "border-radius": "6px" }}
-                />
-              </Show>
-            )}
-          </For>
+          <div class="tool-section">
+            <div class="tool-section-label">Images</div>
+            <For each={props.tool.images}>
+              {(img) => (
+                <Show when={img.data}>
+                  <img
+                    src={`data:${img.mime};base64,${img.data}`}
+                    alt={img.path ?? "tool image"}
+                    class="max-w-full rounded-sm"
+                  />
+                </Show>
+              )}
+            </For>
+          </div>
         </Show>
 
         <Show when={!hasAnyBody()}>
-          <div style={{ color: "var(--text-dim)", "font-size": "12px" }}>No arguments or output</div>
+          <div class="text-dim-foreground text-[13px]">No arguments or output</div>
         </Show>
-      </Collapsible.Content>
-    </Collapsible>
+      </AppCollapsibleContent>
+    </AppCollapsible>
   );
 }

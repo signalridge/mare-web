@@ -404,7 +404,7 @@ export function App(props: AppProps) {
             </Show>
 
             <Show when={store.activeSession()?.cwd}>
-              {(cwd) => <span class="cwd-pill">{cwd()}</span>}
+              {(cwd) => <span class="cwd-meta">{cwd()}</span>}
             </Show>
           </div>
 

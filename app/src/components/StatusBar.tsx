@@ -1,4 +1,3 @@
-import { Dialog } from "@kobalte/core/dialog";
 import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
@@ -9,6 +8,8 @@ import type {
   UsageSnapshot,
 } from "../rpc/types";
 import type { PermissionState } from "../state/store";
+import { Button } from "./ui/button";
+import { AppDialog, AppDialogBody, AppDialogHeader, AppDialogTitle } from "./ui/dialog";
 
 const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
   {
@@ -153,14 +154,14 @@ export function StatusBar(props: StatusBarProps) {
           </button>
 
           <Show when={!props.canAnswerApprovals}>
-            <span class="status-pill" style={{ color: "var(--warning)" }}>
+            <span class="status-meta text-warning">
               read-only responder
             </span>
           </Show>
 
           <For each={extraLeftSegments()}>
             {(seg) => (
-              <span class="status-pill plugin-status-seg" data-status-id={seg.status_id}>
+              <span class="status-meta plugin-status-seg" data-status-id={seg.status_id}>
                 <NodeView node={seg.node as WireNode} />
               </span>
             )}
@@ -170,14 +171,14 @@ export function StatusBar(props: StatusBarProps) {
         <div class="statusbar-group">
           <For each={extraRightSegments()}>
             {(seg) => (
-              <span class="status-pill plugin-status-seg" data-status-id={seg.status_id}>
+              <span class="status-meta plugin-status-seg" data-status-id={seg.status_id}>
                 <NodeView node={seg.node as WireNode} />
               </span>
             )}
           </For>
           <Show when={props.usage}>
             {(u) => (
-              <span class="status-pill" title="Context and token usage">
+              <span class="status-meta" title="Context and token usage">
                 <span>ctx {formatCompactNum(u().context_tokens)}</span>
                 <Show when={props.model?.context_window}>
                   <span>/ {formatCompactNum(props.model!.context_window!)}</span>
@@ -195,7 +196,7 @@ export function StatusBar(props: StatusBarProps) {
             )}
           </Show>
 
-          <span class="status-pill">
+          <span class="status-meta">
             <span class={`status-dot ${props.busy ? "dot-running" : "dot-completed"}`} />
             <span>{props.busy ? "working" : props.hostStatus?.state ?? "idle"}</span>
           </span>
@@ -203,125 +204,107 @@ export function StatusBar(props: StatusBarProps) {
       </div>
 
       {/* Model & Effort Picker Dialog */}
-      <Dialog open={modelOpen()} onOpenChange={setModelOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay class="dialog-overlay" />
-          <div class="dialog-positioner">
-            <Dialog.Content class="dialog-content">
-              <div class="dialog-header">
-                <Dialog.Title class="dialog-title">Model & Reasoning Effort</Dialog.Title>
-                <button type="button" class="btn btn-ghost btn-sm" onClick={() => setModelOpen(false)}>
-                  ✕
-                </button>
-              </div>
-              <div class="dialog-body">
-                <Show when={(props.model?.efforts?.length ?? 0) > 0}>
-                  <div>
-                    <div class="tool-section-label">Reasoning effort</div>
-                    <div style={{ display: "flex", "flex-wrap": "wrap", gap: "6px" }}>
-                      <For each={props.model!.efforts}>
-                        {(eff) => (
-                          <button
-                            type="button"
-                            class={`btn btn-sm ${props.effort === eff ? "btn-primary" : ""}`}
-                            onClick={() => void props.onSelectEffort(eff)}
-                          >
-                            {eff}
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </Show>
-
-                <input
-                  type="text"
-                  class="sidebar-search"
-                  placeholder="Filter models…"
-                  value={modelFilter()}
-                  onInput={(e) => setModelFilter(e.currentTarget.value)}
-                />
-
-                <div style={{ display: "flex", "flex-direction": "column", gap: "4px", "max-height": "340px", "overflow-y": "auto" }}>
-                  <For each={filteredModels()}>
-                    {(m) => (
-                      <button
-                        type="button"
-                        class={`session-item ${props.model?.ref === m.ref ? "active" : ""}`}
-                        onClick={async () => {
-                          await props.onSelectModel(m.ref);
-                          setModelOpen(false);
-                        }}
-                      >
-                        <div class="session-item-title-row">
-                          <span class="session-item-title">
-                            {m.ref}
-                            <Show when={m.name && m.name !== m.model_id}>
-                              <span style={{ color: "var(--text-dim)", "margin-left": "6px", "font-weight": 400 }}>
-                                ({m.name})
-                              </span>
-                            </Show>
-                          </span>
-                          <span style={{ "font-size": "11px", color: m.ready ? "var(--success)" : "var(--warning)" }}>
-                            {m.ready ? "ready" : "unconfigured"}
-                          </span>
-                        </div>
-                        <div class="session-item-meta">
-                          <span>
-                            {m.context_window ? `${formatCompactNum(m.context_window)} ctx` : m.provider}
-                            {m.reasoning ? " · reasoning" : ""}
-                          </span>
-                          <Show when={!m.ready && m.ready_reason}>
-                            <span style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap", "max-width": "260px" }}>
-                              {m.ready_reason}
-                            </span>
-                          </Show>
-                        </div>
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </div>
-            </Dialog.Content>
-          </div>
-        </Dialog.Portal>
-      </Dialog>
-
-      {/* Permission Preset Picker Dialog */}
-      <Dialog open={permOpen()} onOpenChange={setPermOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay class="dialog-overlay" />
-          <div class="dialog-positioner">
-            <Dialog.Content class="dialog-content">
-              <div class="dialog-header">
-                <Dialog.Title class="dialog-title">Permission Preset</Dialog.Title>
-                <button type="button" class="btn btn-ghost btn-sm" onClick={() => setPermOpen(false)}>
-                  ✕
-                </button>
-              </div>
-              <div class="dialog-body">
-                <For each={presetOptions()}>
-                  {(opt) => (
-                    <button
-                      type="button"
-                      class={`session-item ${props.permission.preset === opt.name ? "active" : ""}`}
-                      onClick={async () => {
-                        await props.onSelectPermission(opt.name);
-                        setPermOpen(false);
-                      }}
+      <AppDialog open={modelOpen()} onOpenChange={setModelOpen}>
+        <AppDialogHeader>
+          <AppDialogTitle>Model & Reasoning Effort</AppDialogTitle>
+          <Button variant="ghost" size="sm" onClick={() => setModelOpen(false)} aria-label="Close model picker">
+            ✕
+          </Button>
+        </AppDialogHeader>
+        <AppDialogBody>
+          <Show when={(props.model?.efforts?.length ?? 0) > 0}>
+            <div>
+              <div class="tool-section-label">Reasoning effort</div>
+              <div class="flex flex-wrap gap-1.5">
+                <For each={props.model!.efforts}>
+                  {(eff) => (
+                    <Button
+                      size="sm"
+                      variant={props.effort === eff ? "primary" : "default"}
+                      onClick={() => void props.onSelectEffort(eff)}
                     >
-                      <div class="session-item-title">
-                        {opt.label} · {opt.name}
-                      </div>
-                      <div class="session-item-meta">{opt.desc}</div>
-                    </button>
+                      {eff}
+                    </Button>
                   )}
                 </For>
               </div>
-            </Dialog.Content>
+            </div>
+          </Show>
+
+          <input
+            type="text"
+            class="sidebar-search"
+            placeholder="Filter models…"
+            value={modelFilter()}
+            onInput={(e) => setModelFilter(e.currentTarget.value)}
+          />
+
+          <div class="flex flex-col gap-1 max-h-[340px] overflow-y-auto">
+            <For each={filteredModels()}>
+              {(m) => (
+                <button
+                  type="button"
+                  class={`session-item ${props.model?.ref === m.ref ? "active" : ""}`}
+                  onClick={async () => {
+                    await props.onSelectModel(m.ref);
+                    setModelOpen(false);
+                  }}
+                >
+                  <div class="session-item-title-row">
+                    <span class="session-item-title">
+                      {m.ref}
+                      <Show when={m.name && m.name !== m.model_id}>
+                        <span class="text-dim-foreground ml-1.5 font-normal">({m.name})</span>
+                      </Show>
+                    </span>
+                    <span class={`text-[13px] tabular-nums ${m.ready ? "text-success" : "text-warning"}`}>
+                      {m.ready ? "ready" : "unconfigured"}
+                    </span>
+                  </div>
+                  <div class="session-item-meta">
+                    <span>
+                      {m.context_window ? `${formatCompactNum(m.context_window)} ctx` : m.provider}
+                      {m.reasoning ? " · reasoning" : ""}
+                    </span>
+                    <Show when={!m.ready && m.ready_reason}>
+                      <span class="truncate max-w-[260px]">{m.ready_reason}</span>
+                    </Show>
+                  </div>
+                </button>
+              )}
+            </For>
           </div>
-        </Dialog.Portal>
-      </Dialog>
+        </AppDialogBody>
+      </AppDialog>
+
+      {/* Permission Preset Picker Dialog */}
+      <AppDialog open={permOpen()} onOpenChange={setPermOpen}>
+        <AppDialogHeader>
+          <AppDialogTitle>Permission Preset</AppDialogTitle>
+          <Button variant="ghost" size="sm" onClick={() => setPermOpen(false)} aria-label="Close permission picker">
+            ✕
+          </Button>
+        </AppDialogHeader>
+        <AppDialogBody>
+          <For each={presetOptions()}>
+            {(opt) => (
+              <button
+                type="button"
+                class={`session-item ${props.permission.preset === opt.name ? "active" : ""}`}
+                onClick={async () => {
+                  await props.onSelectPermission(opt.name);
+                  setPermOpen(false);
+                }}
+              >
+                <div class="session-item-title">
+                  {opt.label} · {opt.name}
+                </div>
+                <div class="session-item-meta">{opt.desc}</div>
+              </button>
+            )}
+          </For>
+        </AppDialogBody>
+      </AppDialog>
     </>
   );
 }

@@ -1,4 +1,3 @@
-import { Collapsible } from "@kobalte/core/collapsible";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
@@ -6,6 +5,8 @@ import type { MarkdownPresentationSnapshot } from "../rpc/types";
 import type { AssistantBlock, TimelineEntry } from "../state/timeline";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
+import { Button } from "./ui/button";
+import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
 
 export function ReasoningBlock(props: {
   text: string;
@@ -32,20 +33,25 @@ export function ReasoningBlock(props: {
   };
 
   return (
-    <Collapsible open={open()} onOpenChange={setOpen} class="collapsible-card" data-component="reasoning-block">
-      <Collapsible.Trigger class="collapsible-trigger" aria-expanded={open()}>
+    <AppCollapsible
+      open={open()}
+      onOpenChange={setOpen}
+      useViewTransition={true}
+      dataComponent="reasoning-block"
+    >
+      <AppCollapsibleTrigger class="collapsible-trigger" aria-expanded={open()}>
         <span class="collapsible-trigger-left">
           <span class={`status-dot ${props.streaming ? "dot-running" : "dot-completed"}`} />
           <span class="collapsible-title">{titleText()}</span>
         </span>
-        <span style={{ color: "var(--text-dim)", "font-size": "11.5px" }}>
+        <span class="text-[13px] text-dim-foreground tabular-nums">
           {open() ? "▾" : "▸"}
         </span>
-      </Collapsible.Trigger>
-      <Collapsible.Content class="collapsible-body">
+      </AppCollapsibleTrigger>
+      <AppCollapsibleContent class="collapsible-body">
         <div class="reasoning-body">{props.text}</div>
-      </Collapsible.Content>
-    </Collapsible>
+      </AppCollapsibleContent>
+    </AppCollapsible>
   );
 }
 
@@ -271,9 +277,9 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
           </Show>
         </div>
         <Show when={dataJson()}>
-          <button type="button" class="btn btn-sm" onClick={() => setOpen((v) => !v)}>
+          <Button size="sm" onClick={() => setOpen((v) => !v)}>
             {open() ? "Hide data ▾" : "Show data ▸"}
-          </button>
+          </Button>
         </Show>
       </div>
       <Show when={props.entry.text}>
@@ -397,13 +403,9 @@ export function Timeline(props: {
         </Show>
       </div>
       <Show when={!stickBottom() && props.entries.length > 0}>
-        <button
-          type="button"
-          class="btn btn-sm jump-bottom-btn"
-          onClick={scrollToBottom}
-        >
+        <Button size="sm" class="jump-bottom-btn" onClick={scrollToBottom}>
           Jump to latest ↓
-        </button>
+        </Button>
       </Show>
     </div>
   );

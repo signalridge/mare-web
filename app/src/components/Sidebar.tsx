@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { SessionSummary } from "../rpc/types";
+import { Button } from "./ui/button";
 
 function formatRelativeTime(tsMs: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
@@ -48,19 +49,20 @@ export function Sidebar(props: SidebarProps) {
       <div class="sidebar-header">
         <div class="sidebar-brand">
           <span>Sessions</span>
-          <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
-            <button type="button" class="btn btn-primary btn-sm" onClick={props.onCreate}>
+          <div class="flex items-center gap-1.5">
+            <Button variant="primary" size="sm" onClick={props.onCreate}>
               + New
-            </button>
+            </Button>
             <Show when={props.onClose}>
-              <button
-                type="button"
-                class="btn btn-ghost btn-sm sidebar-close-btn"
+              <Button
+                variant="ghost"
+                size="sm"
+                class="sidebar-close-btn"
                 aria-label="Close sessions sidebar"
                 onClick={() => props.onClose?.()}
               >
                 ✕
-              </button>
+              </Button>
             </Show>
           </div>
         </div>
