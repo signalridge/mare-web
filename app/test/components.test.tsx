@@ -9,6 +9,7 @@ import { Markdown } from "../src/components/Markdown";
 import { StatusBar } from "../src/components/StatusBar";
 import { ReasoningBlock } from "../src/components/Timeline";
 import { ToolCard } from "../src/components/ToolCard";
+import { keyboardEventToMareKey } from "../src/surfaces/keymap";
 import { OverlaySurface } from "../src/surfaces/OverlaySurface";
 import { WidgetArea } from "../src/surfaces/WidgetArea";
 import type { WebSocketLike } from "../src/rpc/client";
@@ -390,5 +391,51 @@ describe("Plugin UI surfaces (W3)", () => {
     expect(store.uiResponder()).toBe(false);
     expect(root.querySelector('[data-component="readonly-banner"]')?.textContent).toContain("Read-only UI session");
     store.stop();
+  });
+
+  test("forwards focused overlay keys and context action buttons via ui.get_keymap/ui.call_keymap (W5)", async () => {
+    expect(keyboardEventToMareKey(new KeyboardEvent("keydown", { key: "ArrowDown" }))).toBe("down");
+    expect(keyboardEventToMareKey(new KeyboardEvent("keydown", { key: "Escape" }))).toBe("esc");
+    expect(keyboardEventToMareKey(new KeyboardEvent("keydown", { key: "c", ctrlKey: true }))).toBe("ctrl+c");
+
+    const invoked: Array<{ context?: string; key?: string; action?: string }> = [];
+    const root = mount(() => (
+      <OverlaySurface
+        overlay={{
+          title: "Workflow Overlay",
+          open: true,
+          context: "workflow",
+          node: { type: "list", items: ["Step 1", "Step 2"], selected: 1, focused: true },
+        }}
+        uiResponder={true}
+        onClose={() => {}}
+        onGetKeymap={async (context) => ({
+          actions: [
+            { name: "workflow.next", desc: "Next step", keys: ["down"], contexts: [context!] },
+            { name: "workflow.close", desc: "Close panel", keys: ["esc"], contexts: [context!] },
+          ],
+          bindings: [],
+        })}
+        onCallKeymap={async (opts) => {
+          invoked.push(opts);
+          return true;
+        }}
+      />
+    ));
+
+    await Bun.sleep(20);
+    const actionBar = root.querySelector('[data-component="overlay-actions"]');
+    expect(actionBar?.textContent).toContain("Next step");
+    expect(actionBar?.textContent).toContain("down");
+
+    const surface = root.querySelector('[data-component="overlay-surface"]') as HTMLElement;
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    (actionBar?.querySelector("button") as HTMLButtonElement).click();
+    await Bun.sleep(10);
+
+    expect(invoked).toEqual([
+      { context: "workflow", key: "down" },
+      { context: "workflow", action: "workflow.next" },
+    ]);
   });
 });

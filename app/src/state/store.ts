@@ -9,6 +9,7 @@ import type {
   BaselineActiveItem,
   CommandInfo,
   InitializeResult,
+  KeymapSnapshot,
   LiveSession,
   McpElicitationParams,
   ModelInfo,
@@ -1085,6 +1086,39 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setOverlay(null);
   }
 
+  async function getKeymap(context?: string): Promise<KeymapSnapshot | null> {
+    const sid = activeSession()?.session_id;
+    if (!sid) return null;
+    try {
+      return await rpc.call<KeymapSnapshot>("ui.get_keymap", {
+        session_id: sid,
+        ...(context ? { context } : {}),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function callKeymap(opts: {
+    context?: string;
+    key?: string;
+    action?: string;
+  }): Promise<boolean> {
+    const sid = activeSession()?.session_id;
+    if (!sid || !uiResponder()) return false;
+    try {
+      const res = await rpc.call<{ handled?: boolean }>("ui.call_keymap", {
+        session_id: sid,
+        ...(opts.context ? { context: opts.context } : {}),
+        ...(opts.key ? { key: opts.key } : {}),
+        ...(opts.action ? { action: opts.action } : {}),
+      });
+      return Boolean(res?.handled);
+    } catch {
+      return false;
+    }
+  }
+
   return {
     rpc,
     connectionState,
@@ -1138,6 +1172,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setViewportAndInvalidate,
     fetchSelectPreview,
     closeOverlay,
+    getKeymap,
+    callKeymap,
     applyShellSnapshot,
     // Expose internal snapshot/event handlers for deterministic tests
     _handleSnapshotForTest: handleSnapshot,

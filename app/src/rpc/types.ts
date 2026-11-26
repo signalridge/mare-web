@@ -413,6 +413,28 @@ export interface UiAttachResult {
   snapshot: UiShellSnapshot;
 }
 
+export interface KeymapActionInfo {
+  name: string;
+  desc?: string;
+  keys?: string[];
+  contexts?: string[];
+  core?: boolean;
+  essential?: boolean;
+}
+
+export interface KeymapBindingInfo {
+  context?: string;
+  key?: string;
+  action?: string;
+  desc?: string;
+}
+
+export interface KeymapSnapshot {
+  actions: KeymapActionInfo[];
+  bindings: KeymapBindingInfo[];
+  contexts?: Array<{ name: string; bindable: boolean; chain: string[]; core: boolean; parents: string[] }>;
+}
+
 export interface UiQuestionItem {
   id?: string;
   header?: string;

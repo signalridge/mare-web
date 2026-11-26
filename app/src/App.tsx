@@ -270,7 +270,10 @@ export function App(props: AppProps) {
       <OverlaySurface
         overlay={store.overlay()}
         widthCols={store.viewport().width}
+        uiResponder={store.uiResponder()}
         onClose={store.closeOverlay}
+        onGetKeymap={(ctx) => store.getKeymap(ctx)}
+        onCallKeymap={(opts) => store.callKeymap(opts)}
       />
       <InteractionDialog
         dialog={store.uiResponder() ? store.pendingDialogs()[0] : undefined}
