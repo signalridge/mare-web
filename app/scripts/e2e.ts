@@ -81,6 +81,15 @@ try {
     null,
     { timeout: 10_000 },
   );
+  // Verify context_disclosure (<system-reminder>) stays hidden and pluralization/TUI labels hold
+  const bodyBeforeSwitch = await page.evaluate(() => document.body.innerText);
+  if (bodyBeforeSwitch.includes("Available subagent models") || bodyBeforeSwitch.includes("<system-reminder>")) {
+    throw new Error("Expected context_disclosure message to stay hidden from transcript");
+  }
+  if (bodyBeforeSwitch.includes("1 lines")) {
+    throw new Error("Found ungrammatical '1 lines' in transcript");
+  }
+
   // Expand the reasoning block and tool card to verify rendered details in screenshot
   await page.locator('[data-component="reasoning-block"] button').first().click();
   await page.locator('[data-component="tool-card"] button').first().click();
@@ -115,6 +124,10 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("Done! Created"), null, {
     timeout: 10_000,
   });
+  const bodyAfterSwitch = await page.evaluate(() => document.body.innerText);
+  if (bodyAfterSwitch.includes("Available subagent models") || bodyAfterSwitch.includes("<system-reminder>")) {
+    throw new Error("Expected context_disclosure message to stay hidden after session switch replay");
+  }
 
   // 6. Rotate token -> server closes WS with 4001 -> UI shows Login required & mare web url hint
   console.log("[e2e] 6. rotating token...");

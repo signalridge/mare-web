@@ -5,18 +5,25 @@ import type { AssistantBlock, TimelineEntry } from "../state/timeline";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
 
-function ReasoningBlock(props: { text: string; streaming: boolean }) {
+export function ReasoningBlock(props: { text: string; streaming: boolean; durationMs?: number }) {
   const [open, setOpen] = createSignal(false);
-  const lineCount = () => props.text.split("\n").length;
+  const lineCount = () => (props.text ? props.text.split("\n").length : 0);
+  const titleText = () => {
+    if (props.streaming) return "Thinking…";
+    if (open()) return "Thinking";
+    if (typeof props.durationMs === "number") {
+      return `Thought for ${Math.max(0.1, props.durationMs / 1000).toFixed(1)}s`;
+    }
+    const n = lineCount();
+    return `Thought (${n} ${n === 1 ? "line" : "lines"})`;
+  };
 
   return (
     <Collapsible open={open()} onOpenChange={setOpen} class="collapsible-card" data-component="reasoning-block">
       <Collapsible.Trigger class="collapsible-trigger">
         <span class="collapsible-trigger-left">
           <span class={`status-dot ${props.streaming ? "dot-running" : "dot-completed"}`} />
-          <span class="collapsible-title">
-            {props.streaming ? "Thinking…" : `Thought (${lineCount()} lines)`}
-          </span>
+          <span class="collapsible-title">{titleText()}</span>
         </span>
         <span style={{ color: "var(--text-dim)", "font-size": "11.5px" }}>
           {open() ? "▾" : "▸"}
@@ -45,10 +52,16 @@ function AssistantEntry(props: { entry: Extract<TimelineEntry, { kind: "assistan
         {(blk: AssistantBlock) => (
           <Switch>
             <Match when={blk.type === "reasoning"}>
-              <ReasoningBlock
-                text={(blk as Extract<AssistantBlock, { type: "reasoning" }>).text}
-                streaming={props.entry.streaming}
-              />
+              {(() => {
+                const r = blk as Extract<AssistantBlock, { type: "reasoning" }>;
+                return (
+                  <ReasoningBlock
+                    text={r.text}
+                    streaming={props.entry.streaming}
+                    durationMs={r.durationMs}
+                  />
+                );
+              })()}
             </Match>
             <Match when={blk.type === "text"}>
               <Markdown

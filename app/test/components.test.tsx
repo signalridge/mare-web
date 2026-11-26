@@ -5,6 +5,7 @@ import { ApprovalCard } from "../src/components/ApprovalCard";
 import { Composer } from "../src/components/Composer";
 import { DiffView } from "../src/components/DiffView";
 import { Markdown } from "../src/components/Markdown";
+import { ReasoningBlock } from "../src/components/Timeline";
 import { ToolCard } from "../src/components/ToolCard";
 import type { WebSocketLike } from "../src/rpc/client";
 import { createMareStore } from "../src/state/store";
@@ -232,5 +233,27 @@ describe("App shell integration", () => {
     expect(root.textContent).toContain("mare web url");
     expect(root.textContent).toContain("Login required");
     store.stop();
+  });
+});
+
+describe("ReasoningBlock labels", () => {
+  test("formats singular/plural line counts on replay and TUI wording when live/expanded", async () => {
+    const root = mount(() => (
+      <div>
+        <ReasoningBlock text="single line" streaming={false} />
+        <ReasoningBlock text={"line one\nline two"} streaming={false} />
+        <ReasoningBlock text="timed" streaming={false} durationMs={1200} />
+      </div>
+    ));
+    const triggers = Array.from(root.querySelectorAll('[data-component="reasoning-block"] button'));
+    expect(triggers.length).toBe(3);
+    expect(triggers[0]!.textContent).toContain("Thought (1 line)");
+    expect(triggers[0]!.textContent).not.toContain("1 lines");
+    expect(triggers[1]!.textContent).toContain("Thought (2 lines)");
+    expect(triggers[2]!.textContent).toContain("Thought for 1.2s");
+
+    (triggers[0] as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(triggers[0]!.textContent).toContain("Thinking");
   });
 });

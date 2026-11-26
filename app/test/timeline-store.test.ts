@@ -110,6 +110,81 @@ describe("timeline state reducer", () => {
     expect(r3.offsetMismatch).toBe(true);
   });
 
+  test("hides context_disclosure and maps notification/turn_aborted like TUI", () => {
+    const baseline = buildTimelineFromBaseline(
+      [
+        {
+          type: "message",
+          entry_id: "u1",
+          message: { role: "user", content: [{ type: "text", text: "real prompt" }] },
+        },
+        {
+          type: "message",
+          entry_id: "d1",
+          message: {
+            role: "user",
+            notification: true,
+            context_disclosure: { namespace: "subagent", source: "subagent.models" },
+            content: [{ type: "text", text: "<system-reminder>Available subagent models: faux/echo</system-reminder>" }],
+          },
+        },
+        {
+          type: "message",
+          entry_id: "n1",
+          message: {
+            role: "user",
+            notification: true,
+            content: [{ type: "text", text: "Background job finished\nmore details" }],
+          },
+        },
+        {
+          type: "message",
+          entry_id: "a1",
+          message: {
+            role: "user",
+            turn_aborted: true,
+            content: [{ type: "text", text: "<turn_aborted>aborted</turn_aborted>" }],
+          },
+        },
+      ],
+      [],
+    );
+
+    expect(baseline.length).toBe(3);
+    expect(baseline[0]!.kind).toBe("user");
+    expect(baseline[1]!).toEqual({
+      kind: "notice",
+      id: "n1",
+      level: "info",
+      text: "Background job finished",
+    });
+    expect(baseline[2]!).toEqual({
+      kind: "notice",
+      id: "a1",
+      level: "warning",
+      text: "Interrupted",
+    });
+
+    const live: TimelineEntry[] = [];
+    applyTimelineEvent(live, {
+      type: "item/started",
+      seq: 1,
+      data: {
+        item_id: "d-live",
+        item: {
+          type: "user_message",
+          message: {
+            role: "user",
+            notification: true,
+            context_disclosure: { namespace: "subagent", source: "subagent.models" },
+            content: [{ type: "text", text: "<system-reminder>hidden</system-reminder>" }],
+          },
+        },
+      },
+    });
+    expect(live.length).toBe(0);
+  });
+
   test("streams tool_output and finalizes tool_call on item/completed", () => {
     const timeline: TimelineEntry[] = [];
     applyTimelineEvent(timeline, {

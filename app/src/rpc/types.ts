@@ -103,6 +103,10 @@ export interface WireMessage {
   provider_id?: string;
   model_id?: string;
   timestamp?: number;
+  compaction?: unknown;
+  notification?: unknown;
+  turn_aborted?: unknown;
+  context_disclosure?: unknown;
 }
 
 export interface SessionItem {

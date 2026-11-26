@@ -29,7 +29,7 @@ export interface ToolCallView {
 }
 
 export type AssistantBlock =
-  | { type: "reasoning"; text: string; byteOffset: number }
+  | { type: "reasoning"; text: string; byteOffset: number; startedAtMs?: number; durationMs?: number }
   | { type: "text"; text: string; byteOffset: number }
   | ToolCallView;
 
@@ -186,6 +186,36 @@ function applyToolResultToView(
   }
 }
 
+function userMessageToTimelineEntry(
+  id: string,
+  entryId: string | undefined,
+  msg: WireMessage,
+): TimelineEntry | null {
+  // Mirror mare TUI (`ui/transcript.lua`): context_disclosure is injected model context and stays hidden.
+  if (msg.context_disclosure) {
+    return null;
+  }
+  if (msg.turn_aborted) {
+    return { kind: "notice", id, level: "warning", text: "Interrupted" };
+  }
+  const text = extractTextFromBlocks(msg.content);
+  if (msg.compaction) {
+    return { kind: "compaction", id, summary: text || "Conversation compacted" };
+  }
+  if (msg.notification) {
+    const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
+    return firstLine ? { kind: "notice", id, level: "info", text: firstLine } : null;
+  }
+  return {
+    kind: "user",
+    id,
+    entryId,
+    text,
+    images: extractImagesFromBlocks(msg.content),
+    timestamp: msg.timestamp,
+  };
+}
+
 function normalizeJournalEntries(rawEntries: unknown[]): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   for (let i = 0; i < rawEntries.length; i++) {
@@ -201,14 +231,8 @@ function normalizeJournalEntries(rawEntries: unknown[]): TimelineEntry[] {
     if (raw.type === "message" && raw.message && typeof raw.message === "object") {
       const msg = raw.message as WireMessage;
       if (msg.role === "user") {
-        entries.push({
-          kind: "user",
-          id: entryId,
-          entryId,
-          text: extractTextFromBlocks(msg.content),
-          images: extractImagesFromBlocks(msg.content),
-          timestamp: msg.timestamp,
-        });
+        const entry = userMessageToTimelineEntry(entryId, entryId, msg);
+        if (entry) entries.push(entry);
       } else if (msg.role === "assistant") {
         entries.push({
           kind: "assistant",
@@ -256,14 +280,8 @@ export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEnt
   const entries: TimelineEntry[] = [];
   for (const item of items) {
     if (item.type === "user_message" && item.message) {
-      entries.push({
-        kind: "user",
-        id: item.item_id,
-        entryId: item.entry_id,
-        text: extractTextFromBlocks(item.message.content),
-        images: extractImagesFromBlocks(item.message.content),
-        timestamp: item.message.timestamp,
-      });
+      const entry = userMessageToTimelineEntry(item.item_id, item.entry_id, item.message);
+      if (entry) entries.push(entry);
     } else if (item.type === "assistant_message" && item.message) {
       entries.push({
         kind: "assistant",
@@ -402,15 +420,9 @@ export function applyTimelineEvent(
     if (!item || !itemId) return { offsetMismatch: false };
 
     if (item.type === "user_message" && item.message) {
-      if (!entries.some((e) => e.id === itemId)) {
-        entries.push({
-          kind: "user",
-          id: itemId,
-          entryId: item.entry_id,
-          text: extractTextFromBlocks(item.message.content),
-          images: extractImagesFromBlocks(item.message.content),
-          timestamp: item.message.timestamp,
-        });
+      const entry = userMessageToTimelineEntry(itemId, item.entry_id, item.message);
+      if (entry && !entries.some((e) => e.id === itemId)) {
+        entries.push(entry);
       }
     } else if (item.type === "assistant_message") {
       if (!entries.some((e) => e.id === itemId)) {
@@ -490,11 +502,10 @@ export function applyTimelineEvent(
       }
       if (!target) {
         if (offset !== 0) return { offsetMismatch: true };
-        const created: Extract<AssistantBlock, { type: "text" | "reasoning" }> = {
-          type: blockKind,
-          text: "",
-          byteOffset: 0,
-        };
+        const created: Extract<AssistantBlock, { type: "text" | "reasoning" }> =
+          blockKind === "reasoning"
+            ? { type: "reasoning", text: "", byteOffset: 0, startedAtMs: Date.now() }
+            : { type: "text", text: "", byteOffset: 0 };
         assistant.blocks.push(created);
         target = created;
       }
@@ -569,14 +580,38 @@ export function applyTimelineEvent(
     const status = typeof data.status === "string" ? data.status : "completed";
     if (!item) return { offsetMismatch: false };
 
+    if (item.type === "user_message" && item.message) {
+      const converted = userMessageToTimelineEntry(itemId, item.entry_id, item.message);
+      const existingIdx = entries.findIndex((e) => e.id === itemId);
+      if (!converted) {
+        if (existingIdx >= 0) entries.splice(existingIdx, 1);
+      } else if (existingIdx >= 0) {
+        entries[existingIdx] = converted;
+      } else {
+        entries.push(converted);
+      }
+      return { offsetMismatch: false };
+    }
+
     if (item.type === "assistant_message") {
       const existingIdx = entries.findIndex((e) => e.kind === "assistant" && e.id === itemId);
       const msg = item.message;
       const finalizedBlocks = msg ? messageToBlocks(msg) : [];
       if (existingIdx >= 0) {
         const current = entries[existingIdx] as Extract<TimelineEntry, { kind: "assistant" }>;
-        // Preserve live tool_call state if tool execution already started/completed.
+        let reasoningIdx = 0;
+        const prevReasoning = current.blocks.filter(
+          (b): b is Extract<AssistantBlock, { type: "reasoning" }> => b.type === "reasoning",
+        );
+        // Preserve live tool_call state and measured reasoning durations.
         const mergedBlocks = finalizedBlocks.map((blk) => {
+          if (blk.type === "reasoning") {
+            const prev = prevReasoning[reasoningIdx++];
+            if (prev?.startedAtMs !== undefined) {
+              return { ...blk, durationMs: prev.durationMs ?? Math.max(0, Date.now() - prev.startedAtMs) };
+            }
+            return blk;
+          }
           if (blk.type !== "tool_call") return blk;
           const prev = current.blocks.find(
             (b): b is ToolCallView => b.type === "tool_call" && b.toolCallId === blk.toolCallId,
