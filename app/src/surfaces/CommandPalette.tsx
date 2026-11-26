@@ -1,3 +1,4 @@
+import { X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "../components/ui/button";
 import { AppDialog, AppDialogBody, AppDialogHeader, AppDialogTitle } from "../components/ui/dialog";
@@ -91,7 +92,7 @@ export function CommandPalette(props: CommandPaletteProps) {
           aria-label="Close command palette"
           onClick={props.onClose}
         >
-          ✕
+          <X size={14} />
         </Button>
       </AppDialogHeader>
       <div class="cmd-palette-search-row">

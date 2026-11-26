@@ -1,3 +1,4 @@
+import { X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import type { KeymapActionInfo, KeymapSnapshot, UiOverlayParams } from "../rpc/types";
@@ -119,8 +120,13 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
           <div class="overlay-panel">
             <div class="overlay-header">
               <span class="overlay-title">{ov().title || "Overlay"}</span>
-              <button type="button" class="btn btn-ghost btn-sm" onClick={props.onClose}>
-                ✕
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                aria-label="Close overlay"
+                onClick={props.onClose}
+              >
+                <X size={14} />
               </button>
             </div>
             <div class="overlay-body">

@@ -1,3 +1,4 @@
+import { Cpu, Gauge, Shield, X } from "lucide-solid";
 import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
@@ -136,6 +137,7 @@ export function StatusBar(props: StatusBarProps) {
             title="Switch permission preset"
           >
             <span class="status-dot" style={{ background: permBadge().color }} />
+            <Shield size={12} class="opacity-80" />
             <span>{permBadge().label}</span>
             <Show when={props.permission.partial}>
               <span style={{ color: "var(--warning)" }}>PARTIAL</span>
@@ -148,6 +150,7 @@ export function StatusBar(props: StatusBarProps) {
             onClick={() => setModelOpen(true)}
             title="Select model and reasoning effort"
           >
+            <Cpu size={12} class="opacity-75" />
             <span>{props.model?.ref ?? "no model"}</span>
             <Show when={props.effort}>
               <span style={{ color: "var(--text-dim)" }}>· {props.effort}</span>
@@ -155,14 +158,14 @@ export function StatusBar(props: StatusBarProps) {
           </button>
 
           <Show when={!props.canAnswerApprovals}>
-            <span class="status-meta text-warning">
+            <span class="status-telemetry-pill text-warning">
               read-only responder
             </span>
           </Show>
 
           <For each={extraLeftSegments()}>
             {(seg) => (
-              <span class="status-meta plugin-status-seg" data-status-id={seg.status_id}>
+              <span class="status-telemetry-pill plugin-status-seg" data-status-id={seg.status_id}>
                 <NodeView node={seg.node as WireNode} />
               </span>
             )}
@@ -172,14 +175,15 @@ export function StatusBar(props: StatusBarProps) {
         <div class="statusbar-group">
           <For each={extraRightSegments()}>
             {(seg) => (
-              <span class="status-meta plugin-status-seg" data-status-id={seg.status_id}>
+              <span class="status-telemetry-pill plugin-status-seg" data-status-id={seg.status_id}>
                 <NodeView node={seg.node as WireNode} />
               </span>
             )}
           </For>
           <Show when={props.usage}>
             {(u) => (
-              <span class="status-meta" title="Context and token usage">
+              <span class="status-telemetry-pill" title="Context and token usage">
+                <Gauge size={12} class="opacity-75" />
                 <span>ctx {formatCompactNum(u().context_tokens)}</span>
                 <Show when={props.model?.context_window}>
                   <span>/ {formatCompactNum(props.model!.context_window!)}</span>
@@ -197,7 +201,7 @@ export function StatusBar(props: StatusBarProps) {
             )}
           </Show>
 
-          <span class="status-meta">
+          <span class="status-telemetry-pill">
             <span class={`status-dot ${props.busy || props.workingLabel ? "dot-running" : "dot-completed"}`} />
             <span>{props.workingLabel || (props.busy ? "working" : props.hostStatus?.state ?? "idle")}</span>
           </span>
@@ -209,7 +213,7 @@ export function StatusBar(props: StatusBarProps) {
         <AppDialogHeader>
           <AppDialogTitle>Model & Reasoning Effort</AppDialogTitle>
           <Button variant="ghost" size="sm" onClick={() => setModelOpen(false)} aria-label="Close model picker">
-            ✕
+            <X size={14} />
           </Button>
         </AppDialogHeader>
         <AppDialogBody>
@@ -283,7 +287,7 @@ export function StatusBar(props: StatusBarProps) {
         <AppDialogHeader>
           <AppDialogTitle>Permission Preset</AppDialogTitle>
           <Button variant="ghost" size="sm" onClick={() => setPermOpen(false)} aria-label="Close permission picker">
-            ✕
+            <X size={14} />
           </Button>
         </AppDialogHeader>
         <AppDialogBody>

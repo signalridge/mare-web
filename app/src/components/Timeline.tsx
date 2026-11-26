@@ -1,3 +1,17 @@
+import {
+  ArrowDown,
+  Brain,
+  ChevronDown,
+  ChevronRight,
+  Command,
+  FileDiff,
+  Layers,
+  ListTodo,
+  Sparkles,
+  Terminal as TerminalIcon,
+  User,
+  Workflow,
+} from "lucide-solid";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
@@ -42,10 +56,11 @@ export function ReasoningBlock(props: {
       <AppCollapsibleTrigger class="collapsible-trigger" aria-expanded={open()}>
         <span class="collapsible-trigger-left">
           <span class={`status-dot ${props.streaming ? "dot-running" : "dot-completed"}`} />
+          <Brain size={13} class="text-primary shrink-0 opacity-80" />
           <span class="collapsible-title">{titleText()}</span>
         </span>
-        <span class="text-[13px] text-dim-foreground tabular-nums">
-          {open() ? "▾" : "▸"}
+        <span class="inline-flex items-center text-dim-foreground shrink-0">
+          {open() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </span>
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="collapsible-body">
@@ -97,9 +112,12 @@ function AssistantEntry(props: {
   return (
     <div class="msg-assistant" data-entry-kind="assistant">
       <div class="msg-assistant-header">
-        <strong>mare</strong>
+        <span class="assistant-brand-dot" aria-hidden="true">
+          <Sparkles size={11} />
+        </span>
+        <strong class="text-foreground font-semibold">mare</strong>
         <Show when={props.entry.modelId}>
-          <span>{props.entry.modelId}</span>
+          <span class="rich-chip font-mono">{props.entry.modelId}</span>
         </Show>
         <Show when={props.entry.streaming}>
           <span style={{ color: "var(--warning)" }}>streaming…</span>
@@ -166,7 +184,10 @@ export function TimelineEntryView(props: {
           const u = props.entry as Extract<TimelineEntry, { kind: "user" }>;
           return (
             <div class="msg-user" data-entry-kind="user">
-              <div class="msg-user-label">You</div>
+              <div class="msg-user-label">
+                <User size={12} />
+                <span>You</span>
+              </div>
               <Show when={u.text}>
                 <Markdown text={u.text} />
               </Show>
@@ -209,7 +230,10 @@ export function TimelineEntryView(props: {
           const c = props.entry as Extract<TimelineEntry, { kind: "compaction" }>;
           return (
             <div class="notice-card">
-              <strong>Context compacted</strong>
+              <div class="flex items-center gap-2">
+                <Layers size={14} class="text-primary shrink-0" />
+                <strong>Context compacted</strong>
+              </div>
               <Show when={c.tokensBefore !== undefined && c.tokensAfter !== undefined}>
                 <span style={{ color: "var(--text-dim)", "margin-left": "8px" }}>
                   {c.tokensBefore} → {c.tokensAfter} tokens
@@ -302,10 +326,39 @@ export function Timeline(props: {
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
+  onStarterPrompt?: (prompt: string) => void;
+  onOpenPalette?: () => void;
   expandSignal?: { seq: number; expanded: boolean };
 }) {
   let scrollRef!: HTMLDivElement;
   const [stickBottom, setStickBottom] = createSignal(true);
+
+  const starters = [
+    {
+      title: "Review workspace changes",
+      desc: "Inspect git status, staged diff, and potential risks.",
+      prompt: "Inspect the current workspace changes and summarize risks.",
+      Icon: FileDiff,
+    },
+    {
+      title: "Architecture diagram",
+      desc: "Generate a Mermaid diagram of the active codebase.",
+      prompt: "Map the project architecture as a concise Mermaid diagram.",
+      Icon: Workflow,
+    },
+    {
+      title: "Run project checks",
+      desc: "Execute typecheck and tests and report any failures.",
+      prompt: "Run the typecheck and unit test suite cleanly.",
+      Icon: TerminalIcon,
+    },
+    {
+      title: "Track tasks with /todos",
+      desc: "Browse slash commands and active plugin surfaces.",
+      prompt: "/todos",
+      Icon: ListTodo,
+    },
+  ];
 
   const virtualizer = createVirtualizer({
     get count() {
@@ -356,11 +409,51 @@ export function Timeline(props: {
         <Show
           when={props.entries.length > 0}
           fallback={
-            <div class="timeline-empty">
-              <h2>{props.loading ? "Loading session…" : "Ready for your prompt"}</h2>
-              <p>
-                Type a message below, or type <code>/</code> to browse slash commands.
+            <div class="timeline-empty-hero" data-component="empty-hero">
+              <div class="hero-badge" aria-hidden="true">
+                <Sparkles size={20} />
+              </div>
+              <h2 class="hero-title">{props.loading ? "Loading session…" : "mare workspace"}</h2>
+              <p class="hero-subtitle">
+                Start a conversation, inspect diffs, run tools, or open slash commands directly from the composer.
               </p>
+              <Show when={!props.loading}>
+                <div class="hero-starter-grid">
+                  <For each={starters}>
+                    {(item) => {
+                      const StarterIcon = item.Icon;
+                      return (
+                        <button
+                          type="button"
+                          class="hero-starter-card"
+                          onClick={() => props.onStarterPrompt?.(item.prompt)}
+                        >
+                          <StarterIcon size={16} class="hero-starter-icon" />
+                          <div class="flex flex-col gap-0.5 min-w-0">
+                            <span class="text-[13.5px] font-medium text-foreground">{item.title}</span>
+                            <span class="text-[12.5px] text-muted-foreground leading-snug">
+                              {item.desc}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+                <div class="hero-shortcut-bar">
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    onClick={() => props.onOpenPalette?.()}
+                  >
+                    <Command size={12} />
+                    <span>K palette</span>
+                  </button>
+                  <span><kbd class="overlay-kbd">/</kbd> commands</span>
+                  <span><kbd class="overlay-kbd">Ctrl+O</kbd> expand tools</span>
+                  <span><kbd class="overlay-kbd">Enter</kbd> send</span>
+                </div>
+              </Show>
             </div>
           }
         >
@@ -404,7 +497,8 @@ export function Timeline(props: {
       </div>
       <Show when={!stickBottom() && props.entries.length > 0}>
         <Button size="sm" class="jump-bottom-btn" onClick={scrollToBottom}>
-          Jump to latest ↓
+          <ArrowDown size={13} />
+          <span>Jump to latest</span>
         </Button>
       </Show>
     </div>

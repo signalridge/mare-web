@@ -1013,6 +1013,10 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
     null,
     { timeout: 10_000 },
   );
+  await page.locator('[data-component="empty-hero"]').waitFor({ state: "visible", timeout: 5_000 });
+  if (screenshotDir) {
+    await page.screenshot({ path: join(screenshotDir, "premium-after-empty-hero.png") });
+  }
 
   await textarea.fill("Please update demo.ts cleanly");
   await textarea.press("Enter");

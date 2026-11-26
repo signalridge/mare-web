@@ -1,3 +1,4 @@
+import { ArrowUp, CornerDownRight, Square, X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { CommandInfo, QueuedInput } from "../rpc/types";
 
@@ -189,8 +190,9 @@ export function Composer(props: ComposerProps) {
                   style={{ padding: "0 4px" }}
                   onClick={() => props.onDeleteQueued(item.input_id)}
                   title="Remove queued input"
+                  aria-label="Remove queued input"
                 >
-                  ✕
+                  <X size={12} />
                 </button>
               </div>
             )}
@@ -258,7 +260,8 @@ export function Composer(props: ComposerProps) {
           <div class="composer-toolbar-right">
             <Show when={props.busy}>
               <button type="button" class="btn btn-danger btn-sm" onClick={props.onCancel}>
-                Stop
+                <Square size={12} />
+                <span>Stop</span>
               </button>
               <button
                 type="button"
@@ -266,7 +269,8 @@ export function Composer(props: ComposerProps) {
                 disabled={props.disabled || sending() || !text().trim()}
                 onClick={() => void submit("steer")}
               >
-                Steer
+                <CornerDownRight size={13} />
+                <span>Steer</span>
               </button>
             </Show>
             <button
@@ -275,7 +279,8 @@ export function Composer(props: ComposerProps) {
               disabled={props.disabled || sending() || !text().trim()}
               onClick={() => void submit("prompt")}
             >
-              {props.busy ? "Queue" : "Send"}
+              <ArrowUp size={14} />
+              <span>{props.busy ? "Queue" : "Send"}</span>
             </button>
           </div>
         </div>

@@ -11,12 +11,15 @@
     "e2e": "bun run ../scripts/e2e.ts"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
     "@kobalte/core": "^0.13.14",
     "@mare-web/node-renderer": "workspace:*",
     "@solid-primitives/event-listener": "^2.4.0",
     "@tanstack/solid-virtual": "^3.13.55",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
+    "lucide-solid": "^1.81.0",
     "marked": "^18.3.0",
     "mermaid": "^12.3.0",
     "shiki": "^4.6.0",

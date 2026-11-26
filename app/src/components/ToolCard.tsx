@@ -1,3 +1,19 @@
+import {
+  Bot,
+  Braces,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Code2,
+  FileCode2,
+  GitBranch,
+  Globe,
+  ListTodo,
+  Search,
+  Terminal,
+  Workflow,
+  Wrench,
+} from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
@@ -6,6 +22,27 @@ import { Button } from "./ui/button";
 import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
 
 const OUTPUT_PREVIEW_CHARS = 16_000;
+
+function ToolTypeIcon(props: { name: string }) {
+  const n = props.name;
+  if (n === "read" || n === "write" || n === "edit" || n === "apply_patch") {
+    return <FileCode2 size={13} class="text-primary shrink-0 opacity-85" />;
+  }
+  if (n === "bash" || n === "powershell" || n.startsWith("terminal_") || n.startsWith("job_")) {
+    return <Terminal size={13} class="text-primary shrink-0 opacity-85" />;
+  }
+  if (n.startsWith("subagent")) return <Bot size={13} class="text-primary shrink-0 opacity-85" />;
+  if (n.startsWith("web_")) return <Globe size={13} class="text-primary shrink-0 opacity-85" />;
+  if (n === "todo_write") return <ListTodo size={13} class="text-primary shrink-0 opacity-85" />;
+  if (n === "mermaid") return <Workflow size={13} class="text-primary shrink-0 opacity-85" />;
+  if (n.startsWith("codemode")) return <Code2 size={13} class="text-primary shrink-0 opacity-85" />;
+  if (n.startsWith("worktree_")) return <GitBranch size={13} class="text-primary shrink-0 opacity-85" />;
+  if (n.startsWith("schedule_")) return <Clock size={13} class="text-primary shrink-0 opacity-85" />;
+  if (n === "grep" || n === "glob" || n.startsWith("session_")) {
+    return <Search size={13} class="text-primary shrink-0 opacity-85" />;
+  }
+  return <Wrench size={13} class="text-dim-foreground shrink-0 opacity-85" />;
+}
 
 export function ToolCard(props: {
   tool: ToolCallView;
@@ -69,17 +106,20 @@ export function ToolCard(props: {
       <AppCollapsibleTrigger class="collapsible-trigger" aria-expanded={open()}>
         <span class="collapsible-trigger-left">
           <span class={`status-dot dot-${props.tool.status}`} />
+          <ToolTypeIcon name={props.tool.name} />
           <span class="collapsible-title">{presenter().summarize(props.tool)}</span>
         </span>
-        <span class="text-[13px] text-dim-foreground tabular-nums">
-          {props.tool.status} {open() ? "▾" : "▸"}
+        <span class="inline-flex items-center gap-1.5 text-[12.5px] text-dim-foreground tabular-nums shrink-0">
+          <span>{props.tool.status}</span>
+          {open() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </span>
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="collapsible-body">
         <Show when={presenter().renderBody}>
           <div class="flex justify-end">
             <Button size="sm" variant="ghost" onClick={() => setShowRaw((v) => !v)}>
-              {showRaw() ? "Rich view" : "Raw payload"}
+              <Braces size={12} />
+              <span>{showRaw() ? "Rich view" : "Raw payload"}</span>
             </Button>
           </div>
         </Show>

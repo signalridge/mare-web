@@ -162,7 +162,7 @@ try {
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "04-model-picker.png") });
   }
-  await page.locator(".dialog-content button", { hasText: "✕" }).click();
+  await page.getByRole("button", { name: "Close model picker" }).click();
 
   // 5. Create a new session in sidebar and switch back
   console.log("[e2e] 5. creating new session...");

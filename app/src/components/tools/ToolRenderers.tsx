@@ -1,5 +1,7 @@
+import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
 import { For, Show, type JSX } from "solid-js";
 import type { ToolCallView } from "../../state/timeline";
+import { DiffView, type DiffViewProps } from "../DiffView";
 import { CodeBlock, isSafeHref, Markdown } from "../Markdown";
 import { MermaidDiagram } from "../MermaidDiagram";
 
@@ -359,8 +361,9 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
     <div class="rich-terminal-frame" data-rich-tool="terminal">
       <div class="rich-terminal-bar">
         <div class="flex items-center gap-2 min-w-0">
+          <Terminal size={13} class="text-primary shrink-0" />
           <span class="font-mono text-primary font-semibold">$</span>
-          <span class="font-mono text-[13px] text-foreground truncate">
+          <span class="font-mono text-[13px] truncate">
             {cmd || props.tool.name}
           </span>
         </div>
@@ -730,17 +733,112 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
   );
 }
 
-export function ReadFileToolView(props: { tool: ToolCallView }): JSX.Element | null {
+function countUnifiedStats(diff: DiffViewProps | null): { adds: number; dels: number } | null {
+  if (!diff) return null;
+  if (diff.unified) {
+    let adds = 0;
+    let dels = 0;
+    for (const line of diff.unified.split("\n")) {
+      if (line.startsWith("--- ") || line.startsWith("+++ ")) continue;
+      if (line.startsWith("+")) adds++;
+      else if (line.startsWith("-")) dels++;
+    }
+    return { adds, dels };
+  }
+  const oldLines = diff.oldText ? diff.oldText.split("\n").length : 0;
+  const newLines = diff.newText ? diff.newText.split("\n").length : 0;
+  return { adds: newLines, dels: oldLines };
+}
+
+function compactDisplayPath(path: string | undefined): string {
+  if (!path) return "file";
+  const parts = path.split("/").filter(Boolean);
+  if (parts.length <= 3) return path;
+  return `…/${parts.slice(-3).join("/")}`;
+}
+
+export function FileToolView(props: {
+  tool: ToolCallView;
+  diff?: DiffViewProps | null;
+}): JSX.Element | null {
+  const details = asRecord(parseToolPayload(props.tool));
   const path =
-    typeof props.tool.details?.path === "string"
-      ? props.tool.details.path
-      : typeof props.tool.arguments?.path === "string"
-        ? props.tool.arguments.path
-        : undefined;
-  const text = rawOutputText(props.tool);
-  if (!text || props.tool.isError || props.tool.images?.length) return null;
+    (typeof details?.path === "string" ? details.path : undefined) ??
+    (typeof props.tool.arguments?.path === "string" ? props.tool.arguments.path : undefined) ??
+    props.diff?.path;
   const lang = inferLangFromPath(path);
-  return <CodeBlock code={text} lang={lang} />;
+  const contentArg =
+    typeof props.tool.arguments?.content === "string" ? props.tool.arguments.content : undefined;
+  const rawOut = rawOutputText(props.tool);
+
+  const isWrite = props.tool.name === "write";
+  const isEdit = props.tool.name === "edit" || props.tool.name === "apply_patch";
+  const diffData = props.diff ?? null;
+
+  if (props.tool.isError || props.tool.images?.length) return null;
+  if (!isWrite && !isEdit && !rawOut && !contentArg && !diffData) return null;
+  if (isWrite && contentArg === undefined && !diffData && !rawOut) return null;
+  if (isEdit && !diffData && !rawOut) return null;
+
+  const diffStats = countUnifiedStats(diffData);
+  const writeLineCount =
+    contentArg !== undefined
+      ? contentArg.replace(/\n$/, "").split("\n").filter((l, i, arr) => l !== "" || i < arr.length - 1 || arr.length > 1).length
+      : undefined;
+
+  const Icon = isEdit ? FileDiff : isWrite ? FilePlus2 : lang !== "text" ? FileCode2 : FileText;
+
+  return (
+    <div class="file-card" data-rich-tool={props.tool.name === "read" ? "read" : "file"}>
+      <div class="file-card-bar">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="file-path-chip" title={path}>
+            <Icon size={13} class="text-primary shrink-0" />
+            <span class="truncate">{compactDisplayPath(path)}</span>
+          </span>
+          <Show when={lang !== "text"}>
+            <span class="rich-chip font-mono">{lang}</span>
+          </Show>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0 tabular-nums">
+          <Show when={isWrite && writeLineCount !== undefined && !diffStats}>
+            <span class="file-stat-add">+{writeLineCount}</span>
+          </Show>
+          <Show when={diffStats}>
+            {(st) => (
+              <>
+                <Show when={st().adds > 0}>
+                  <span class="file-stat-add">+{st().adds}</span>
+                </Show>
+                <Show when={st().dels > 0}>
+                  <span class="file-stat-del">-{st().dels}</span>
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
+      </div>
+
+      <Show when={isWrite && contentArg !== undefined}>
+        <CodeBlock code={contentArg!} lang={lang} />
+      </Show>
+      <Show when={!isWrite && !isEdit && rawOut}>
+        <CodeBlock code={rawOut} lang={lang} />
+      </Show>
+      <Show when={diffData && !(isWrite && contentArg !== undefined)}>
+        <DiffView {...diffData!} />
+      </Show>
+      <Show when={rawOut && (isWrite || isEdit)}>
+        <div class="px-3 py-1.5 text-[12.5px] text-muted-foreground border-t border-border/70">
+          {rawOut}
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+export function ReadFileToolView(props: { tool: ToolCallView }): JSX.Element | null {
+  return <FileToolView tool={props.tool} />;
 }
 
 export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null {

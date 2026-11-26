@@ -1,3 +1,4 @@
+import { Command, FolderGit2, PanelLeft, RefreshCw, X } from "lucide-solid";
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { MareThemeProvider } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
@@ -373,7 +374,7 @@ export function App(props: AppProps) {
               aria-controls="sessions-sidebar"
               title="Toggle sessions sidebar (Ctrl+B)"
             >
-              ☰
+              <PanelLeft size={16} />
             </button>
 
             <Show
@@ -404,7 +405,12 @@ export function App(props: AppProps) {
             </Show>
 
             <Show when={store.activeSession()?.cwd}>
-              {(cwd) => <span class="cwd-meta">{cwd()}</span>}
+              {(cwd) => (
+                <span class="cwd-meta inline-flex items-center gap-1.5">
+                  <FolderGit2 size={13} class="opacity-70 shrink-0" />
+                  <span>{cwd()}</span>
+                </span>
+              )}
             </Show>
           </div>
 
@@ -416,7 +422,8 @@ export function App(props: AppProps) {
               title="Command palette & shortcuts (Ctrl+K or ?)"
               onClick={() => setPaletteOpen(true)}
             >
-              ⌘K
+              <Command size={13} />
+              <span>K</span>
             </button>
             <Show when={store.connectionState() === "connected" && store.syncState() === "syncing"}>
               <span class="conn-badge">Syncing session…</span>
@@ -430,7 +437,8 @@ export function App(props: AppProps) {
             </span>
             <Show when={store.connectionState() !== "connected"}>
               <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-                Reconnect
+                <RefreshCw size={13} />
+                <span>Reconnect</span>
               </button>
             </Show>
           </div>
@@ -493,6 +501,8 @@ export function App(props: AppProps) {
             widthCols={store.viewport().width}
             presentations={store.markdownPresentations()}
             onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
+            onStarterPrompt={(prompt) => composerApi?.setDraft(prompt)}
+            onOpenPalette={() => setPaletteOpen(true)}
             expandSignal={expandSignal()}
           />
         </main>
@@ -581,10 +591,11 @@ export function App(props: AppProps) {
                 <button
                   type="button"
                   class="btn btn-ghost btn-sm"
-                  style={{ padding: "0 4px" }}
+                  aria-label="Dismiss notification"
+                  style={{ padding: "2px 4px" }}
                   onClick={() => store.dismissToast(t.id)}
                 >
-                  ✕
+                  <X size={13} />
                 </button>
               </div>
             )}

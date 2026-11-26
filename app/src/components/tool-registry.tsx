@@ -4,11 +4,11 @@ import type { DiffViewProps } from "./DiffView";
 import {
   AskUserQuestionView,
   CodemodeToolView,
+  FileToolView,
   GoalToolView,
   MermaidToolView,
   PeersToolView,
   PlanToolView,
-  ReadFileToolView,
   ScheduleToolView,
   SessionSearchToolView,
   SpillToolView,
@@ -143,11 +143,12 @@ const PEERS_PRESENTER: ToolPresenter = {
 const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
   read: {
     summarize: (tool) => (getPath(tool) ? `Read(${getPath(tool)})` : "Read"),
-    renderBody: (tool) => <ReadFileToolView tool={tool} />,
+    renderBody: (tool) => <FileToolView tool={tool} />,
   },
   write: {
     summarize: (tool) => (getPath(tool) ? `Write(${getPath(tool)})` : "Write"),
     extractDiff: extractStoredDiff,
+    renderBody: (tool) => <FileToolView tool={tool} diff={extractStoredDiff(tool)} />,
   },
   edit: {
     summarize: (tool) => (getPath(tool) ? `Edit(${getPath(tool)})` : "Edit"),
@@ -160,6 +161,16 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
       }
       return null;
     },
+    renderBody: (tool) => {
+      const stored = extractStoredDiff(tool);
+      const args = tool.arguments;
+      const diff =
+        stored ??
+        (args && typeof args.old_string === "string" && typeof args.new_string === "string"
+          ? { oldText: args.old_string, newText: args.new_string, path: getPath(tool) }
+          : null);
+      return <FileToolView tool={tool} diff={diff} />;
+    },
   },
   apply_patch: {
     summarize: () => "ApplyPatch",
@@ -171,6 +182,13 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
         return { unified: input, path: "apply_patch" };
       }
       return null;
+    },
+    renderBody: (tool) => {
+      const stored = extractStoredDiff(tool);
+      const input = tool.arguments?.input;
+      const diff =
+        stored ?? (typeof input === "string" && input ? { unified: input, path: "apply_patch" } : null);
+      return <FileToolView tool={tool} diff={diff} />;
     },
   },
   bash: TERMINAL_PRESENTER,

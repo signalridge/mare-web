@@ -7,7 +7,7 @@ import { DiffView } from "../src/components/DiffView";
 import { InteractionDialog } from "../src/components/InteractionDialog";
 import { Markdown } from "../src/components/Markdown";
 import { StatusBar } from "../src/components/StatusBar";
-import { ReasoningBlock, TimelineEntryView } from "../src/components/Timeline";
+import { ReasoningBlock, Timeline, TimelineEntryView } from "../src/components/Timeline";
 import { ToolCard } from "../src/components/ToolCard";
 import { keyboardEventToMareKey } from "../src/surfaces/keymap";
 import { CommandPalette } from "../src/surfaces/CommandPalette";
@@ -940,5 +940,46 @@ describe("Rich plugin tool renderers & interactive upgrades", () => {
       />
     ));
     expect(root.textContent).toContain("Running pre-commit hook");
+  });
+
+  test("Write tool renders rich FileToolView with path chip and diff stat without raw JSON", async () => {
+    const root = mount(() => (
+      <ToolCard
+        defaultExpanded
+        tool={{
+          type: "tool_call",
+          toolCallId: "tc-write",
+          name: "write",
+          arguments: { path: "src/demo.ts", content: "export const ok = true;\n" },
+          argumentsText: '{"path":"src/demo.ts","content":"export const ok = true;\\n"}',
+          status: "completed",
+          output: "",
+          outputByteOffset: 0,
+          resultText: "Created demo.ts (1 line)",
+        }}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(root.querySelector('[data-rich-tool="file"]')).not.toBeNull();
+    expect(root.querySelector(".file-path-chip")?.textContent).toContain("src/demo.ts");
+    expect(root.querySelector(".file-stat-add")?.textContent).toBe("+1");
+    expect(root.textContent).not.toContain('"content":');
+  });
+
+  test("Timeline renders empty hero workspace cards and fills starter prompt", () => {
+    let picked = "";
+    const root = mount(() => (
+      <Timeline
+        entries={[]}
+        onStarterPrompt={(p) => {
+          picked = p;
+        }}
+      />
+    ));
+    expect(root.querySelector('[data-component="empty-hero"]')).not.toBeNull();
+    const card = root.querySelector("button.hero-starter-card") as HTMLButtonElement;
+    expect(card).not.toBeNull();
+    card.click();
+    expect(picked.length).toBeGreaterThan(0);
   });
 });
