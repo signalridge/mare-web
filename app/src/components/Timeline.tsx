@@ -1,0 +1,232 @@
+import { Collapsible } from "@kobalte/core/collapsible";
+import { createVirtualizer } from "@tanstack/solid-virtual";
+import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import type { AssistantBlock, TimelineEntry } from "../state/timeline";
+import { Markdown } from "./Markdown";
+import { ToolCard } from "./ToolCard";
+
+function ReasoningBlock(props: { text: string; streaming: boolean }) {
+  const [open, setOpen] = createSignal(false);
+  const lineCount = () => props.text.split("\n").length;
+
+  return (
+    <Collapsible open={open()} onOpenChange={setOpen} class="collapsible-card" data-component="reasoning-block">
+      <Collapsible.Trigger class="collapsible-trigger">
+        <span class="collapsible-trigger-left">
+          <span class={`status-dot ${props.streaming ? "dot-running" : "dot-completed"}`} />
+          <span class="collapsible-title">
+            {props.streaming ? "Thinking…" : `Thought (${lineCount()} lines)`}
+          </span>
+        </span>
+        <span style={{ color: "var(--text-dim)", "font-size": "11.5px" }}>
+          {open() ? "▾" : "▸"}
+        </span>
+      </Collapsible.Trigger>
+      <Collapsible.Content class="collapsible-body">
+        <div class="reasoning-body">{props.text}</div>
+      </Collapsible.Content>
+    </Collapsible>
+  );
+}
+
+function AssistantEntry(props: { entry: Extract<TimelineEntry, { kind: "assistant" }> }) {
+  return (
+    <div class="msg-assistant" data-entry-kind="assistant">
+      <div class="msg-assistant-header">
+        <strong>mare</strong>
+        <Show when={props.entry.modelId}>
+          <span>{props.entry.modelId}</span>
+        </Show>
+        <Show when={props.entry.streaming}>
+          <span style={{ color: "var(--warning)" }}>streaming…</span>
+        </Show>
+      </div>
+      <For each={props.entry.blocks}>
+        {(blk: AssistantBlock) => (
+          <Switch>
+            <Match when={blk.type === "reasoning"}>
+              <ReasoningBlock
+                text={(blk as Extract<AssistantBlock, { type: "reasoning" }>).text}
+                streaming={props.entry.streaming}
+              />
+            </Match>
+            <Match when={blk.type === "text"}>
+              <Markdown text={(blk as Extract<AssistantBlock, { type: "text" }>).text} />
+            </Match>
+            <Match when={blk.type === "tool_call"}>
+              <ToolCard tool={blk as Extract<AssistantBlock, { type: "tool_call" }>} />
+            </Match>
+          </Switch>
+        )}
+      </For>
+      <Show when={props.entry.error}>
+        <div class="notice-card error">{props.entry.error}</div>
+      </Show>
+    </div>
+  );
+}
+
+function TimelineEntryView(props: { entry: TimelineEntry }) {
+  return (
+    <Switch>
+      <Match when={props.entry.kind === "user"}>
+        {(() => {
+          const u = props.entry as Extract<TimelineEntry, { kind: "user" }>;
+          return (
+            <div class="msg-user" data-entry-kind="user">
+              <div class="msg-user-label">You</div>
+              <Show when={u.text}>
+                <Markdown text={u.text} />
+              </Show>
+              <Show when={u.images.length > 0}>
+                <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap", "margin-top": "6px" }}>
+                  <For each={u.images}>
+                    {(img) => (
+                      <Show when={img.data}>
+                        <img
+                          src={`data:${img.mime};base64,${img.data}`}
+                          alt={img.path ?? "attachment"}
+                          style={{ "max-height": "160px", "border-radius": "6px" }}
+                        />
+                      </Show>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          );
+        })()}
+      </Match>
+      <Match when={props.entry.kind === "assistant"}>
+        <AssistantEntry entry={props.entry as Extract<TimelineEntry, { kind: "assistant" }>} />
+      </Match>
+      <Match when={props.entry.kind === "tool_call"}>
+        <ToolCard tool={(props.entry as Extract<TimelineEntry, { kind: "tool_call" }>).tool} />
+      </Match>
+      <Match when={props.entry.kind === "compaction"}>
+        {(() => {
+          const c = props.entry as Extract<TimelineEntry, { kind: "compaction" }>;
+          return (
+            <div class="notice-card">
+              <strong>Context compacted</strong>
+              <Show when={c.tokensBefore !== undefined && c.tokensAfter !== undefined}>
+                <span style={{ color: "var(--text-dim)", "margin-left": "8px" }}>
+                  {c.tokensBefore} → {c.tokensAfter} tokens
+                </span>
+              </Show>
+              <div style={{ "margin-top": "4px", color: "var(--text-muted)" }}>{c.summary}</div>
+            </div>
+          );
+        })()}
+      </Match>
+      <Match when={props.entry.kind === "notice"}>
+        {(() => {
+          const n = props.entry as Extract<TimelineEntry, { kind: "notice" }>;
+          return (
+            <div class={`notice-card ${n.level === "error" ? "error" : ""}`}>
+              <Show when={n.title}>
+                <strong>{n.title}</strong>
+              </Show>
+              <Markdown text={n.text} />
+            </div>
+          );
+        })()}
+      </Match>
+    </Switch>
+  );
+}
+
+export function Timeline(props: { entries: TimelineEntry[]; loading?: boolean }) {
+  let scrollRef!: HTMLDivElement;
+  const [stickBottom, setStickBottom] = createSignal(true);
+
+  const virtualizer = createVirtualizer({
+    get count() {
+      return props.entries.length;
+    },
+    getScrollElement: () => scrollRef,
+    estimateSize: () => 140,
+    overscan: 6,
+  });
+
+  const handleScroll = () => {
+    if (!scrollRef) return;
+    const gap = scrollRef.scrollHeight - scrollRef.scrollTop - scrollRef.clientHeight;
+    setStickBottom(gap < 48);
+  };
+
+  const scrollToBottom = () => {
+    if (!scrollRef) return;
+    scrollRef.scrollTop = scrollRef.scrollHeight;
+    setStickBottom(true);
+  };
+
+  createEffect(() => {
+    const len = props.entries.length;
+    const last = props.entries[len - 1];
+    // Track text length changes during streaming
+    if (last?.kind === "assistant") {
+      void last.blocks.length;
+    }
+    if (stickBottom() && scrollRef && len > 0) {
+      const raf = requestAnimationFrame(() => {
+        if (scrollRef) scrollRef.scrollTop = scrollRef.scrollHeight;
+      });
+      onCleanup(() => cancelAnimationFrame(raf));
+    }
+  });
+
+  return (
+    <div class="timeline-wrapper">
+      <div ref={scrollRef} class="timeline-scroll" onScroll={handleScroll}>
+        <Show
+          when={props.entries.length > 0}
+          fallback={
+            <div class="timeline-empty">
+              <h2>{props.loading ? "Loading session…" : "Ready for your prompt"}</h2>
+              <p>
+                Type a message below, or type <code>/</code> to browse slash commands.
+              </p>
+            </div>
+          }
+        >
+          <div
+            class="timeline-inner"
+            style={{ height: `${virtualizer.getTotalSize()}px` }}
+          >
+            <For each={virtualizer.getVirtualItems()}>
+              {(vRow) => {
+                const entry = () => props.entries[vRow.index];
+                return (
+                  <div
+                    data-index={vRow.index}
+                    ref={(el) => queueMicrotask(() => virtualizer.measureElement(el))}
+                    class="entry-row"
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      transform: `translateY(${vRow.start}px)`,
+                    }}
+                  >
+                    <Show when={entry()}>{(e) => <TimelineEntryView entry={e()} />}</Show>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+      </div>
+      <Show when={!stickBottom() && props.entries.length > 0}>
+        <button
+          type="button"
+          class="btn btn-sm jump-bottom-btn"
+          onClick={scrollToBottom}
+        >
+          Jump to latest ↓
+        </button>
+      </Show>
+    </div>
+  );
+}

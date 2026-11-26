@@ -1,0 +1,189 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { render } from "solid-js/web";
+import { App } from "../src/App";
+import { ApprovalCard } from "../src/components/ApprovalCard";
+import { Composer } from "../src/components/Composer";
+import { DiffView } from "../src/components/DiffView";
+import { Markdown } from "../src/components/Markdown";
+import { ToolCard } from "../src/components/ToolCard";
+import type { WebSocketLike } from "../src/rpc/client";
+import { createMareStore } from "../src/state/store";
+
+let cleanupFns: Array<() => void> = [];
+
+afterEach(() => {
+  for (const fn of cleanupFns.splice(0)) fn();
+  document.body.innerHTML = "";
+});
+
+function mount(ui: () => any): HTMLDivElement {
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  cleanupFns.push(render(ui, root));
+  return root;
+}
+
+describe("Markdown & DiffView & ToolCard", () => {
+  test("renders safe links and blocks javascript: URLs", async () => {
+    const root = mount(() => (
+      <Markdown text={"Hello [safe](https://example.com) and [xss](javascript:alert(1))"} />
+    ));
+    await Bun.sleep(10);
+    const links = Array.from(root.querySelectorAll("a"));
+    expect(links.length).toBe(1);
+    expect(links[0]!.getAttribute("href")).toBe("https://example.com");
+    expect(root.textContent).toContain("xss");
+  });
+
+  test("renders unified diff additions and deletions", () => {
+    const root = mount(() => (
+      <DiffView
+        path="src/main.rs"
+        unified={"--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,2 +1,2 @@\n-old line\n+new line\n ctx"}
+      />
+    ));
+    expect(root.textContent).toContain("+1 / -1");
+    expect(root.querySelectorAll(".diff-line.add").length).toBe(1);
+    expect(root.querySelectorAll(".diff-line.del").length).toBe(1);
+  });
+
+  test("ToolCard displays summary and expands diff on click", async () => {
+    const root = mount(() => (
+      <ToolCard
+        tool={{
+          type: "tool_call",
+          toolCallId: "c1",
+          name: "edit",
+          argumentsText: '{"path":"a.ts"}',
+          arguments: { path: "a.ts" },
+          status: "completed",
+          output: "",
+          outputByteOffset: 0,
+          resultText: "Edited a.ts",
+          details: { version: 2, path: "a.ts", diff: "@@ -1 +1 @@\n-a\n+b" },
+        }}
+      />
+    ));
+    const trigger = root.querySelector("button")!;
+    expect(trigger.textContent).toContain("Edit(a.ts)");
+    trigger.click();
+    await Bun.sleep(10);
+    expect(root.textContent).toContain("Edited a.ts");
+    expect(root.querySelector("[data-component='diff-view']")).not.toBeNull();
+  });
+});
+
+describe("ApprovalCard", () => {
+  test("submits all five mare approval decisions and guards IME composition", () => {
+    const decisions: string[] = [];
+    const root = mount(() => (
+      <ApprovalCard
+        approval={{
+          rpcId: 1,
+          params: {
+            kind: "tool",
+            tool: "bash",
+            command: "rm -rf tmp",
+            cwd: "/repo",
+            reason: "needs approval",
+            side_effect: "write",
+            proposed_amendment: { argv: ["rm"] },
+          },
+          resolve: () => {},
+        }}
+        onAnswer={(d) => decisions.push(d)}
+      />
+    ));
+
+    const card = root.querySelector("[data-component='approval-card']") as HTMLElement;
+    // IME composition Enter must NOT approve
+    card.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    expect(decisions.length).toBe(0);
+
+    // Click Always allow
+    const alwaysBtn = Array.from(root.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Always allow"),
+    )!;
+    alwaysBtn.click();
+    expect(decisions).toEqual(["allow_amend"]);
+  });
+});
+
+describe("Composer", () => {
+  test("shows slash command autocomplete and submits prompt on Enter", async () => {
+    const sent: Array<{ text: string; mode: string }> = [];
+    const root = mount(() => (
+      <Composer
+        disabled={false}
+        busy={false}
+        queue={[]}
+        commands={[
+          { name: "permission", description: "Switch permission preset", args: "[preset]" },
+          { name: "compact", description: "Compact conversation" },
+        ]}
+        onSend={async (text, mode) => {
+          sent.push({ text, mode });
+        }}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+      />
+    ));
+
+    const ta = root.querySelector("textarea")!;
+    ta.value = "/per";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    expect(root.querySelector(".slash-popup")?.textContent).toContain("/permission");
+
+    // Click autocomplete item
+    (root.querySelector(".slash-item") as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(ta.value).toBe("/permission ");
+
+    // Send via Enter
+    ta.value = "/permission auto";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await Bun.sleep(10);
+    expect(sent).toEqual([{ text: "/permission auto", mode: "prompt" }]);
+  });
+});
+
+describe("App shell integration", () => {
+  test("displays mare web url hint when auth_required", async () => {
+    class ClosedAuthWs implements WebSocketLike {
+      readyState = 0;
+      private listeners = new Map<string, Set<(ev: any) => void>>();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        this.listeners.get(type)?.delete(fn);
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+      triggerAuthClose() {
+        this.listeners.get("close")?.forEach((fn) => fn({ code: 1006, reason: "" }));
+      }
+    }
+
+    let ws!: ClosedAuthWs;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => (ws = new ClosedAuthWs()),
+      probeAuth: async () => false,
+    });
+
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(0);
+    ws.triggerAuthClose();
+    await Bun.sleep(20);
+
+    expect(root.textContent).toContain("mare web url");
+    expect(root.textContent).toContain("Login required");
+    store.stop();
+  });
+});

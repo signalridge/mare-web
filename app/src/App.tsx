@@ -1,0 +1,227 @@
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { ApprovalCard } from "./components/ApprovalCard";
+import { Composer } from "./components/Composer";
+import { InteractionDialog } from "./components/InteractionDialog";
+import { Sidebar } from "./components/Sidebar";
+import { StatusBar } from "./components/StatusBar";
+import { Timeline } from "./components/Timeline";
+import { createMareStore, type MareStore } from "./state/store";
+
+export interface AppProps {
+  store?: MareStore;
+}
+
+export function App(props: AppProps) {
+  const store = props.store ?? createMareStore();
+  const [sidebarOpen, setSidebarOpen] = createSignal(true);
+  const [renaming, setRenaming] = createSignal(false);
+  const [renameDraft, setRenameDraft] = createSignal("");
+
+  onMount(() => {
+    store.start();
+    const onOnline = () => store.setNetworkAvailable(true);
+    const onOffline = () => store.setNetworkAvailable(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    onCleanup(() => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      if (!props.store) store.stop();
+    });
+  });
+
+  const connLabel = () => {
+    switch (store.connectionState()) {
+      case "connected":
+        return "Connected";
+      case "connecting":
+        return "Connecting…";
+      case "reconnecting":
+        return "Reconnecting…";
+      case "auth_required":
+        return "Login required";
+      case "disconnected":
+        return "Disconnected";
+    }
+  };
+
+  const sessionTitle = () => {
+    const s = store.activeSession();
+    if (!s) return "mare";
+    return s.name || s.session_id.slice(0, 8);
+  };
+
+  const startRename = () => {
+    const s = store.activeSession();
+    if (!s) return;
+    setRenameDraft(s.name ?? "");
+    setRenaming(true);
+  };
+
+  const commitRename = async () => {
+    const s = store.activeSession();
+    setRenaming(false);
+    if (!s) return;
+    const trimmed = renameDraft().trim();
+    if (trimmed && trimmed !== s.name) {
+      await store.renameSession(s.session_id, trimmed);
+    }
+  };
+
+  return (
+    <div class="app-layout" data-component="mare-app">
+      <Sidebar
+        open={sidebarOpen()}
+        sessions={store.sessions()}
+        activeSessionId={store.activeSession()?.session_id}
+        onSelect={(sid) => void store.switchSession(sid)}
+        onCreate={() => void store.createSession()}
+        onFork={(sid) => void store.forkSession(sid)}
+        onDelete={(sid) => void store.deleteSession(sid)}
+      />
+
+      <div class="main-column">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              onClick={() => setSidebarOpen((v) => !v)}
+              title="Toggle sessions sidebar"
+            >
+              ☰
+            </button>
+
+            <Show
+              when={!renaming()}
+              fallback={
+                <input
+                  type="text"
+                  class="sidebar-search"
+                  style={{ width: "220px" }}
+                  value={renameDraft()}
+                  onInput={(e) => setRenameDraft(e.currentTarget.value)}
+                  onBlur={() => void commitRename()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void commitRename();
+                    if (e.key === "Escape") setRenaming(false);
+                  }}
+                />
+              }
+            >
+              <button
+                type="button"
+                class="session-title-btn"
+                onClick={startRename}
+                title="Click to rename session"
+              >
+                {sessionTitle()}
+              </button>
+            </Show>
+
+            <Show when={store.activeSession()?.cwd}>
+              {(cwd) => <span class="cwd-pill">{cwd()}</span>}
+            </Show>
+          </div>
+
+          <div class="topbar-right">
+            <span class="conn-badge">
+              <span class={`status-dot dot-${store.connectionState()}`} />
+              <span>{connLabel()}</span>
+            </span>
+            <Show when={store.connectionState() !== "connected"}>
+              <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
+                Reconnect
+              </button>
+            </Show>
+          </div>
+        </header>
+
+        <Show when={store.connectionState() === "auth_required"}>
+          <div class="auth-banner" role="alert">
+            <div>
+              <strong>Not authenticated.</strong> Run <code>mare web url</code> in your terminal and
+              open the printed <code>/?token=...</code> link to establish a session cookie.
+            </div>
+            <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
+              Retry
+            </button>
+          </div>
+        </Show>
+
+        <Show when={store.connectionState() === "disconnected" || store.connectionState() === "reconnecting"}>
+          <div class="auth-banner" role="status">
+            <div>
+              Connection lost ({store.connectionDetail() || "retrying automatically"}). Make sure{" "}
+              <code>mare --web</code> is running, or open the link from <code>mare web url</code>.
+            </div>
+            <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
+              Reconnect now
+            </button>
+          </div>
+        </Show>
+
+        <Timeline entries={store.timeline()} loading={store.sessionLoading()} />
+
+        <Show when={store.pendingApprovals()[0]}>
+          {(approval) => (
+            <ApprovalCard
+              approval={approval()}
+              onAnswer={(decision, amendment) =>
+                store.answerApproval(approval().rpcId, decision, amendment)
+              }
+            />
+          )}
+        </Show>
+
+        <footer class="composer-area">
+          <Composer
+            disabled={store.connectionState() !== "connected" || !store.activeSession()}
+            busy={store.busy()}
+            queue={store.queue()}
+            commands={store.commands()}
+            onSend={(text, mode) => store.sendPrompt(text, mode)}
+            onCancel={() => void store.cancelTurn()}
+            onDeleteQueued={(id) => void store.deleteQueuedInput(id)}
+          />
+
+          <StatusBar
+            model={store.currentModel()}
+            models={store.models()}
+            effort={store.currentEffort()}
+            usage={store.usage()}
+            permission={store.permission()}
+            hostStatus={store.hostStatus()}
+            busy={store.busy()}
+            canAnswerApprovals={store.capabilities().approvals}
+            onSelectModel={(ref) => store.selectModel(ref)}
+            onSelectEffort={(eff) => store.selectEffort(eff)}
+            onSelectPermission={(preset) => store.selectPermissionPreset(preset)}
+          />
+        </footer>
+      </div>
+
+      <InteractionDialog dialog={store.pendingDialogs()[0]} />
+
+      <Show when={store.toasts().length > 0}>
+        <div class="toast-stack">
+          <For each={store.toasts()}>
+            {(t) => (
+              <div class={`toast-item ${t.level}`}>
+                <span>{t.text}</span>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  style={{ padding: "0 4px" }}
+                  onClick={() => store.dismissToast(t.id)}
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
+}

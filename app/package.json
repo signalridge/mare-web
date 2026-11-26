@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "tsc --noEmit",
-    "test": "bun test --conditions=solid --preload ./test/solid-jsx.ts --preload ./test/happydom.ts ./src ./test"
+    "test": "bun test --conditions=browser --preload ./test/solid-jsx.ts --preload ./test/happydom.ts ./src ./test"
   },
   "dependencies": {
     "@kobalte/core": "^0.13.14",

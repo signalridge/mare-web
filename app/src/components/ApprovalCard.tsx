@@ -1,0 +1,157 @@
+import { createSignal, Show } from "solid-js";
+import type { ApprovalDecision } from "../rpc/types";
+import type { PendingApproval } from "../state/store";
+import { DiffView } from "./DiffView";
+
+export interface ApprovalCardProps {
+  approval: PendingApproval;
+  onAnswer: (decision: ApprovalDecision, amendment?: unknown) => void;
+}
+
+/**
+ * Interactive approval prompt matching mare TUI/RPC decisions (`allow`, `allow_session`,
+ * `allow_amend`, `deny`, `abort`) with IME-guarded Enter/Escape shortcuts (dsh ApprovalCard.tsx).
+ */
+export function ApprovalCard(props: ApprovalCardProps) {
+  const [answered, setAnswered] = createSignal(false);
+  let composing = false;
+  let compositionEnded = false;
+
+  const submit = (decision: ApprovalDecision, amendment?: unknown) => {
+    if (answered()) return;
+    setAnswered(true);
+    props.onAnswer(decision, amendment);
+  };
+
+  const onKeyDown = (ev: KeyboardEvent) => {
+    const target = ev.target as Element | null;
+    if (
+      ev.defaultPrevented ||
+      target?.closest('input, textarea, select, [contenteditable="true"]')
+    ) {
+      return;
+    }
+    if (ev.key !== "Enter" && ev.key !== "Escape") return;
+    if (ev.key === "Enter" && target?.closest('button, a[href], [role="button"]')) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+    if (ev.repeat || composing || compositionEnded || ev.isComposing || ev.keyCode === 229) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    submit(ev.key === "Enter" ? "allow" : "deny");
+  };
+
+  const p = () => props.approval.params;
+
+  return (
+    <div
+      class="approval-dock"
+      data-component="approval-card"
+      aria-busy={answered()}
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      onKeyUp={() => {
+        compositionEnded = false;
+      }}
+      onCompositionStart={() => {
+        composing = true;
+      }}
+      onCompositionEnd={() => {
+        composing = false;
+        compositionEnded = true;
+      }}
+    >
+      <div class="approval-strip">
+        <span>
+          <span class="status-dot dot-running" style={{ "margin-right": "8px" }} />
+          Approval required · {p().kind === "network" ? `Network (${p().host ?? "unknown"})` : p().tool ?? "tool"}
+        </span>
+        <span style={{ color: "var(--text-muted)", "font-weight": 400 }}>
+          {p().side_effect ?? ""}
+          {p().unconfined ? " · unconfined" : ""}
+        </span>
+      </div>
+
+      <div class="approval-body">
+        <Show when={p().reason}>
+          <div>{p().reason}</div>
+        </Show>
+
+        <div style={{ "font-size": "12px", color: "var(--text-muted)" }}>
+          cwd: <code>{p().cwd}</code>
+        </div>
+
+        <Show when={p().command}>
+          <div>
+            <div class="tool-section-label">Command</div>
+            <pre class="tool-pre">{p().command}</pre>
+          </div>
+        </Show>
+
+        <Show when={p().diff}>
+          <DiffView unified={p().diff!} path={p().tool ?? "patch"} />
+        </Show>
+
+        <Show when={!p().command && !p().diff && p().arguments}>
+          <div>
+            <div class="tool-section-label">Arguments</div>
+            <pre class="tool-pre">{JSON.stringify(p().arguments, null, 2)}</pre>
+          </div>
+        </Show>
+
+        <Show when={p().requested_permissions}>
+          <div>
+            <div class="tool-section-label">
+              Requested Permissions {p().scope ? `(${p().scope})` : ""}
+            </div>
+            <pre class="tool-pre">{JSON.stringify(p().requested_permissions, null, 2)}</pre>
+          </div>
+        </Show>
+      </div>
+
+      <div class="approval-actions">
+        <button
+          type="button"
+          class="btn btn-danger"
+          disabled={answered()}
+          onClick={() => submit("abort")}
+        >
+          Abort turn
+        </button>
+        <button
+          type="button"
+          class="btn"
+          disabled={answered()}
+          onClick={() => submit("deny")}
+        >
+          Deny
+        </button>
+        <button
+          type="button"
+          class="btn"
+          disabled={answered()}
+          onClick={() => submit("allow_session")}
+        >
+          Allow session
+        </button>
+        <Show when={p().proposed_amendment}>
+          <button
+            type="button"
+            class="btn"
+            disabled={answered()}
+            onClick={() => submit("allow_amend", p().proposed_amendment)}
+          >
+            Always allow
+          </button>
+        </Show>
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={answered()}
+          onClick={() => submit("allow")}
+        >
+          Allow once
+        </button>
+      </div>
+    </div>
+  );
+}
