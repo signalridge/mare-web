@@ -1,0 +1,351 @@
+import { describe, expect, test } from "bun:test";
+import {
+  applyTimelineEvent,
+  buildTimelineFromBaseline,
+  type TimelineEntry,
+} from "../src/state/timeline";
+
+describe("timeline state reducer", () => {
+  test("reconstructs user, assistant, reasoning, and tool_call results from baseline entries", () => {
+    const entries = buildTimelineFromBaseline(
+      [
+        {
+          type: "message",
+          entry_id: "e1",
+          message: { role: "user", content: [{ type: "text", text: "Check main.rs" }] },
+        },
+        {
+          type: "message",
+          entry_id: "e2",
+          message: {
+            role: "assistant",
+            model_id: "gpt-6.1",
+            content: [
+              { type: "reasoning", text: "Let me inspect the file." },
+              { type: "text", text: "Reading file..." },
+              { type: "tool_call", id: "c1", name: "read", arguments: { path: "src/main.rs" } },
+            ],
+          },
+        },
+        {
+          type: "message",
+          entry_id: "e3",
+          message: {
+            role: "tool_result",
+            tool_call_id: "c1",
+            tool_name: "read",
+            is_error: false,
+            content: [{ type: "text", text: "fn main() {}" }],
+            details: { version: 2, diff: "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new" },
+          },
+        },
+      ],
+      [],
+    );
+
+    expect(entries.length).toBe(2);
+    expect(entries[0]!.kind).toBe("user");
+    const assistant = entries[1]!;
+    expect(assistant.kind).toBe("assistant");
+    if (assistant.kind === "assistant") {
+      expect(assistant.blocks.length).toBe(3);
+      expect(assistant.blocks[0]!.type).toBe("reasoning");
+      expect(assistant.blocks[1]!.type).toBe("text");
+      const tool = assistant.blocks[2]!;
+      expect(tool.type).toBe("tool_call");
+      if (tool.type === "tool_call") {
+        expect(tool.resultText).toBe("fn main() {}");
+        expect(tool.status).toBe("completed");
+        expect(tool.details?.version).toBe(2);
+      }
+    }
+  });
+
+  test("handles UTF-8 byte offsets during item/delta streaming and detects offset gaps", () => {
+    const timeline: TimelineEntry[] = [];
+    applyTimelineEvent(timeline, {
+      type: "item/started",
+      seq: 1,
+      turn_id: "t1",
+      data: {
+        turn_id: "t1",
+        item_id: "m1",
+        item: { type: "assistant_message", message: { role: "assistant" } },
+      },
+    });
+
+    // "你好" is 6 UTF-8 bytes
+    const r1 = applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 2,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m1", kind: "text", delta: "你好", offset: 0 },
+    });
+    expect(r1.offsetMismatch).toBe(false);
+
+    const r2 = applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 3,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m1", kind: "text", delta: "世界", offset: 6 },
+    });
+    expect(r2.offsetMismatch).toBe(false);
+
+    const assistant = timeline[0]!;
+    expect(assistant.kind).toBe("assistant");
+    if (assistant.kind === "assistant") {
+      expect(assistant.blocks[0]!.type).toBe("text");
+      if (assistant.blocks[0]!.type === "text") {
+        expect(assistant.blocks[0]!.text).toBe("你好世界");
+      }
+    }
+
+    // Gap at offset 99 triggers mismatch for baseline resync
+    const r3 = applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 4,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m1", kind: "text", delta: "!", offset: 99 },
+    });
+    expect(r3.offsetMismatch).toBe(true);
+  });
+
+  test("streams tool_output and finalizes tool_call on item/completed", () => {
+    const timeline: TimelineEntry[] = [];
+    applyTimelineEvent(timeline, {
+      type: "item/started",
+      seq: 1,
+      data: {
+        item_id: "m1",
+        item: { type: "assistant_message", message: { role: "assistant" } },
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/started",
+      seq: 2,
+      data: {
+        item_id: "c1",
+        item: {
+          type: "tool_call",
+          tool_call_id: "c1",
+          name: "bash",
+          arguments: { command: "echo hi" },
+          status: "running",
+        },
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 3,
+      data: {
+        item_id: "c1",
+        tool_call_id: "c1",
+        kind: "tool_output",
+        delta: "hi\n",
+        offset: 0,
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/completed",
+      seq: 4,
+      data: {
+        item_id: "c1",
+        status: "completed",
+        item: {
+          type: "tool_call",
+          tool_call_id: "c1",
+          name: "bash",
+          arguments: { command: "echo hi" },
+          result_status: "success",
+          message: {
+            role: "tool_result",
+            tool_call_id: "c1",
+            tool_name: "bash",
+            is_error: false,
+            content: [{ type: "text", text: "hi\n" }],
+          },
+        },
+      },
+    });
+
+    const assistant = timeline[0]!;
+    expect(assistant.kind).toBe("assistant");
+    if (assistant.kind === "assistant") {
+      const tool = assistant.blocks[0]!;
+      expect(tool.type).toBe("tool_call");
+      if (tool.type === "tool_call") {
+        expect(tool.status).toBe("completed");
+        expect(tool.resultText).toBe("hi\n");
+      }
+    }
+  });
+});
+
+import { createRoot } from "solid-js";
+import { createMareStore } from "../src/state/store";
+import type { WebSocketLike } from "../src/rpc/client";
+
+class StoreMockWs implements WebSocketLike {
+  readyState = 1;
+  sent: any[] = [];
+  private listeners = new Map<string, Set<(ev: any) => void>>();
+  addEventListener(type: string, fn: (ev: any) => void) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type)!.add(fn);
+  }
+  removeEventListener(type: string, fn: (ev: any) => void) {
+    this.listeners.get(type)?.delete(fn);
+  }
+  send(data: string) {
+    this.sent.push(JSON.parse(data));
+  }
+  close() {
+    this.readyState = 3;
+  }
+  emitOpen() {
+    this.listeners.get("open")?.forEach((fn) => fn({}));
+  }
+  emit(msg: unknown) {
+    const data = JSON.stringify(msg);
+    this.listeners.get("message")?.forEach((fn) => fn({ data }));
+  }
+}
+
+describe("createMareStore baseline + callbacks", () => {
+  test("buffers post-cut events during baseline.read and replays them in order", async () => {
+    let ws!: StoreMockWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new StoreMockWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(0);
+
+      // Respond to initialize + initial hydration calls
+      const responder = setInterval(() => {
+        while (ws.sent.length > 0) {
+          const msg = ws.sent.shift();
+          if (!msg.method) continue;
+          if (msg.method === "initialize") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.0",
+                server: { name: "mare", version: "1.0.0" },
+                capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+                session: {
+                  session_id: "s1",
+                  session_epoch: "ep1",
+                  cwd: "/repo",
+                  loaded: true,
+                  created_at_ms: 1,
+                  updated_at_ms: 1,
+                },
+              },
+            });
+          } else if (msg.method === "session.list" || msg.method === "llm.list_models" || msg.method === "commands.list") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+          } else if (msg.method === "status.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } });
+          } else if (msg.method === "llm.get_model") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { ref: "faux/echo", provider: "faux", model_id: "echo", available: true, ready: true, reasoning: false, efforts: [], images: false, defer_loading: false, parameters: [] } });
+          } else if (msg.method === "usage.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { context_tokens: 10, totals: { input: 5, output: 5, cost: 0 }, rate_limits: {} } });
+          } else if (msg.method === "agent.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: false, queued: 0 } });
+          } else if (msg.method === "options.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { "plugins.permissions.preset": "auto" } });
+          } else if (msg.method === "events.subscribe") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "baseline", session_epoch: "ep1", seq: 5 } });
+            ws.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s1",
+                session_epoch: "ep1",
+                seq: 5,
+                baseline_id: "bl-1",
+                retained: {
+                  state: "running",
+                  active_turn: { turn_id: "t1" },
+                  active_items: [
+                    {
+                      item_id: "m1",
+                      item: { type: "assistant_message", message: { role: "assistant" } },
+                      content: [{ kind: "text", text: "Hel", offset: 3 }],
+                    },
+                  ],
+                  events: { "permission/changed": { preset: "read-only", label: "READ" } },
+                },
+                parts: ["entries"],
+              },
+            });
+            // Event arrives while baseline.read is in flight
+            ws.emit({
+              jsonrpc: "2.0",
+              method: "event",
+              params: {
+                type: "item/delta",
+                session_id: "s1",
+                session_epoch: "ep1",
+                seq: 6,
+                data: { item_id: "m1", kind: "text", delta: "lo", offset: 3 },
+              },
+            });
+          } else if (msg.method === "baseline.read") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  {
+                    type: "message",
+                    entry_id: "u1",
+                    message: { role: "user", content: [{ type: "text", text: "hi" }] },
+                  },
+                ],
+              },
+            });
+          }
+        }
+      }, 5);
+
+      await Bun.sleep(60);
+      clearInterval(responder);
+
+      expect(store.permission().preset).toBe("read-only");
+      expect(store.timeline().length).toBe(2);
+      const assistant = store.timeline()[1]!;
+      expect(assistant.kind).toBe("assistant");
+      if (assistant.kind === "assistant") {
+        expect(assistant.blocks[0]!.type).toBe("text");
+        if (assistant.blocks[0]!.type === "text") {
+          expect(assistant.blocks[0]!.text).toBe("Hello");
+        }
+      }
+
+      // Test approval.request callback + answerApproval
+      ws.emit({
+        jsonrpc: "2.0",
+        id: 777,
+        method: "approval.request",
+        params: { kind: "tool", tool: "bash", command: "ls", cwd: "/repo" },
+      });
+      await Bun.sleep(10);
+      expect(store.pendingApprovals().length).toBe(1);
+      store.answerApproval(777, "allow_session");
+      await Bun.sleep(10);
+      expect(store.pendingApprovals().length).toBe(0);
+      expect(ws.sent.some((m) => m.id === 777 && m.result?.decision === "allow_session")).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+});
+

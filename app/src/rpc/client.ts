@@ -1,0 +1,577 @@
+import type {
+  ClientCapabilities,
+  InitializeResult,
+  JsonRpcEnvelope,
+  RequestId,
+  RpcError,
+} from "./types";
+
+export type ConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "auth_required"
+  | "disconnected";
+
+export interface WebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: "open" | "close" | "error" | "message", listener: (ev: any) => void): void;
+  removeEventListener(type: "open" | "close" | "error" | "message", listener: (ev: any) => void): void;
+}
+
+export type WebSocketFactory = (url: string) => WebSocketLike;
+
+export interface ReconnectConfig {
+  backoffBaseMs?: number;
+  backoffFactor?: number;
+  backoffMaxMs?: number;
+}
+
+export type CallbackHandler<P = any, R = any> = (
+  params: P,
+  ctx: { id: RequestId; signal: AbortSignal },
+) => Promise<R> | R;
+
+export interface RpcClientOptions {
+  url?: string;
+  clientInfo?: { name: string; version?: string };
+  capabilities?: ClientCapabilities;
+  socketFactory?: WebSocketFactory;
+  probeAuth?: () => Promise<boolean>;
+  reconnect?: ReconnectConfig;
+  onStateChange?: (state: ConnectionState, detail?: string) => void;
+  onConnected?: (init: InitializeResult) => void;
+  onDisconnected?: (reason: { code?: number; reason?: string; authRequired?: boolean }) => void;
+}
+
+const WS_CLOSE_AUTH_REVOKED = 4001;
+
+export class RpcCallError extends Error {
+  readonly code: number;
+  readonly rpcCode?: string;
+  readonly data?: unknown;
+
+  constructor(err: RpcError) {
+    super(err.message);
+    this.name = "RpcCallError";
+    this.code = err.code;
+    this.rpcCode = err.data?.code;
+    this.data = err.data?.data;
+  }
+}
+
+function defaultWsUrl(): string {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  return `${proto}://${location.host}/rpc`;
+}
+
+async function defaultProbeAuth(): Promise<boolean> {
+  if (typeof fetch !== "function" || typeof location === "undefined") return true;
+  try {
+    // `/ui/` requires auth on mare host while `/readyz` does not.
+    const res = await fetch(location.pathname || "/ui/", {
+      method: "HEAD",
+      credentials: "same-origin",
+      redirect: "manual",
+    });
+    return res.status !== 401 && res.status !== 403 && res.status !== 303;
+  } catch {
+    return true;
+  }
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Bidirectional JSON-RPC 2.0 WebSocket client with generation-scoped handshake,
+ * exponential backoff reconnection (dsh connection.ts pattern), and callback cancellation.
+ */
+export class MareRpcClient {
+  private readonly url: string;
+  private readonly socketFactory: WebSocketFactory;
+  private readonly probeAuth: () => Promise<boolean>;
+  private readonly clientInfo: { name: string; version?: string };
+  private readonly capabilities: ClientCapabilities;
+  private readonly backoffBaseMs: number;
+  private readonly backoffFactor: number;
+  private readonly backoffMaxMs: number;
+
+  private ws: WebSocketLike | null = null;
+  private initialized = false;
+  private running = false;
+  private networkAvailable = true;
+  private attempt = 0;
+  private generation = 0;
+  private nextId = 1;
+  private state: ConnectionState = "disconnected";
+  private loopAbort: AbortController | null = null;
+  private retryAbort: AbortController | null = null;
+  private generationAbort: AbortController | null = null;
+
+  private pending = new Map<
+    RequestId,
+    { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+  >();
+  private inflightCallbacks = new Map<string, AbortController>();
+  private notifications = new Map<string, Set<(params: any) => void>>();
+  private callbacks = new Map<string, CallbackHandler>();
+
+  constructor(private readonly options: RpcClientOptions = {}) {
+    this.url = options.url ?? defaultWsUrl();
+    this.socketFactory = options.socketFactory ?? ((url) => new WebSocket(url));
+    this.probeAuth = options.probeAuth ?? defaultProbeAuth;
+    this.clientInfo = options.clientInfo ?? { name: "mare-web", version: "0.1.0" };
+    this.capabilities = options.capabilities ?? {
+      callbacks: false,
+      ui: true,
+      approvals: true,
+      elicitation: true,
+    };
+    this.backoffBaseMs = options.reconnect?.backoffBaseMs ?? 500;
+    this.backoffFactor = options.reconnect?.backoffFactor ?? 2;
+    this.backoffMaxMs = options.reconnect?.backoffMaxMs ?? 10_000;
+  }
+
+  getState(): ConnectionState {
+    return this.state;
+  }
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.loopAbort = new AbortController();
+    void this.loop(this.loopAbort.signal);
+  }
+
+  stop(): void {
+    this.running = false;
+    this.loopAbort?.abort();
+    this.loopAbort = null;
+    this.retryAbort?.abort();
+    this.retryAbort = null;
+    this.generationAbort?.abort();
+    this.generationAbort = null;
+    this.closeCurrentSocket();
+    this.setState("disconnected");
+  }
+
+  reconnect(): void {
+    this.attempt = 0;
+    if (!this.running) {
+      this.start();
+      return;
+    }
+    this.setState("reconnecting");
+    this.generationAbort?.abort();
+    this.retryAbort?.abort();
+  }
+
+  setNetworkAvailable(available: boolean): void {
+    if (this.networkAvailable === available) return;
+    this.networkAvailable = available;
+    this.attempt = 0;
+    if (!this.running) return;
+    if (!available) {
+      this.setState("disconnected", "offline");
+      this.generationAbort?.abort();
+    } else {
+      this.setState("reconnecting");
+      this.retryAbort?.abort();
+    }
+  }
+
+  onNotification<T = unknown>(method: string, handler: (params: T) => void): () => void {
+    let set = this.notifications.get(method);
+    if (!set) {
+      set = new Set();
+      this.notifications.set(method, set);
+    }
+    set.add(handler);
+    return () => set!.delete(handler);
+  }
+
+  onCallback<P = unknown, R = unknown>(method: string, handler: CallbackHandler<P, R>): () => void {
+    this.callbacks.set(method, handler as CallbackHandler);
+    return () => {
+      if (this.callbacks.get(method) === handler) {
+        this.callbacks.delete(method);
+      }
+    };
+  }
+
+  call<T = unknown>(method: string, params?: unknown): Promise<T> {
+    if (!this.ws || (!this.initialized && method !== "initialize")) {
+      return Promise.reject(
+        new RpcCallError({
+          code: -32000,
+          message: "RPC connection is not ready",
+          data: { code: "disconnected" },
+        }),
+      );
+    }
+    const id = this.nextId++;
+    const payload: JsonRpcEnvelope = { jsonrpc: "2.0", id, method };
+    if (params !== undefined) payload.params = params;
+    try {
+      this.ws.send(JSON.stringify(payload));
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      });
+    });
+  }
+
+  notify(method: string, params?: unknown): void {
+    if (!this.ws) return;
+    const payload: JsonRpcEnvelope = { jsonrpc: "2.0", method };
+    if (params !== undefined) payload.params = params;
+    this.ws.send(JSON.stringify(payload));
+  }
+
+  private setState(next: ConnectionState, detail?: string): void {
+    if (this.state === next && detail === undefined) return;
+    this.state = next;
+    try {
+      this.options.onStateChange?.(next, detail);
+    } catch (err) {
+      console.error("[mare-rpc] onStateChange threw:", err);
+    }
+  }
+
+  private computeBackoffMs(attempt: number): number {
+    const cap = Math.min(
+      this.backoffMaxMs,
+      this.backoffBaseMs * this.backoffFactor ** Math.max(0, attempt - 1),
+    );
+    return cap * 0.5 + Math.random() * (cap * 0.5);
+  }
+
+  private closeCurrentSocket(): void {
+    const ws = this.ws;
+    this.ws = null;
+    this.initialized = false;
+    this.rejectAllPending("disconnected", "connection closed");
+    this.abortAllCallbacks();
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors on already-closed sockets.
+      }
+    }
+  }
+
+  private rejectAllPending(rpcCode: string, message: string): void {
+    for (const [, p] of this.pending) {
+      p.reject(new RpcCallError({ code: -32000, message, data: { code: rpcCode } }));
+    }
+    this.pending.clear();
+  }
+
+  private abortAllCallbacks(): void {
+    for (const [, ac] of this.inflightCallbacks) {
+      ac.abort();
+    }
+    this.inflightCallbacks.clear();
+  }
+
+  private async loop(loopSignal: AbortSignal): Promise<void> {
+    let isRetry = false;
+    while (this.running && !loopSignal.aborted) {
+      if (!this.networkAvailable) {
+        this.setState("disconnected", "offline");
+        const ac = new AbortController();
+        this.retryAbort = ac;
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          loopSignal.addEventListener("abort", done, { once: true });
+          ac.signal.addEventListener("abort", done, { once: true });
+        });
+        this.retryAbort = null;
+        if (!this.running || loopSignal.aborted) return;
+        isRetry = true;
+        continue;
+      }
+
+      if (isRetry) {
+        this.attempt += 1;
+        this.setState("reconnecting");
+        const delayAc = new AbortController();
+        this.retryAbort = delayAc;
+        const onLoopAbort = () => delayAc.abort();
+        loopSignal.addEventListener("abort", onLoopAbort, { once: true });
+        await sleep(this.computeBackoffMs(this.attempt), delayAc.signal);
+        loopSignal.removeEventListener("abort", onLoopAbort);
+        this.retryAbort = null;
+        if (!this.running || loopSignal.aborted) return;
+      } else {
+        this.setState("connecting");
+      }
+
+      const outcome = await this.runGeneration(loopSignal);
+      if (!this.running || loopSignal.aborted) return;
+
+      if (outcome.authRequired) {
+        this.setState("auth_required", outcome.reason || "authentication required");
+        try {
+          this.options.onDisconnected?.({
+            code: outcome.code,
+            reason: outcome.reason,
+            authRequired: true,
+          });
+        } catch (err) {
+          console.error("[mare-rpc] onDisconnected threw:", err);
+        }
+        // Pause retry loop until explicit reconnect() after user logs in via `mare web url`.
+        const waitAc = new AbortController();
+        this.retryAbort = waitAc;
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          loopSignal.addEventListener("abort", done, { once: true });
+          waitAc.signal.addEventListener("abort", done, { once: true });
+        });
+        this.retryAbort = null;
+        isRetry = false;
+        continue;
+      }
+
+      try {
+        this.options.onDisconnected?.({
+          code: outcome.code,
+          reason: outcome.reason,
+          authRequired: false,
+        });
+      } catch (err) {
+        console.error("[mare-rpc] onDisconnected threw:", err);
+      }
+      isRetry = true;
+    }
+  }
+
+  private runGeneration(
+    loopSignal: AbortSignal,
+  ): Promise<{ authRequired: boolean; code?: number; reason?: string }> {
+    const gen = ++this.generation;
+    const genAc = new AbortController();
+    this.generationAbort = genAc;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let opened = false;
+      let ws: WebSocketLike;
+
+      const finish = (outcome: { authRequired: boolean; code?: number; reason?: string }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (this.ws === ws) {
+          this.closeCurrentSocket();
+        }
+        if (this.generationAbort === genAc) {
+          this.generationAbort = null;
+        }
+        resolve(outcome);
+      };
+
+      try {
+        ws = this.socketFactory(this.url);
+      } catch (err) {
+        finish({
+          authRequired: false,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+
+      this.ws = ws;
+      this.initialized = false;
+
+      const onOpen = async () => {
+        if (settled || gen !== this.generation || genAc.signal.aborted) return;
+        opened = true;
+        try {
+          const init = await this.call<InitializeResult>("initialize", {
+            protocol_version: "3.0",
+            client: this.clientInfo,
+            capabilities: this.capabilities,
+          });
+          if (settled || gen !== this.generation || genAc.signal.aborted) return;
+          this.initialized = true;
+          this.attempt = 0;
+          this.setState("connected");
+          try {
+            this.options.onConnected?.(init);
+          } catch (err) {
+            console.error("[mare-rpc] onConnected threw:", err);
+          }
+        } catch (err) {
+          finish({
+            authRequired: false,
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
+      };
+
+      const onMessage = (ev: { data: unknown }) => {
+        if (settled || gen !== this.generation) return;
+        let msg: JsonRpcEnvelope;
+        try {
+          msg = JSON.parse(String(ev.data)) as JsonRpcEnvelope;
+        } catch {
+          return;
+        }
+        this.handleEnvelope(msg);
+      };
+
+      const onError = () => {
+        // Browsers always fire close right after error, but handle non-opening transports safely.
+      };
+
+      const onClose = async (ev: { code?: number; reason?: string }) => {
+        const code = typeof ev?.code === "number" ? ev.code : undefined;
+        const reason = typeof ev?.reason === "string" ? ev.reason : undefined;
+        if (code === WS_CLOSE_AUTH_REVOKED) {
+          finish({ authRequired: true, code, reason: reason || "token rotated" });
+          return;
+        }
+        if (!opened) {
+          const ok = await this.probeAuth().catch(() => true);
+          if (!ok) {
+            finish({ authRequired: true, code, reason: "authentication required" });
+            return;
+          }
+        }
+        finish({ authRequired: false, code, reason });
+      };
+
+      const onAbort = () => {
+        finish({ authRequired: false, reason: "aborted" });
+      };
+
+      const cleanup = () => {
+        ws.removeEventListener("open", onOpen);
+        ws.removeEventListener("message", onMessage);
+        ws.removeEventListener("error", onError);
+        ws.removeEventListener("close", onClose);
+        loopSignal.removeEventListener("abort", onAbort);
+        genAc.signal.removeEventListener("abort", onAbort);
+      };
+
+      ws.addEventListener("open", onOpen);
+      ws.addEventListener("message", onMessage);
+      ws.addEventListener("error", onError);
+      ws.addEventListener("close", onClose);
+      loopSignal.addEventListener("abort", onAbort, { once: true });
+      genAc.signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  private handleEnvelope(msg: JsonRpcEnvelope): void {
+    // Response to our outgoing call.
+    if (msg.id !== undefined && msg.id !== null && !msg.method) {
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      if (msg.error) {
+        p.reject(new RpcCallError(msg.error));
+      } else {
+        p.resolve(msg.result);
+      }
+      return;
+    }
+
+    // Notification (no id)
+    if (msg.method && (msg.id === undefined || msg.id === null)) {
+      if (msg.method === "$/cancel_request") {
+        const targetId = (msg.params as { id?: RequestId } | undefined)?.id;
+        if (targetId !== undefined) {
+          const key = String(targetId);
+          const ac = this.inflightCallbacks.get(key);
+          if (ac) {
+            this.inflightCallbacks.delete(key);
+            ac.abort();
+          }
+        }
+      }
+      this.notifications.get(msg.method)?.forEach((fn) => {
+        try {
+          fn(msg.params);
+        } catch (err) {
+          console.error(`[mare-rpc] notification handler for ${msg.method} threw:`, err);
+        }
+      });
+      return;
+    }
+
+    // Server -> client callback request (has method and id).
+    if (msg.method && msg.id !== undefined && msg.id !== null) {
+      void this.handleCallbackRequest(msg.id, msg.method, msg.params);
+    }
+  }
+
+  private async handleCallbackRequest(
+    id: RequestId,
+    method: string,
+    params: unknown,
+  ): Promise<void> {
+    const handler = this.callbacks.get(method);
+    if (!handler) {
+      this.sendReply(id, undefined, {
+        code: -32601,
+        message: `unsupported callback: ${method}`,
+        data: { code: "method_not_found" },
+      });
+      return;
+    }
+
+    const key = String(id);
+    const ac = new AbortController();
+    this.inflightCallbacks.set(key, ac);
+
+    try {
+      const result = await handler(params, { id, signal: ac.signal });
+      if (ac.signal.aborted) return;
+      this.inflightCallbacks.delete(key);
+      this.sendReply(id, result);
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      this.inflightCallbacks.delete(key);
+      this.sendReply(id, undefined, {
+        code: -32603,
+        message: err instanceof Error ? err.message : String(err),
+        data: { code: "internal" },
+      });
+    }
+  }
+
+  private sendReply(id: RequestId, result?: unknown, error?: RpcError): void {
+    if (!this.ws) return;
+    const envelope: JsonRpcEnvelope = error
+      ? { jsonrpc: "2.0", id, error }
+      : { jsonrpc: "2.0", id, result: result ?? {} };
+    try {
+      this.ws.send(JSON.stringify(envelope));
+    } catch {
+      // Socket closed while replying.
+    }
+  }
+}

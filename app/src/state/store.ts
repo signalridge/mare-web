@@ -1,0 +1,875 @@
+import { createSignal } from "solid-js";
+import { MareRpcClient, RpcCallError, type ConnectionState, type RpcClientOptions } from "../rpc/client";
+import type {
+  AgentEventEnvelope,
+  ApprovalDecision,
+  ApprovalRequestParams,
+  ApprovalRequestResult,
+  BaselineActiveItem,
+  CommandInfo,
+  InitializeResult,
+  LiveSession,
+  McpElicitationParams,
+  ModelInfo,
+  QueuedInput,
+  RequestId,
+  SessionItem,
+  SessionSummary,
+  SnapshotNotification,
+  StatusSnapshot,
+  UiConfirmParams,
+  UiEditorParams,
+  UiInputParams,
+  UiNotifyParams,
+  UiQuestionsParams,
+  UiSelectParams,
+  UsageSnapshot,
+} from "../rpc/types";
+import {
+  applyTimelineEvent,
+  buildTimelineFromBaseline,
+  buildTimelineFromSessionItems,
+  type TimelineEntry,
+} from "./timeline";
+
+export interface ToastNotice {
+  id: number;
+  level: "info" | "success" | "warning" | "error";
+  text: string;
+}
+
+export interface PendingApproval {
+  rpcId: RequestId;
+  params: ApprovalRequestParams;
+  resolve: (result: ApprovalRequestResult) => void;
+}
+
+export type PendingDialog =
+  | {
+      kind: "confirm";
+      rpcId: RequestId;
+      params: UiConfirmParams;
+      resolve: (res: { confirmed: boolean | null }) => void;
+    }
+  | {
+      kind: "input";
+      rpcId: RequestId;
+      params: UiInputParams;
+      resolve: (res: { text: string | null }) => void;
+    }
+  | {
+      kind: "editor";
+      rpcId: RequestId;
+      params: UiEditorParams;
+      resolve: (res: { text: string | null }) => void;
+    }
+  | {
+      kind: "select";
+      rpcId: RequestId;
+      params: UiSelectParams;
+      resolve: (res: { index: number | null; indices?: number[]; tab?: number; filter?: string }) => void;
+    }
+  | {
+      kind: "questions";
+      rpcId: RequestId;
+      params: UiQuestionsParams;
+      resolve: (res: { answers: Record<string, unknown> | null }) => void;
+    }
+  | {
+      kind: "elicitation";
+      rpcId: RequestId;
+      params: McpElicitationParams;
+      resolve: (res: { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> }) => void;
+    };
+
+export interface PermissionState {
+  preset: string;
+  label?: string;
+  partial?: boolean;
+}
+
+function cloneEntries(entries: TimelineEntry[]): TimelineEntry[] {
+  return entries.map((e) => {
+    if (e.kind === "assistant") {
+      return { ...e, blocks: e.blocks.map((b) => ({ ...b })) };
+    }
+    if (e.kind === "tool_call") {
+      return { ...e, tool: { ...e.tool } };
+    }
+    return { ...e };
+  });
+}
+
+export function createMareStore(clientOptions: RpcClientOptions = {}) {
+  const [connectionState, setConnectionState] = createSignal<ConnectionState>("disconnected");
+  const [connectionDetail, setConnectionDetail] = createSignal<string>("");
+  const [serverInfo, setServerInfo] = createSignal<{ name: string; version: string } | null>(null);
+  const [capabilities, setCapabilities] = createSignal<InitializeResult["capabilities"]["callbacks"]>({
+    callbacks: false,
+    ui: false,
+    approvals: false,
+    elicitation: false,
+  });
+
+  const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
+  const [activeSession, setActiveSession] = createSignal<LiveSession | null>(null);
+  const [sessionLoading, setSessionLoading] = createSignal(false);
+
+  const [timeline, setTimeline] = createSignal<TimelineEntry[]>([]);
+  const [busy, setBusy] = createSignal(false);
+  const [activeTurnId, setActiveTurnId] = createSignal<string | null>(null);
+  const [queue, setQueue] = createSignal<QueuedInput[]>([]);
+
+  const [models, setModels] = createSignal<ModelInfo[]>([]);
+  const [currentModel, setCurrentModel] = createSignal<ModelInfo | null>(null);
+  const [currentEffort, setCurrentEffort] = createSignal<string | null>(null);
+  const [usage, setUsage] = createSignal<UsageSnapshot | null>(null);
+  const [commands, setCommands] = createSignal<CommandInfo[]>([]);
+  const [permission, setPermission] = createSignal<PermissionState>({ preset: "auto" });
+  const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
+
+  const [pendingApprovals, setPendingApprovals] = createSignal<PendingApproval[]>([]);
+  const [pendingDialogs, setPendingDialogs] = createSignal<PendingDialog[]>([]);
+  const [toasts, setToasts] = createSignal<ToastNotice[]>([]);
+
+  let nextToastId = 1;
+  let lastSeq: number | null = null;
+  let subscribedEpoch: string | null = null;
+  let hydratingBaseline = false;
+  let baselineCutSeq = 0;
+  let bufferedEvents: AgentEventEnvelope[] = [];
+  let subscribeGeneration = 0;
+  let hasLivePermission = false;
+
+  function pushToast(text: string, level: ToastNotice["level"] = "info"): void {
+    const id = nextToastId++;
+    setToasts((prev) => [...prev.slice(-4), { id, level, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 5000);
+  }
+
+  function dismissToast(id: number): void {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }
+
+  const rpc = new MareRpcClient({
+    ...clientOptions,
+    onStateChange: (state, detail) => {
+      setConnectionState(state);
+      setConnectionDetail(detail ?? "");
+      clientOptions.onStateChange?.(state, detail);
+    },
+    onConnected: (init) => {
+      setServerInfo(init.server);
+      setCapabilities(init.capabilities.callbacks);
+      void hydrateAfterConnect(init);
+      clientOptions.onConnected?.(init);
+    },
+    onDisconnected: (reason) => {
+      // Clear pending interactive prompts that belonged to the dropped connection.
+      setPendingApprovals([]);
+      setPendingDialogs([]);
+      clientOptions.onDisconnected?.(reason);
+    },
+  });
+
+  // Register bidirectional callbacks
+  rpc.onCallback<ApprovalRequestParams, ApprovalRequestResult>(
+    "approval.request",
+    (params, { id, signal }) => {
+      return new Promise<ApprovalRequestResult>((resolve) => {
+        const entry: PendingApproval = {
+          rpcId: id,
+          params,
+          resolve: (res) => {
+            setPendingApprovals((prev) => prev.filter((a) => a.rpcId !== id));
+            resolve(res);
+          },
+        };
+        signal.addEventListener("abort", () => {
+          setPendingApprovals((prev) => prev.filter((a) => a.rpcId !== id));
+          resolve({ decision: "deny", reason: "cancelled" });
+        });
+        setPendingApprovals((prev) => [...prev, entry]);
+      });
+    },
+  );
+
+  function registerDialogCallback<P, R>(
+    method: string,
+    makeDialog: (
+      rpcId: RequestId,
+      params: P,
+      resolve: (res: R) => void,
+    ) => PendingDialog,
+    cancelValue: R,
+  ): void {
+    rpc.onCallback<P, R>(method, (params, { id, signal }) => {
+      return new Promise<R>((resolve) => {
+        const done = (res: R) => {
+          setPendingDialogs((prev) => prev.filter((d) => d.rpcId !== id));
+          resolve(res);
+        };
+        signal.addEventListener("abort", () => done(cancelValue));
+        setPendingDialogs((prev) => [...prev, makeDialog(id, params, done)]);
+      });
+    });
+  }
+
+  registerDialogCallback<UiConfirmParams, { confirmed: boolean | null }>(
+    "ui.confirm",
+    (rpcId, params, resolve) => ({ kind: "confirm", rpcId, params, resolve }),
+    { confirmed: null },
+  );
+  registerDialogCallback<UiInputParams, { text: string | null }>(
+    "ui.input",
+    (rpcId, params, resolve) => ({ kind: "input", rpcId, params, resolve }),
+    { text: null },
+  );
+  registerDialogCallback<UiEditorParams, { text: string | null }>(
+    "ui.editor",
+    (rpcId, params, resolve) => ({ kind: "editor", rpcId, params, resolve }),
+    { text: null },
+  );
+  registerDialogCallback<
+    UiSelectParams,
+    { index: number | null; indices?: number[]; tab?: number; filter?: string }
+  >(
+    "ui.select",
+    (rpcId, params, resolve) => ({ kind: "select", rpcId, params, resolve }),
+    { index: null },
+  );
+  registerDialogCallback<UiQuestionsParams, { answers: Record<string, unknown> | null }>(
+    "ui.questions",
+    (rpcId, params, resolve) => ({ kind: "questions", rpcId, params, resolve }),
+    { answers: null },
+  );
+  registerDialogCallback<
+    McpElicitationParams,
+    { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> }
+  >(
+    "mcp.elicitation",
+    (rpcId, params, resolve) => ({ kind: "elicitation", rpcId, params, resolve }),
+    { action: "cancel" },
+  );
+
+  // Notifications
+  rpc.onNotification<UiNotifyParams>("ui.notify", (params) => {
+    if (!params?.text) return;
+    const lvl =
+      params.level === "success" || params.level === "warning" || params.level === "error"
+        ? params.level
+        : "info";
+    pushToast(params.text, lvl);
+  });
+
+  rpc.onNotification<StatusSnapshot>("status/changed", (status) => {
+    if (!status) return;
+    setHostStatus((prev) => {
+      if (prev && status.seq < prev.seq) return prev;
+      return status;
+    });
+  });
+
+  rpc.onNotification("ui.status", (params: { status_id?: string; node?: { spans?: Array<{ text?: string }> } }) => {
+    if (params?.status_id !== "left" || !Array.isArray(params.node?.spans)) return;
+    const text = params.node.spans.map((s) => s.text ?? "").join("");
+    if (text.includes("READ")) {
+      setPermission((p) => ({ ...p, preset: "read-only", label: "READ", partial: text.includes("PARTIAL") }));
+    } else if (text.includes("AUTO")) {
+      setPermission((p) => ({ ...p, preset: "auto", label: "AUTO", partial: text.includes("PARTIAL") }));
+    } else if (text.includes("FULL")) {
+      setPermission((p) => ({ ...p, preset: "full-access", label: "FULL", partial: text.includes("PARTIAL") }));
+    }
+  });
+
+  rpc.onNotification("ui/select-updated", (params: { select_id: string; items?: UiSelectParams["items"]; tabs?: UiSelectParams["tabs"] }) => {
+    setPendingDialogs((prev) =>
+      prev.map((d) =>
+        d.kind === "select" && d.params.select_id === params.select_id
+          ? {
+              ...d,
+              params: {
+                ...d.params,
+                ...(params.items ? { items: params.items } : {}),
+                ...(params.tabs ? { tabs: params.tabs } : {}),
+              },
+            }
+          : d,
+      ),
+    );
+  });
+
+  rpc.onNotification("ui/select-closed", (params: { select_id: string }) => {
+    setPendingDialogs((prev) =>
+      prev.filter((d) => !(d.kind === "select" && d.params.select_id === params.select_id)),
+    );
+  });
+
+  rpc.onNotification<{ error: string }>("stream.failed", (params) => {
+    pushToast(`Event stream failed: ${params?.error ?? "unknown"}`, "error");
+    const sid = activeSession()?.session_id;
+    if (sid) {
+      void subscribeToSession(sid, activeSession()?.session_epoch, true);
+    }
+  });
+
+  rpc.onNotification<SnapshotNotification>("snapshot", (snap) => {
+    void handleSnapshot(snap);
+  });
+
+  rpc.onNotification<AgentEventEnvelope>("event", (ev) => {
+    const active = activeSession();
+    if (active && ev.session_id && ev.session_id !== active.session_id) return;
+    if (ev.session_epoch && subscribedEpoch && ev.session_epoch !== subscribedEpoch) return;
+
+    if (hydratingBaseline) {
+      if (ev.seq >= baselineCutSeq + 1) {
+        bufferedEvents.push(ev);
+      }
+      return;
+    }
+
+    if (lastSeq !== null && ev.seq <= lastSeq) return;
+    lastSeq = ev.seq;
+    applyLiveEvent(ev);
+  });
+
+  async function handleSnapshot(snap: SnapshotNotification): Promise<void> {
+    const active = activeSession();
+    if (active && snap.session_id && snap.session_id !== active.session_id) return;
+
+    const myGen = ++subscribeGeneration;
+    hydratingBaseline = true;
+    baselineCutSeq = snap.seq;
+    subscribedEpoch = snap.session_epoch;
+    bufferedEvents = [];
+
+    // Apply retained snapshot metadata immediately
+    const retained = snap.retained ?? {};
+    setBusy(retained.state === "running");
+    setActiveTurnId(retained.active_turn?.turn_id ?? null);
+    const steer = retained.queue?.steer ?? [];
+    const follow = retained.queue?.follow_up ?? [];
+    setQueue([...steer, ...follow]);
+
+    const permEv = retained.events?.["permission/changed"] as
+      | { preset?: string; label?: string; partial?: boolean }
+      | undefined;
+    if (permEv?.preset) {
+      hasLivePermission = true;
+      setPermission({ preset: permEv.preset, label: permEv.label, partial: permEv.partial });
+    }
+
+    try {
+      const rawEntries: unknown[] = [];
+      const activeItems: BaselineActiveItem[] = Array.isArray(retained.active_items)
+        ? retained.active_items
+        : [];
+
+      if (snap.baseline_id && Array.isArray(snap.parts)) {
+        if (snap.parts.includes("entries")) {
+          let cursor: string | undefined;
+          while (true) {
+            if (myGen !== subscribeGeneration) return;
+            const page = await rpc.call<{ data: unknown[]; next_cursor?: string }>(
+              "baseline.read",
+              { baseline_id: snap.baseline_id, part: "entries", ...(cursor ? { cursor } : {}) },
+            );
+            rawEntries.push(...(page.data ?? []));
+            if (!page.next_cursor) break;
+            cursor = page.next_cursor;
+          }
+        }
+        if (snap.parts.includes("active_items")) {
+          const fullActive: BaselineActiveItem[] = [];
+          let cursor: string | undefined;
+          while (true) {
+            if (myGen !== subscribeGeneration) return;
+            const page = await rpc.call<{ data: BaselineActiveItem[]; next_cursor?: string }>(
+              "baseline.read",
+              {
+                baseline_id: snap.baseline_id,
+                part: "active_items",
+                ...(cursor ? { cursor } : {}),
+              },
+            );
+            fullActive.push(...(page.data ?? []));
+            if (!page.next_cursor) break;
+            cursor = page.next_cursor;
+          }
+          if (fullActive.length > 0) {
+            activeItems.splice(0, activeItems.length, ...fullActive);
+          }
+        }
+      } else if (snap.session_id) {
+        const res = await rpc.call<{ data: SessionItem[] }>("session.list_items", {
+          session_id: snap.session_id,
+          branch: "current",
+        });
+        const fromItems = buildTimelineFromSessionItems(res.data ?? []);
+        if (myGen !== subscribeGeneration) return;
+        setTimeline(fromItems);
+        lastSeq = snap.seq;
+        hydratingBaseline = false;
+        replayBufferedEvents();
+        return;
+      }
+
+      if (myGen !== subscribeGeneration) return;
+      const nextEntries = buildTimelineFromBaseline(rawEntries, activeItems);
+      lastSeq = snap.seq;
+      hydratingBaseline = false;
+
+      // Apply buffered events with offset validation
+      bufferedEvents.sort((a, b) => a.seq - b.seq);
+      let mismatch = false;
+      for (const ev of bufferedEvents) {
+        if (ev.seq <= lastSeq) continue;
+        lastSeq = ev.seq;
+        const res = applyTimelineEvent(nextEntries, ev);
+        applySideEffects(ev);
+        if (res.offsetMismatch) {
+          mismatch = true;
+          break;
+        }
+      }
+      bufferedEvents = [];
+      setTimeline(nextEntries);
+
+      if (mismatch && activeSession()?.session_id) {
+        await subscribeToSession(activeSession()!.session_id, undefined, true);
+      }
+    } catch (err) {
+      hydratingBaseline = false;
+      if (err instanceof RpcCallError && err.rpcCode === "baseline.stale") {
+        const sid = activeSession()?.session_id;
+        if (sid && myGen === subscribeGeneration) {
+          await subscribeToSession(sid, undefined, true);
+        }
+      }
+    }
+  }
+
+  function replayBufferedEvents(): void {
+    const pending = bufferedEvents;
+    bufferedEvents = [];
+    pending.sort((a, b) => a.seq - b.seq);
+    for (const ev of pending) {
+      if (lastSeq !== null && ev.seq <= lastSeq) continue;
+      lastSeq = ev.seq;
+      applyLiveEvent(ev);
+    }
+  }
+
+  function applySideEffects(ev: AgentEventEnvelope): void {
+    const data = ev.data ?? {};
+    if (ev.type === "turn/started") {
+      setBusy(true);
+      setActiveTurnId(typeof data.turn_id === "string" ? data.turn_id : ev.turn_id ?? null);
+    } else if (ev.type === "turn/completed") {
+      setBusy(false);
+      setActiveTurnId(null);
+      const sid = activeSession()?.session_id;
+      if (sid) {
+        void refreshUsage(sid);
+        void refreshSessions();
+      }
+    } else if (ev.type === "queue/changed") {
+      const items = Array.isArray(data.items) ? (data.items as QueuedInput[]) : [];
+      setQueue(items);
+    } else if (ev.type === "model/changed") {
+      const sid = activeSession()?.session_id;
+      if (sid) {
+        void refreshModelAndUsage(sid);
+      }
+    } else if (ev.type === "permission/changed") {
+      hasLivePermission = true;
+      setPermission({
+        preset: typeof data.preset === "string" ? data.preset : "auto",
+        label: typeof data.label === "string" ? data.label : undefined,
+        partial: typeof data.partial === "boolean" ? data.partial : undefined,
+      });
+    } else if (ev.type === "usage/changed") {
+      const sid = activeSession()?.session_id;
+      if (sid) void refreshUsage(sid);
+    } else if (ev.type === "host/notice" && typeof data.text === "string") {
+      const lvl =
+        data.level === "warning" || data.level === "error" || data.level === "success"
+          ? data.level
+          : "info";
+      pushToast(data.text, lvl);
+    } else if (ev.type === "session/changed" && typeof data.session_id === "string") {
+      void refreshSessions();
+    }
+  }
+
+  function applyLiveEvent(ev: AgentEventEnvelope): void {
+    applySideEffects(ev);
+    const next = cloneEntries(timeline());
+    const res = applyTimelineEvent(next, ev);
+    setTimeline(next);
+    if (res.offsetMismatch && activeSession()?.session_id) {
+      void subscribeToSession(activeSession()!.session_id, undefined, true);
+    }
+  }
+
+  async function subscribeToSession(
+    sessionId: string,
+    epoch?: string,
+    resetCursor = false,
+  ): Promise<void> {
+    const canResume = !resetCursor && epoch && subscribedEpoch === epoch && lastSeq !== null;
+    await rpc.call("events.subscribe", {
+      session_id: sessionId,
+      ...(canResume ? { session_epoch: epoch, last_seq: lastSeq } : {}),
+      include: ["*"],
+    });
+  }
+
+  async function hydrateSessionState(session: LiveSession, resetCursor = true): Promise<void> {
+    setActiveSession(session);
+    if (resetCursor) {
+      lastSeq = null;
+      subscribedEpoch = null;
+      hasLivePermission = false;
+    }
+    await Promise.all([
+      subscribeToSession(session.session_id, session.session_epoch, resetCursor),
+      refreshModelAndUsage(session.session_id),
+      refreshAgentState(session.session_id),
+      refreshPermissionFallback(session.session_id),
+    ]);
+  }
+
+  async function hydrateAfterConnect(init: InitializeResult): Promise<void> {
+    try {
+      await Promise.all([refreshSessions(), refreshModels(), refreshCommands(), refreshStatus()]);
+      let session = init.session ?? null;
+      if (!session) {
+        const list = sessions();
+        if (list.length > 0) {
+          session = await rpc.call<LiveSession>("session.load", {
+            session_id: list[0]!.session_id,
+          });
+        } else {
+          session = await rpc.call<LiveSession>("session.create", {});
+        }
+      }
+      if (session) {
+        await hydrateSessionState(session, true);
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  }
+
+  async function refreshSessions(): Promise<void> {
+    try {
+      const res = await rpc.call<{ data: SessionSummary[] }>("session.list", { limit: 50 });
+      setSessions(res.data ?? []);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function refreshModels(): Promise<void> {
+    try {
+      const res = await rpc.call<{ data: ModelInfo[] }>("llm.list_models", {});
+      setModels(res.data ?? []);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function refreshCommands(): Promise<void> {
+    try {
+      const res = await rpc.call<{ data: CommandInfo[] }>("commands.list", {});
+      setCommands(res.data ?? []);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function refreshStatus(): Promise<void> {
+    try {
+      const res = await rpc.call<StatusSnapshot>("status.get", {});
+      setHostStatus(res);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function refreshModelAndUsage(sessionId: string): Promise<void> {
+    await Promise.all([
+      rpc
+        .call<ModelInfo>("llm.get_model", { session_id: sessionId })
+        .then((m) => setCurrentModel(m))
+        .catch(() => setCurrentModel(null)),
+      refreshUsage(sessionId),
+    ]);
+  }
+
+  async function refreshUsage(sessionId: string): Promise<void> {
+    try {
+      const res = await rpc.call<UsageSnapshot>("usage.get", { session_id: sessionId });
+      setUsage(res);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function refreshAgentState(sessionId: string): Promise<void> {
+    try {
+      const res = await rpc.call<{ busy: boolean; effort?: string; turn_id?: string }>(
+        "agent.get",
+        { session_id: sessionId },
+      );
+      setBusy(Boolean(res.busy));
+      setActiveTurnId(res.turn_id ?? null);
+      setCurrentEffort(res.effort ?? null);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function refreshPermissionFallback(sessionId: string): Promise<void> {
+    try {
+      const opts = await rpc.call<Record<string, unknown>>("options.get", {
+        session_id: sessionId,
+        keys: ["plugins.permissions.preset"],
+      });
+      if (hasLivePermission) return;
+      if (typeof opts["plugins.permissions.preset"] === "string") {
+        setPermission((p) => ({ ...p, preset: opts["plugins.permissions.preset"] as string }));
+        return;
+      }
+      const cfg = await rpc.call<{
+        options?: Record<string, { effective?: unknown }>;
+      }>("config.describe", { keys: ["plugins.permissions.preset"] });
+      if (hasLivePermission) return;
+      const eff = cfg?.options?.["plugins.permissions.preset"]?.effective;
+      if (typeof eff === "string") {
+        setPermission((p) => ({ ...p, preset: eff }));
+      }
+    } catch {
+      // Ignore if permissions plugin is disabled
+    }
+  }
+
+  // Public actions
+  async function createSession(opts?: { cwd?: string; name?: string }): Promise<void> {
+    setSessionLoading(true);
+    try {
+      const s = await rpc.call<LiveSession>("session.create", opts ?? {});
+      setTimeline([]);
+      setQueue([]);
+      await hydrateSessionState(s, true);
+      await refreshSessions();
+    } finally {
+      setSessionLoading(false);
+    }
+  }
+
+  async function switchSession(sessionId: string): Promise<void> {
+    if (activeSession()?.session_id === sessionId) return;
+    setSessionLoading(true);
+    try {
+      const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
+      setTimeline([]);
+      setQueue([]);
+      await hydrateSessionState(s, true);
+      await refreshSessions();
+    } finally {
+      setSessionLoading(false);
+    }
+  }
+
+  async function forkSession(sessionId: string, beforeItemId?: string): Promise<void> {
+    setSessionLoading(true);
+    try {
+      const s = await rpc.call<LiveSession>("session.fork", {
+        session_id: sessionId,
+        ...(beforeItemId ? { before_item_id: beforeItemId } : {}),
+      });
+      setTimeline([]);
+      setQueue([]);
+      await hydrateSessionState(s, true);
+      await refreshSessions();
+    } finally {
+      setSessionLoading(false);
+    }
+  }
+
+  async function renameSession(sessionId: string, name: string): Promise<void> {
+    const updated = await rpc.call<LiveSession>("session.update", { session_id: sessionId, name });
+    if (activeSession()?.session_id === sessionId) {
+      setActiveSession(updated);
+    }
+    await refreshSessions();
+  }
+
+  async function deleteSession(sessionId: string): Promise<void> {
+    const wasActive = activeSession()?.session_id === sessionId;
+    await rpc.call("session.delete", { session_id: sessionId });
+    await refreshSessions();
+    if (wasActive) {
+      const remaining = sessions();
+      if (remaining.length > 0) {
+        await switchSession(remaining[0]!.session_id);
+      } else {
+        await createSession();
+      }
+    }
+  }
+
+  async function sendPrompt(text: string, mode: "prompt" | "steer" = "prompt"): Promise<void> {
+    const s = activeSession();
+    if (!s) throw new Error("No active session");
+    const trimmed = text.trim();
+    if (!trimmed) return;
+
+    if (trimmed.startsWith("/") && mode === "prompt") {
+      const res = await rpc.call<{ result?: unknown }>("commands.run", { line: trimmed });
+      if (res?.result !== undefined && res.result !== null) {
+        pushToast(typeof res.result === "string" ? res.result : JSON.stringify(res.result), "info");
+      }
+      return;
+    }
+
+    const requestId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+    if (mode === "steer" && busy()) {
+      await rpc.call("agent.steer", {
+        session_id: s.session_id,
+        expected_epoch: s.session_epoch,
+        input: trimmed,
+        request_id: requestId,
+        source: "web",
+      });
+      return;
+    }
+
+    await rpc.call("agent.prompt", {
+      session_id: s.session_id,
+      expected_epoch: s.session_epoch,
+      input: trimmed,
+      request_id: requestId,
+      source: "web",
+    });
+  }
+
+  async function cancelTurn(clearQueue = false): Promise<void> {
+    const s = activeSession();
+    if (!s) return;
+    await rpc.call("agent.cancel", {
+      session_id: s.session_id,
+      expected_epoch: s.session_epoch,
+      turn_id: activeTurnId() ?? undefined,
+      clear_queue: clearQueue,
+      reason: "user",
+    });
+  }
+
+  async function deleteQueuedInput(inputId: string): Promise<void> {
+    const s = activeSession();
+    if (!s) return;
+    await rpc.call("agent.delete_queued", {
+      session_id: s.session_id,
+      expected_epoch: s.session_epoch,
+      input_id: inputId,
+    });
+  }
+
+  async function selectModel(ref: string): Promise<void> {
+    const s = activeSession();
+    if (!s) return;
+    const model = await rpc.call<ModelInfo>("llm.set_model", {
+      session_id: s.session_id,
+      expected_epoch: s.session_epoch,
+      ref,
+      target: "global",
+      save: true,
+    });
+    setCurrentModel(model);
+    await refreshAgentState(s.session_id);
+    await refreshUsage(s.session_id);
+  }
+
+  async function selectEffort(effort: string): Promise<void> {
+    const s = activeSession();
+    if (!s) return;
+    await rpc.call("llm.set_effort", {
+      session_id: s.session_id,
+      expected_epoch: s.session_epoch,
+      effort,
+      target: "global",
+      save: true,
+    });
+    setCurrentEffort(effort);
+  }
+
+  async function selectPermissionPreset(preset: string): Promise<void> {
+    await rpc.call("commands.run", { line: `/permission ${preset}` });
+  }
+
+  function answerApproval(rpcId: RequestId, decision: ApprovalDecision, amendment?: unknown): void {
+    const target = pendingApprovals().find((a) => a.rpcId === rpcId);
+    if (!target) return;
+    target.resolve({
+      decision,
+      ...(decision === "allow_amend" && amendment !== undefined ? { amendment } : {}),
+    });
+  }
+
+  return {
+    rpc,
+    connectionState,
+    connectionDetail,
+    serverInfo,
+    capabilities,
+    sessions,
+    activeSession,
+    sessionLoading,
+    timeline,
+    busy,
+    activeTurnId,
+    queue,
+    models,
+    currentModel,
+    currentEffort,
+    usage,
+    commands,
+    permission,
+    hostStatus,
+    pendingApprovals,
+    pendingDialogs,
+    toasts,
+    dismissToast,
+    start: () => rpc.start(),
+    stop: () => rpc.stop(),
+    reconnect: () => rpc.reconnect(),
+    setNetworkAvailable: (ok: boolean) => rpc.setNetworkAvailable(ok),
+    refreshSessions,
+    createSession,
+    switchSession,
+    forkSession,
+    renameSession,
+    deleteSession,
+    sendPrompt,
+    cancelTurn,
+    deleteQueuedInput,
+    selectModel,
+    selectEffort,
+    selectPermissionPreset,
+    answerApproval,
+    // Expose internal snapshot/event handlers for deterministic tests
+    _handleSnapshotForTest: handleSnapshot,
+  };
+}
+
+export type MareStore = ReturnType<typeof createMareStore>;

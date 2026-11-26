@@ -1,0 +1,256 @@
+import { describe, expect, test } from "bun:test";
+import { MareRpcClient, RpcCallError, type WebSocketLike } from "../src/rpc/client";
+
+class MockWebSocket implements WebSocketLike {
+  readyState = 0;
+  sent: string[] = [];
+  closed = false;
+  closeCode?: number;
+  private listeners = new Map<string, Set<(ev: any) => void>>();
+
+  addEventListener(type: string, listener: (ev: any) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (ev: any) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(code?: number): void {
+    this.closed = true;
+    this.readyState = 3;
+    this.closeCode = code;
+  }
+
+  emitOpen(): void {
+    this.readyState = 1;
+    this.listeners.get("open")?.forEach((fn) => fn({}));
+  }
+
+  emitMessage(payload: unknown): void {
+    const data = JSON.stringify(payload);
+    this.listeners.get("message")?.forEach((fn) => fn({ data }));
+  }
+
+  emitClose(code = 1006, reason = ""): void {
+    this.readyState = 3;
+    this.listeners.get("close")?.forEach((fn) => fn({ code, reason }));
+  }
+}
+
+describe("MareRpcClient", () => {
+  test("performs initialize handshake on connect and routes RPC calls", async () => {
+    const sockets: MockWebSocket[] = [];
+    let connectedInit: any = null;
+
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      onConnected: (init) => {
+        connectedInit = init;
+      },
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    expect(sockets.length).toBe(1);
+    const ws = sockets[0]!;
+    ws.emitOpen();
+    await Bun.sleep(0);
+
+    const initMsg = JSON.parse(ws.sent[0]!);
+    expect(initMsg.method).toBe("initialize");
+    expect(initMsg.params.protocol_version).toBe("3.0");
+    expect(initMsg.params.capabilities).toEqual({
+      callbacks: false,
+      ui: true,
+      approvals: true,
+      elicitation: true,
+    });
+
+    ws.emitMessage({
+      jsonrpc: "2.0",
+      id: initMsg.id,
+      result: {
+        protocol_version: "3.0",
+        server: { name: "mare", version: "1.0.0" },
+        capabilities: {
+          methods: ["session.list"],
+          callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true },
+        },
+        session: {
+          session_id: "s-1",
+          session_epoch: "ep-1",
+          cwd: "/repo",
+          loaded: true,
+          created_at_ms: 1,
+          updated_at_ms: 1,
+        },
+      },
+    });
+    await Bun.sleep(0);
+
+    expect(client.getState()).toBe("connected");
+    expect(connectedInit?.session?.session_id).toBe("s-1");
+
+    const callPromise = client.call<{ ok: boolean }>("status.get", {});
+    const reqMsg = JSON.parse(ws.sent[1]!);
+    expect(reqMsg.method).toBe("status.get");
+    ws.emitMessage({ jsonrpc: "2.0", id: reqMsg.id, result: { ok: true } });
+    expect(await callPromise).toEqual({ ok: true });
+
+    client.stop();
+  });
+
+  test("answers supported callbacks, rejects unsupported callbacks, and respects $/cancel_request", async () => {
+    const sockets: MockWebSocket[] = [];
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+    });
+
+    let cancelled = false;
+    client.onCallback("approval.request", (_params, { signal }) => {
+      return new Promise((resolve) => {
+        signal.addEventListener("abort", () => {
+          cancelled = true;
+          resolve({ decision: "deny" });
+        });
+      });
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    const ws = sockets[0]!;
+    ws.emitOpen();
+    await Bun.sleep(0);
+    const initMsg = JSON.parse(ws.sent[0]!);
+    ws.emitMessage({
+      jsonrpc: "2.0",
+      id: initMsg.id,
+      result: {
+        protocol_version: "3.0",
+        server: { name: "mare", version: "1.0.0" },
+        capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+      },
+    });
+    await Bun.sleep(0);
+
+    // Unsupported callback must reply -32601
+    ws.emitMessage({ jsonrpc: "2.0", id: 99, method: "ui.unknown", params: {} });
+    await Bun.sleep(0);
+    const unsupportedReply = JSON.parse(ws.sent[1]!);
+    expect(unsupportedReply.id).toBe(99);
+    expect(unsupportedReply.error.code).toBe(-32601);
+
+    // Supported callback cancelled by $/cancel_request must abort without sending late reply
+    ws.emitMessage({
+      jsonrpc: "2.0",
+      id: 100,
+      method: "approval.request",
+      params: { kind: "tool", cwd: "/repo", tool: "bash" },
+    });
+    await Bun.sleep(0);
+    ws.emitMessage({ jsonrpc: "2.0", method: "$/cancel_request", params: { id: 100 } });
+    await Bun.sleep(10);
+    expect(cancelled).toBe(true);
+    expect(ws.sent.length).toBe(2);
+
+    client.stop();
+  });
+
+  test("enters auth_required state on 4001 close or failed auth probe without spinning", async () => {
+    const sockets: MockWebSocket[] = [];
+    const states: string[] = [];
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      probeAuth: async () => false,
+      onStateChange: (s) => states.push(s),
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    sockets[0]!.emitClose(1006, "");
+    await Bun.sleep(10);
+
+    expect(client.getState()).toBe("auth_required");
+    expect(sockets.length).toBe(1);
+
+    // Manual reconnect retries immediately
+    client.reconnect();
+    await Bun.sleep(0);
+    expect(sockets.length).toBe(2);
+
+    // Token rotation close code 4001 also transitions to auth_required
+    sockets[1]!.emitOpen();
+    await Bun.sleep(0);
+    sockets[1]!.emitClose(4001, "token rotated");
+    await Bun.sleep(10);
+    expect(client.getState()).toBe("auth_required");
+    expect(states).toContain("auth_required");
+
+    client.stop();
+  });
+
+  test("reconnects automatically with backoff on transient drop and rejects pending calls", async () => {
+    const sockets: MockWebSocket[] = [];
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      reconnect: { backoffBaseMs: 20, backoffFactor: 1.5, backoffMaxMs: 50 },
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      probeAuth: async () => true,
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    const ws1 = sockets[0]!;
+    ws1.emitOpen();
+    await Bun.sleep(0);
+    const init1 = JSON.parse(ws1.sent[0]!);
+    ws1.emitMessage({
+      jsonrpc: "2.0",
+      id: init1.id,
+      result: {
+        protocol_version: "3.0",
+        server: { name: "mare", version: "1.0.0" },
+        capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+      },
+    });
+    await Bun.sleep(0);
+
+    const pendingCall = client.call("agent.get", { session_id: "s1" });
+    ws1.emitClose(1006, "network drop");
+    await expect(pendingCall).rejects.toBeInstanceOf(RpcCallError);
+
+    await Bun.sleep(60);
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
+
+    client.stop();
+  });
+});
