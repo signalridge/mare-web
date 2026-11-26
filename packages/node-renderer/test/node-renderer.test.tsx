@@ -1,0 +1,122 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { render } from "solid-js/web";
+import { NodeView, type WireNode } from "../src/index";
+import goldenNodes from "../fixtures/nodes.json";
+
+const cleanupFns: Array<() => void> = [];
+
+afterEach(() => {
+  for (const fn of cleanupFns.splice(0)) fn();
+  document.body.innerHTML = "";
+});
+
+function mountNode(node: WireNode, opts?: { widthCols?: number }) {
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  cleanupFns.push(render(() => <NodeView node={node} widthCols={opts?.widthCols} />, root));
+  return root;
+}
+
+describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
+  test("renders every golden fixture key without throwing", () => {
+    const entries = Object.entries(goldenNodes as Record<string, WireNode>);
+    expect(entries.length).toBeGreaterThanOrEqual(20);
+    for (const [key, node] of entries) {
+      const root = mountNode(node);
+      expect(root.querySelector('[data-component="node-view"]')).not.toBeNull();
+      expect(root.textContent?.length ?? 0, `fixture ${key}`).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  test("renders span classes, safe links, wrapped filled lines, and CJK text", () => {
+    const f = goldenNodes as Record<string, WireNode>;
+    const linkRoot = mountNode(f.span_hl_link!);
+    const anchor = linkRoot.querySelector("a");
+    expect(anchor?.getAttribute("href")).toBe("https://example.com/docs");
+    expect(anchor?.className).toContain("hl-MareAccent");
+
+    const customRoot = mountNode(f.span_custom_colors!);
+    const styled = customRoot.querySelector("span")!;
+    expect(styled.style.color).toBeTruthy();
+    expect(styled.style.backgroundColor).toBeTruthy();
+
+    const lineRoot = mountNode(f.line_wrapped_filled!);
+    expect(lineRoot.querySelector(".mare-node-line.wrap.filled")).not.toBeNull();
+    expect(lineRoot.textContent).toContain("CJK宽度测试");
+
+    const paraRoot = mountNode(f.paragraph_cjk!);
+    expect(paraRoot.textContent).toContain("中文测试文本");
+  });
+
+  test("renders checklist, code, diffs, indent, gap, row, spinner, and frames", async () => {
+    const f = goldenNodes as Record<string, WireNode>;
+    const clRoot = mountNode(f.lines_checklist!);
+    expect(clRoot.textContent).toContain("Completed task 完成");
+    expect(clRoot.querySelectorAll(".hl-MareSuccess").length).toBeGreaterThan(0);
+
+    const codeRoot = mountNode(f.code!);
+    expect(codeRoot.textContent).toContain("local x = 42");
+
+    const diff1 = mountNode(f.diff_old_new!);
+    expect(diff1.textContent).toContain("+1 / -1");
+    const diff2 = mountNode(f.diff_unified!);
+    expect(diff2.textContent).toContain("+1 / -1");
+
+    const indentRoot = mountNode(f.indent!);
+    expect(indentRoot.querySelectorAll(".mare-node-indent-row").length).toBe(2);
+    expect(indentRoot.textContent).toContain("Second line 中文");
+
+    const gapRoot = mountNode(f.gap!);
+    expect(gapRoot.querySelector('[data-node-type="gap"]')).not.toBeNull();
+
+    const rowRoot = mountNode(f.row!);
+    expect(rowRoot.querySelectorAll(".mare-node-row-cell").length).toBe(3);
+
+    const spinnerRoot = mountNode(f.spinner!);
+    expect(spinnerRoot.querySelector(".mare-spinner-glyph")).not.toBeNull();
+    expect(spinnerRoot.textContent).toContain("Loading workspace…");
+
+    const framesRoot = mountNode(f.frames!);
+    expect(framesRoot.querySelector('[data-node-type="frames"]')?.textContent).toBeTruthy();
+  });
+
+  test("renders clip expansion, block chrome, list selection, responsive split, images, presented_markdown, and unknown fallback", async () => {
+    const f = goldenNodes as Record<string, WireNode>;
+    const clipRoot = mountNode(f.clip!);
+    expect(clipRoot.textContent).toContain("… 2 more lines");
+    expect(clipRoot.textContent).not.toContain("row 4");
+    (clipRoot.querySelector(".mare-node-clip-toggle") as HTMLButtonElement).click();
+    await Bun.sleep(5);
+    expect(clipRoot.textContent).toContain("row 4");
+
+    const blockRoot = mountNode(f.block!);
+    expect(blockRoot.querySelector(".mare-node-block-title")?.textContent).toContain("Workflow");
+    expect(blockRoot.querySelector(".mare-node-block-footer")?.textContent).toContain("1 of 2");
+
+    const listRoot = mountNode(f.list!);
+    const selected = listRoot.querySelector(".mare-node-list-item.selected");
+    expect(selected?.textContent).toContain("项目 2");
+
+    const wideSplit = mountNode(f.split!, { widthCols: 120 });
+    expect(wideSplit.querySelector(".mare-node-split")?.classList.contains("stacked")).toBe(false);
+    const narrowSplit = mountNode(f.split!, { widthCols: 60 });
+    expect(narrowSplit.querySelector(".mare-node-split")?.classList.contains("stacked")).toBe(true);
+
+    const imgDataRoot = mountNode(f.image_data!);
+    expect(imgDataRoot.querySelector("img")?.getAttribute("src")).toContain("data:image/png;base64,");
+
+    const imgResRoot = mountNode(f.image_resource_fallback!);
+    expect(imgResRoot.querySelector("img")).toBeNull();
+    expect(imgResRoot.textContent).toContain("[diagram placeholder]");
+
+    const pmRoot = mountNode(f.presented_markdown!);
+    expect(pmRoot.textContent).toContain("Diagram rendered");
+    expect(pmRoot.querySelector('[data-component="presented-block"]')).not.toBeNull();
+
+    const unknownWithChild = mountNode({ type: "future_widget", child: "fallback child" });
+    expect(unknownWithChild.textContent).toContain("fallback child");
+
+    const unknownBare = mountNode({ type: "future_leaf" });
+    expect(unknownBare.textContent).toContain("future_leaf");
+  });
+});

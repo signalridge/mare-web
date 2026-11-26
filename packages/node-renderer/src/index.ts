@@ -1,2 +1,6 @@
-// Placeholder barrel exported by @mare-web/node-renderer (populated in W1-W2).
-export const NODE_RENDERER_READY = true;
+export * from "./types";
+export * from "./style";
+export { highlightCodeTokens, type ThemeAppearance } from "./highlight";
+export { DiffView, type DiffViewProps } from "./DiffView";
+export { Markdown, CodeBlock, isSafeHref } from "./Markdown";
+export { NodeView, type NodeViewProps } from "./NodeView";
