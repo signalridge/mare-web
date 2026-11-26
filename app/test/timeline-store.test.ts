@@ -415,7 +415,61 @@ describe("createMareStore baseline + callbacks", () => {
       expect(store.theme()?.appearance).toBe("light");
       expect(store.theme()?.styles?.MareAccent?.fg).toBe("#0969da");
       expect(store.sessions().map((s) => s.session_id)).toEqual(["s1"]);
-      expect(store.timeline().length).toBe(2);
+
+      // W3: ui.widget, ui.status (non-left), ui.overlay, ui/print, ui/component-updated
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.widget",
+        params: { session_id: "s1", widget_id: "plan", slot: "above-editor", order: 2, node: "Plan active" },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.status",
+        params: { session_id: "s1", status_id: "btw", align: "right", node: { type: "span", text: "btw:1" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s1", title: "Panel", open: true, node: "Overlay body" },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "ui/print",
+          session_id: "s1",
+          session_epoch: "ep1",
+          seq: 8,
+          data: { text: "Printed line", node: { type: "span", text: "Printed Node" } },
+        },
+      });
+      await Bun.sleep(15);
+
+      expect(store.widgets().length).toBe(1);
+      expect(store.widgets()[0]!.widget_id).toBe("plan");
+      expect(store.statusSegments().some((s) => s.status_id === "btw")).toBe(true);
+      expect(store.overlay()?.title).toBe("Panel");
+      expect(store.timeline().some((e) => e.kind === "print")).toBe(true);
+
+      // Update widget via ui/component-updated and clear overlay
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui/component-updated",
+        params: {
+          session_id: "s1",
+          component: "widget:plan",
+          payload: { session_id: "s1", widget_id: "plan", slot: "above-editor", order: 2, node: "Plan updated" },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s1", title: "Panel", open: false, node: null },
+      });
+      await Bun.sleep(10);
+      expect(store.widgets()[0]!.node).toBe("Plan updated");
+      expect(store.overlay()).toBeNull();
+      expect(store.timeline().length).toBe(3);
       const assistant = store.timeline()[1]!;
       expect(assistant.kind).toBe("assistant");
       if (assistant.kind === "assistant") {

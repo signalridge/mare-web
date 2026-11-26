@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { applyThemeToDocument, type ThemeSnapshot } from "@mare-web/node-renderer";
+import { applyThemeToDocument, type ThemeSnapshot, type WireNode } from "@mare-web/node-renderer";
 import { MareRpcClient, RpcCallError, type ConnectionState, type RpcClientOptions } from "../rpc/client";
 import type {
   AgentEventEnvelope,
@@ -18,12 +18,17 @@ import type {
   SessionSummary,
   SnapshotNotification,
   StatusSnapshot,
+  UiComponentUpdateParams,
   UiConfirmParams,
   UiEditorParams,
   UiInputParams,
   UiNotifyParams,
+  UiOverlayParams,
   UiQuestionsParams,
   UiSelectParams,
+  UiShellSnapshot,
+  UiStatusParams,
+  UiWidgetParams,
   UsageSnapshot,
 } from "../rpc/types";
 import {
@@ -130,6 +135,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [permission, setPermission] = createSignal<PermissionState>({ preset: "auto" });
   const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
   const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
+  const [widgets, setWidgets] = createSignal<UiWidgetParams[]>([]);
+  const [statusSegments, setStatusSegments] = createSignal<UiStatusParams[]>([]);
+  const [overlay, setOverlay] = createSignal<UiOverlayParams | null>(null);
 
   const [pendingApprovals, setPendingApprovals] = createSignal<PendingApproval[]>([]);
   const [pendingDialogs, setPendingDialogs] = createSignal<PendingDialog[]>([]);
@@ -275,15 +283,97 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     });
   });
 
-  rpc.onNotification("ui.status", (params: { status_id?: string; node?: { spans?: Array<{ text?: string }> } }) => {
-    if (params?.status_id !== "left" || !Array.isArray(params.node?.spans)) return;
-    const text = params.node.spans.map((s) => s.text ?? "").join("");
-    if (text.includes("READ")) {
-      setPermission((p) => ({ ...p, preset: "read-only", label: "READ", partial: text.includes("PARTIAL") }));
-    } else if (text.includes("AUTO")) {
-      setPermission((p) => ({ ...p, preset: "auto", label: "AUTO", partial: text.includes("PARTIAL") }));
-    } else if (text.includes("FULL")) {
-      setPermission((p) => ({ ...p, preset: "full-access", label: "FULL", partial: text.includes("PARTIAL") }));
+  function isActiveSessionTarget(sid?: string | null): boolean {
+    const cur = activeSession()?.session_id;
+    return !sid || !cur || sid === cur;
+  }
+
+  function extractPlainNodeText(node: unknown): string {
+    if (typeof node === "string") return node;
+    if (!node || typeof node !== "object") return "";
+    const rec = node as Record<string, unknown>;
+    if (typeof rec.text === "string") return rec.text;
+    if (Array.isArray(rec.spans)) return rec.spans.map(extractPlainNodeText).join("");
+    if (Array.isArray(rec.items)) return rec.items.map(extractPlainNodeText).join("\n");
+    if (rec.child !== undefined) return extractPlainNodeText(rec.child);
+    return "";
+  }
+
+  function upsertWidget(w: UiWidgetParams): void {
+    if (!w || !isActiveSessionTarget(w.session_id)) return;
+    setWidgets((prev) => {
+      const rest = prev.filter((item) => item.widget_id !== w.widget_id);
+      if (w.node === null || w.node === undefined) return rest;
+      return [...rest, w].sort(
+        (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.widget_id.localeCompare(b.widget_id),
+      );
+    });
+  }
+
+  function upsertStatusSegment(s: UiStatusParams): void {
+    if (!s || !isActiveSessionTarget(s.session_id)) return;
+    if (s.status_id === "left" && s.node) {
+      const text = extractPlainNodeText(s.node);
+      if (text.includes("READ")) {
+        setPermission((p) => ({ ...p, preset: "read-only", label: "READ", partial: text.includes("PARTIAL") }));
+      } else if (text.includes("AUTO")) {
+        setPermission((p) => ({ ...p, preset: "auto", label: "AUTO", partial: text.includes("PARTIAL") }));
+      } else if (text.includes("FULL")) {
+        setPermission((p) => ({ ...p, preset: "full-access", label: "FULL", partial: text.includes("PARTIAL") }));
+      }
+    }
+    setStatusSegments((prev) => {
+      const rest = prev.filter((item) => item.status_id !== s.status_id);
+      if (s.node === null || s.node === undefined) return rest;
+      return [...rest, s].sort(
+        (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.status_id.localeCompare(b.status_id),
+      );
+    });
+  }
+
+  function applyOverlayState(o: UiOverlayParams): void {
+    if (!o || !isActiveSessionTarget(o.session_id)) return;
+    if (!o.open || o.node === null || o.node === undefined) {
+      setOverlay(null);
+    } else {
+      setOverlay(o);
+    }
+  }
+
+  function applyShellSnapshot(snap: UiShellSnapshot | null | undefined): void {
+    if (!snap) return;
+    setWidgets([]);
+    setStatusSegments((prev) => prev.filter((s) => s.keep));
+    setOverlay(null);
+    for (const w of snap.widgets ?? []) upsertWidget(w);
+    for (const s of snap.statuses ?? []) upsertStatusSegment(s);
+    const activeOverlay = (snap.overlays ?? []).find((o) => o.open && o.node != null);
+    if (activeOverlay) applyOverlayState(activeOverlay);
+  }
+
+  rpc.onNotification<UiWidgetParams>("ui.widget", upsertWidget);
+
+  rpc.onNotification<UiStatusParams>("ui.status", upsertStatusSegment);
+
+  rpc.onNotification<UiOverlayParams>("ui.overlay", applyOverlayState);
+
+  rpc.onNotification<UiComponentUpdateParams>("ui/component-updated", (params) => {
+    if (!params || !isActiveSessionTarget(params.session_id)) return;
+    const payload = params.payload as Record<string, unknown> | undefined;
+    if (params.component.startsWith("widget:") && payload && "widget_id" in payload) {
+      upsertWidget(payload as unknown as UiWidgetParams);
+      return;
+    }
+    if (params.component === "status" && payload && "status_id" in payload) {
+      upsertStatusSegment(payload as unknown as UiStatusParams);
+      return;
+    }
+    if (params.component === "overlay" && payload && "open" in payload) {
+      applyOverlayState(payload as unknown as UiOverlayParams);
+      return;
+    }
+    if (params.component.startsWith("widget:") || params.component === "status") {
+      void invalidateUi(params.component);
     }
   });
 
@@ -731,6 +821,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const s = await rpc.call<LiveSession>("session.create", opts ?? {});
       setTimeline([]);
       setQueue([]);
+      setWidgets([]);
+      setOverlay(null);
+      setStatusSegments((prev) => prev.filter((seg) => seg.keep));
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -747,6 +840,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
       setTimeline([]);
       setQueue([]);
+      setWidgets([]);
+      setOverlay(null);
+      setStatusSegments((prev) => prev.filter((seg) => seg.keep));
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -765,6 +861,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       });
       setTimeline([]);
       setQueue([]);
+      setWidgets([]);
+      setOverlay(null);
+      setStatusSegments((prev) => prev.filter((seg) => seg.keep));
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -910,6 +1009,43 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     });
   }
 
+  async function invalidateUi(component?: string): Promise<void> {
+    const sid = activeSession()?.session_id;
+    if (!sid) return;
+    try {
+      await rpc.call("ui.invalidate", {
+        session_id: sid,
+        ...(component ? { component } : {}),
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function fetchSelectPreview(
+    selectId: string,
+    index: number,
+    tab?: number,
+  ): Promise<WireNode | undefined> {
+    const sid = activeSession()?.session_id;
+    if (!sid) return undefined;
+    try {
+      const res = await rpc.call<{ preview?: WireNode }>("ui.get_select_preview", {
+        session_id: sid,
+        select_id: selectId,
+        index,
+        ...(tab !== undefined ? { tab } : {}),
+      });
+      return res?.preview;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function closeOverlay(): void {
+    setOverlay(null);
+  }
+
   return {
     rpc,
     connectionState,
@@ -932,6 +1068,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     permission,
     hostStatus,
     theme,
+    widgets,
+    statusSegments,
+    overlay,
     pendingApprovals,
     pendingDialogs,
     toasts,
@@ -954,6 +1093,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     selectEffort,
     selectPermissionPreset,
     answerApproval,
+    invalidateUi,
+    fetchSelectPreview,
+    closeOverlay,
+    applyShellSnapshot,
     // Expose internal snapshot/event handlers for deterministic tests
     _handleSnapshotForTest: handleSnapshot,
   };

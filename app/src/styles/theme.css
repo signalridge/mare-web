@@ -1030,6 +1030,115 @@ a:hover {
   border-color: rgba(52, 211, 153, 0.5);
 }
 
+/* Plugin UI surfaces (W3) */
+.widget-area {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.widget-card {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.plugin-status-seg {
+  display: inline-flex;
+  align-items: center;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.print-card {
+  padding: 8px 12px;
+  border-left: 2px solid var(--border-strong);
+  background: var(--bg-surface);
+  border-radius: var(--radius-sm);
+}
+
+.print-text {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+.overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  background: rgba(0, 0, 0, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.overlay-panel {
+  width: min(880px, 94vw);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.58);
+  overflow: hidden;
+}
+
+.overlay-header {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.overlay-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.overlay-body {
+  padding: 12px 14px;
+  overflow: auto;
+  flex: 1;
+}
+
+.select-body {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.select-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.select-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.select-preview-pane {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  max-height: 320px;
+  overflow: auto;
+}
+
 @media (max-width: 760px) {
   .sidebar {
     position: fixed;

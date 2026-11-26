@@ -4,9 +4,13 @@ import { App } from "../src/App";
 import { ApprovalCard } from "../src/components/ApprovalCard";
 import { Composer } from "../src/components/Composer";
 import { DiffView } from "../src/components/DiffView";
+import { InteractionDialog } from "../src/components/InteractionDialog";
 import { Markdown } from "../src/components/Markdown";
+import { StatusBar } from "../src/components/StatusBar";
 import { ReasoningBlock } from "../src/components/Timeline";
 import { ToolCard } from "../src/components/ToolCard";
+import { OverlaySurface } from "../src/surfaces/OverlaySurface";
+import { WidgetArea } from "../src/surfaces/WidgetArea";
 import type { WebSocketLike } from "../src/rpc/client";
 import { createMareStore } from "../src/state/store";
 
@@ -255,5 +259,74 @@ describe("ReasoningBlock labels", () => {
     (triggers[0] as HTMLButtonElement).click();
     await Bun.sleep(10);
     expect(triggers[0]!.textContent).toContain("Thinking");
+  });
+});
+
+describe("Plugin UI surfaces (W3)", () => {
+  test("renders WidgetArea above/below slots, extra StatusBar segments, OverlaySurface, and InteractionDialog select body/preview", async () => {
+    const root = mount(() => (
+      <div>
+        <WidgetArea
+          slot="above-editor"
+          widgets={[
+            {
+              widget_id: "todo",
+              slot: "above-editor",
+              order: 1,
+              node: { type: "line", spans: [{ type: "span", text: "1/2 done", style: "MareSuccess" }] },
+            },
+            {
+              widget_id: "footer",
+              slot: "below-editor",
+              order: 1,
+              node: "below widget",
+            },
+          ]}
+        />
+        <StatusBar
+          model={null}
+          models={[]}
+          effort={null}
+          usage={null}
+          permission={{ preset: "auto" }}
+          statusSegments={[
+            { status_id: "btw", align: "right", node: { type: "span", text: "side open", style: "MareAccent" } },
+          ]}
+          hostStatus={null}
+          busy={false}
+          canAnswerApprovals={true}
+          onSelectModel={async () => {}}
+          onSelectEffort={async () => {}}
+          onSelectPermission={async () => {}}
+        />
+        <OverlaySurface
+          overlay={{ title: "Workflow Run", open: true, node: { type: "line", spans: ["Step 1"] } }}
+          onClose={() => {}}
+        />
+        <InteractionDialog
+          dialog={{
+            kind: "select",
+            rpcId: 10,
+            params: {
+              select_id: "sel-1",
+              title: "Pick item",
+              body: [{ type: "line", spans: ["Choose a target below"] }],
+              items: [{ label: "First" }, { label: "Second" }],
+              selected: 1,
+            },
+            resolve: () => {},
+          }}
+          onFetchSelectPreview={async (_id, idx) => `Preview for item #${idx}`}
+        />
+      </div>
+    ));
+
+    await Bun.sleep(20);
+    expect(root.querySelector('[data-component="widget-area-above-editor"]')?.textContent).toContain("1/2 done");
+    expect(root.querySelector('[data-component="widget-area-above-editor"]')?.textContent).not.toContain("below widget");
+    expect(root.querySelector('[data-status-id="btw"]')?.textContent).toContain("side open");
+    expect(root.querySelector('[data-component="overlay-surface"]')?.textContent).toContain("Workflow Run");
+    expect(document.body.querySelector('[data-component="select-body"]')?.textContent).toContain("Choose a target below");
+    expect(document.body.querySelector('[data-component="select-preview"]')?.textContent).toContain("Preview for item #1");
   });
 });

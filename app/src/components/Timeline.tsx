@@ -1,4 +1,5 @@
 import { Collapsible } from "@kobalte/core/collapsible";
+import { NodeView } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type { AssistantBlock, TimelineEntry } from "../state/timeline";
@@ -144,6 +145,21 @@ function TimelineEntryView(props: { entry: TimelineEntry }) {
                 <strong>{n.title}</strong>
               </Show>
               <Markdown text={n.text} />
+            </div>
+          );
+        })()}
+      </Match>
+      <Match when={props.entry.kind === "print"}>
+        {(() => {
+          const p = props.entry as Extract<TimelineEntry, { kind: "print" }>;
+          return (
+            <div class="print-card" data-entry-kind="print">
+              <Show
+                when={p.node !== undefined && p.node !== null}
+                fallback={<pre class="print-text">{p.text}</pre>}
+              >
+                <NodeView node={p.node} />
+              </Show>
             </div>
           );
         })()}

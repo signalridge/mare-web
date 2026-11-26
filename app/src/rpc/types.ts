@@ -345,6 +345,7 @@ export interface UiSelectParams {
   session_id?: string | null;
   select_id?: string | null;
   title?: string;
+  title_right?: unknown;
   body?: unknown[];
   items: UiSelectItem[];
   selected?: number;
@@ -355,6 +356,46 @@ export interface UiSelectParams {
   tabs?: Array<{ label: string }>;
   tab?: number;
   kind?: "list" | "confirm" | string | null;
+}
+
+export interface UiWidgetParams {
+  session_id?: string | null;
+  widget_id: string;
+  slot: "above-editor" | "below-editor" | string;
+  order?: number;
+  node?: unknown;
+}
+
+export interface UiStatusParams {
+  session_id?: string | null;
+  status_id: string;
+  align: "left" | "right" | string;
+  order?: number;
+  keep?: boolean;
+  node?: unknown;
+}
+
+export interface UiOverlayParams {
+  session_id?: string | null;
+  title: string;
+  node?: unknown;
+  open: boolean;
+  context?: string | null;
+}
+
+export interface UiComponentUpdateParams {
+  session_id: string;
+  component: string;
+  payload?: unknown;
+}
+
+export interface UiShellSnapshot {
+  widgets?: UiWidgetParams[];
+  statuses?: UiStatusParams[];
+  overlays?: UiOverlayParams[];
+  working?: { label?: string | null; detail?: string | null; background?: boolean } | null;
+  editor_hint?: string | null;
+  flags?: Record<string, boolean>;
 }
 
 export interface UiQuestionItem {

@@ -7,6 +7,8 @@ import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
 import { createMareStore, type MareStore } from "./state/store";
+import { OverlaySurface } from "./surfaces/OverlaySurface";
+import { WidgetArea } from "./surfaces/WidgetArea";
 
 export interface AppProps {
   store?: MareStore;
@@ -190,6 +192,7 @@ export function App(props: AppProps) {
         </Show>
 
         <footer class="composer-area">
+          <WidgetArea slot="above-editor" widgets={store.widgets()} />
           <Composer
             disabled={store.connectionState() !== "connected" || !store.activeSession()}
             busy={store.busy()}
@@ -206,6 +209,7 @@ export function App(props: AppProps) {
             effort={store.currentEffort()}
             usage={store.usage()}
             permission={store.permission()}
+            statusSegments={store.statusSegments()}
             hostStatus={store.hostStatus()}
             busy={store.busy()}
             canAnswerApprovals={store.capabilities().approvals}
@@ -213,10 +217,15 @@ export function App(props: AppProps) {
             onSelectEffort={(eff) => store.selectEffort(eff)}
             onSelectPermission={(preset) => store.selectPermissionPreset(preset)}
           />
+          <WidgetArea slot="below-editor" widgets={store.widgets()} />
         </footer>
       </div>
 
-      <InteractionDialog dialog={store.pendingDialogs()[0]} />
+      <OverlaySurface overlay={store.overlay()} onClose={store.closeOverlay} />
+      <InteractionDialog
+        dialog={store.pendingDialogs()[0]}
+        onFetchSelectPreview={(sid, idx, tab) => store.fetchSelectPreview(sid, idx, tab)}
+      />
 
       <Show when={store.toasts().length > 0}>
         <div class="toast-stack">

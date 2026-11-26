@@ -1,3 +1,4 @@
+import type { WireNode } from "@mare-web/node-renderer";
 import type {
   AgentEventEnvelope,
   BaselineActiveItem,
@@ -73,6 +74,12 @@ export type TimelineEntry =
       level: "info" | "success" | "warning" | "error";
       title?: string;
       text: string;
+    }
+  | {
+      kind: "print";
+      id: string;
+      text: string;
+      node?: WireNode;
     };
 
 const encoder = new TextEncoder();
@@ -687,6 +694,22 @@ export function applyTimelineEvent(
         level: "info",
         title: typeof data.title === "string" ? data.title : undefined,
         text: typeof data.markdown === "string" ? data.markdown : "",
+      });
+    }
+  } else if (ev.type === "ui/print") {
+    const id = `print-${ev.seq}`;
+    if (!entries.some((e) => e.id === id)) {
+      const text =
+        typeof data.text === "string"
+          ? data.text
+          : Array.isArray(data.lines)
+            ? (data.lines as string[]).join("\n")
+            : "";
+      entries.push({
+        kind: "print",
+        id,
+        text,
+        node: data.node as WireNode | undefined,
       });
     }
   } else if (ev.type === "turn/completed" && data.status === "failed") {

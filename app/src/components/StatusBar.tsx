@@ -1,6 +1,7 @@
 import { Dialog } from "@kobalte/core/dialog";
+import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { ModelInfo, StatusSnapshot, UsageSnapshot } from "../rpc/types";
+import type { ModelInfo, StatusSnapshot, UiStatusParams, UsageSnapshot } from "../rpc/types";
 import type { PermissionState } from "../state/store";
 
 const PRESET_OPTIONS = [
@@ -21,6 +22,7 @@ export interface StatusBarProps {
   effort: string | null;
   usage: UsageSnapshot | null;
   permission: PermissionState;
+  statusSegments?: UiStatusParams[];
   hostStatus: StatusSnapshot | null;
   busy: boolean;
   canAnswerApprovals: boolean;
@@ -33,6 +35,15 @@ export function StatusBar(props: StatusBarProps) {
   const [modelOpen, setModelOpen] = createSignal(false);
   const [permOpen, setPermOpen] = createSignal(false);
   const [modelFilter, setModelFilter] = createSignal("");
+
+  const extraLeftSegments = createMemo(() =>
+    (props.statusSegments ?? []).filter(
+      (s) => s.align === "left" && s.status_id !== "left" && s.node != null,
+    ),
+  );
+  const extraRightSegments = createMemo(() =>
+    (props.statusSegments ?? []).filter((s) => s.align !== "left" && s.node != null),
+  );
 
   const filteredModels = createMemo(() => {
     const q = modelFilter().trim().toLowerCase();
@@ -103,9 +114,24 @@ export function StatusBar(props: StatusBarProps) {
               read-only responder
             </span>
           </Show>
+
+          <For each={extraLeftSegments()}>
+            {(seg) => (
+              <span class="status-pill plugin-status-seg" data-status-id={seg.status_id}>
+                <NodeView node={seg.node as WireNode} />
+              </span>
+            )}
+          </For>
         </div>
 
         <div class="statusbar-group">
+          <For each={extraRightSegments()}>
+            {(seg) => (
+              <span class="status-pill plugin-status-seg" data-status-id={seg.status_id}>
+                <NodeView node={seg.node as WireNode} />
+              </span>
+            )}
+          </For>
           <Show when={props.usage}>
             {(u) => (
               <span class="status-pill" title="Context and token usage">
