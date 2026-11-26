@@ -5,14 +5,24 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "bun test --conditions=solid --preload ./test/solid-jsx.ts --preload ./test/happydom.ts ./src ./test"
   },
   "dependencies": {
-    "solid-js": "^1.9.0"
+    "@kobalte/core": "^0.13.14",
+    "@solid-primitives/event-listener": "^2.4.0",
+    "@tanstack/solid-virtual": "^3.13.55",
+    "diff": "^9.0.0",
+    "marked": "^18.3.0",
+    "shiki": "^4.6.0",
+    "solid-js": "^1.9.20"
   },
   "devDependencies": {
-    "typescript": "^5.7.0",
+    "@happy-dom/global-registrator": "^20.0.11",
+    "@types/bun": "latest",
+    "happy-dom": "^20.11.1",
+    "typescript": "^5.9.3",
     "vite": "^8.4.0",
-    "vite-plugin-solid": "^2.11.0"
+    "vite-plugin-solid": "^2.11.17"
   }
 }
