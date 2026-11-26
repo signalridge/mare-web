@@ -1,0 +1,176 @@
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+export const APP_DIR = resolve(import.meta.dir, "..");
+export const REPO_ROOT = resolve(APP_DIR, "..");
+export const DIST_INDEX = join(REPO_ROOT, "plugins/web/dist/index.html");
+
+export interface MareTestHarness {
+  workDir: string;
+  wsDir: string;
+  baseUrl: string;
+  port: number;
+  token: string;
+  env: Record<string, string | undefined>;
+  mareBin: string;
+  cleanup: () => void;
+}
+
+function runGit(cwd: string, args: string[], env: Record<string, string | undefined>) {
+  const res = Bun.spawnSync(
+    ["env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_INDEX_FILE", "git", ...args],
+    { cwd, env, stdout: "pipe", stderr: "pipe" },
+  );
+  if (res.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr.toString()}`);
+  }
+}
+
+export async function startMareWebHarness(opts?: {
+  fauxScript?: unknown[];
+  preset?: string;
+}): Promise<MareTestHarness> {
+  const mareBin = process.env.MARE_BIN || "mare";
+  if (!existsSync(DIST_INDEX)) {
+    throw new Error(`Missing built UI at ${DIST_INDEX}; run 'bun run build' first.`);
+  }
+
+  const tmpBase = process.env.TMPDIR || tmpdir();
+  mkdirSync(tmpBase, { recursive: true });
+  const workDir = mkdtempSync(join(tmpBase, "mare-web-harness-"));
+  const homeDir = join(workDir, "home");
+  const cfgDir = join(workDir, "config", "mare");
+  const stateDir = join(workDir, "state");
+  const dataDir = join(workDir, "data");
+  const pkgRepo = join(workDir, "pkg-repo");
+  const wsDir = join(workDir, "workspace");
+  mkdirSync(homeDir, { recursive: true });
+  mkdirSync(cfgDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    HOME: homeDir,
+    XDG_CONFIG_HOME: join(workDir, "config"),
+    XDG_STATE_HOME: stateDir,
+    XDG_DATA_HOME: dataDir,
+    TMPDIR: workDir,
+  };
+
+  if (opts?.fauxScript) {
+    const scriptPath = join(workDir, "faux-script.json");
+    writeFileSync(scriptPath, JSON.stringify(opts.fauxScript));
+    env.MARE_FAUX_SCRIPT = scriptPath;
+  }
+
+  mkdirSync(pkgRepo, { recursive: true });
+  for (const rel of ["LICENSE", "mare-plugin.toml", "plugins"]) {
+    cpSync(join(REPO_ROOT, rel), join(pkgRepo, rel), { recursive: true });
+  }
+  runGit(pkgRepo, ["init", "-b", "release"], env);
+  runGit(pkgRepo, ["config", "user.name", "smoke"], env);
+  runGit(pkgRepo, ["config", "user.email", "smoke@example.com"], env);
+  runGit(pkgRepo, ["add", "-f", "LICENSE", "mare-plugin.toml", "plugins"], env);
+  runGit(pkgRepo, ["commit", "-m", "release build"], env);
+
+  writeFileSync(
+    join(cfgDir, "init.lua"),
+    `mare.plugins.add {\n  { "file://${pkgRepo}", branch = "release" },\n}\n`,
+  );
+
+  const syncRes = Bun.spawnSync([mareBin, "plugin", "sync"], {
+    cwd: wsDir,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (syncRes.exitCode !== 0) {
+    rmSync(workDir, { recursive: true, force: true });
+    throw new Error(
+      `mare plugin sync failed:\n${syncRes.stdout.toString()}\n${syncRes.stderr.toString()}`,
+    );
+  }
+
+  const port = 17500 + Math.floor(Math.random() * 400);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const args = [
+    mareBin,
+    "--web-listen",
+    `127.0.0.1:${port}`,
+    "-C",
+    wsDir,
+    "--set",
+    "model=faux/echo",
+    "--set",
+    'webserver.accept_partial=["fs_host_protect"]',
+  ];
+  if (opts?.preset) {
+    args.push("--set", `plugins.permissions.preset=${opts.preset}`);
+  }
+
+  const mareProc = Bun.spawn(args, {
+    cwd: wsDir,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+    stdin: "ignore",
+  });
+
+  const readyDeadline = Date.now() + 10_000;
+  let ready = false;
+  while (Date.now() < readyDeadline) {
+    try {
+      const r = await fetch(`${baseUrl}/readyz`);
+      if (r.ok) {
+        ready = true;
+        break;
+      }
+    } catch {
+      // Wait for listener bind
+    }
+    await Bun.sleep(50);
+  }
+  if (!ready) {
+    const errText = await new Response(mareProc.stderr as ReadableStream).text();
+    mareProc.kill();
+    rmSync(workDir, { recursive: true, force: true });
+    throw new Error(`mare --web-listen timed out: ${errText}`);
+  }
+
+  const urlRes = Bun.spawnSync([mareBin, "web", "url"], {
+    cwd: wsDir,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const printedUrl = urlRes.stdout.toString().trim().split(/\s+/).find((s) => s.startsWith("http"));
+  const token =
+    printedUrl && new URL(printedUrl).searchParams.get("token")
+      ? new URL(printedUrl).searchParams.get("token")!
+      : readFileSync(join(stateDir, "mare/host/token"), "utf8").trim();
+
+  return {
+    workDir,
+    wsDir,
+    baseUrl,
+    port,
+    token,
+    env,
+    mareBin,
+    cleanup: () => {
+      mareProc.kill();
+      rmSync(workDir, { recursive: true, force: true });
+    },
+  };
+}

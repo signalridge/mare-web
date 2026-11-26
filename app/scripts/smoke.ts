@@ -1,146 +1,17 @@
-import { mkdtempSync, cpSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { startMareWebHarness } from "./mare-harness";
 
-const APP_DIR = resolve(import.meta.dir, "..");
-const REPO_ROOT = resolve(APP_DIR, "..");
-const DIST_INDEX = join(REPO_ROOT, "plugins/web/dist/index.html");
-const DEFAULT_MARE_BIN = process.env.MARE_BIN || "mare";
-
-if (!existsSync(DIST_INDEX)) {
-  throw new Error(`Missing built UI at ${DIST_INDEX}; run 'bun run build' first.`);
-}
-
-const tmpBase = process.env.TMPDIR || tmpdir();
-mkdirSync(tmpBase, { recursive: true });
-const work = mkdtempSync(join(tmpBase, "mare-web-smoke-"));
-const homeDir = join(work, "home");
-const cfgDir = join(work, "config", "mare");
-const stateDir = join(work, "state");
-const dataDir = join(work, "data");
-const pkgRepo = join(work, "pkg-repo");
-const wsDir = join(work, "workspace");
-mkdirSync(homeDir, { recursive: true });
-mkdirSync(cfgDir, { recursive: true });
-mkdirSync(stateDir, { recursive: true });
-mkdirSync(dataDir, { recursive: true });
-mkdirSync(wsDir, { recursive: true });
-
-const env = {
-  ...process.env,
-  HOME: homeDir,
-  XDG_CONFIG_HOME: join(work, "config"),
-  XDG_STATE_HOME: stateDir,
-  XDG_DATA_HOME: dataDir,
-  TMPDIR: work,
-};
-
-function runGit(cwd: string, args: string[]) {
-  const res = Bun.spawnSync(["env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_INDEX_FILE", "git", ...args], {
-    cwd,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (res.exitCode !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${res.stderr.toString()}`);
-  }
-}
-
-let mareProc: Bun.Subprocess | null = null;
+const harness = await startMareWebHarness();
 
 try {
-  // 1. Prepare a local git package copy with built plugins/web/dist committed on `release`
-  mkdirSync(pkgRepo, { recursive: true });
-  for (const rel of ["LICENSE", "mare-plugin.toml", "plugins"]) {
-    cpSync(join(REPO_ROOT, rel), join(pkgRepo, rel), { recursive: true });
-  }
-  runGit(pkgRepo, ["init", "-b", "release"]);
-  runGit(pkgRepo, ["config", "user.name", "smoke"]);
-  runGit(pkgRepo, ["config", "user.email", "smoke@example.com"]);
-  runGit(pkgRepo, ["add", "-f", "LICENSE", "mare-plugin.toml", "plugins"]);
-  runGit(pkgRepo, ["commit", "-m", "smoke release build"]);
-
-  // 2. Configure mare.plugins.add with file:// URL
-  writeFileSync(
-    join(cfgDir, "init.lua"),
-    `mare.plugins.add {\n  { "file://${pkgRepo}", branch = "release" },\n}\n`,
-  );
-
-  // 3. Install via `mare plugin sync`
-  const syncRes = Bun.spawnSync([DEFAULT_MARE_BIN, "plugin", "sync"], {
-    cwd: wsDir,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (syncRes.exitCode !== 0) {
-    throw new Error(
-      `mare plugin sync failed:\n${syncRes.stdout.toString()}\n${syncRes.stderr.toString()}`,
-    );
-  }
   console.log("[smoke] mare plugin sync ok");
+  console.log(`[smoke] listener ready at ${harness.baseUrl}`);
 
-  // 4. Start real `mare --web-listen`
-  const port = 17440 + Math.floor(Math.random() * 500);
-  const baseUrl = `http://127.0.0.1:${port}`;
-  mareProc = Bun.spawn(
-    [
-      DEFAULT_MARE_BIN,
-      "--web-listen",
-      `127.0.0.1:${port}`,
-      "-C",
-      wsDir,
-      "--set",
-      "model=faux/echo",
-      "--set",
-      'webserver.accept_partial=["fs_host_protect"]',
-    ],
-    { cwd: wsDir, env, stdout: "pipe", stderr: "pipe", stdin: "ignore" },
-  );
-
-  const readyDeadline = Date.now() + 10_000;
-  let ready = false;
-  while (Date.now() < readyDeadline) {
-    try {
-      const r = await fetch(`${baseUrl}/readyz`);
-      if (r.ok) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // Wait for listener bind
-    }
-    await Bun.sleep(50);
-  }
-  if (!ready) {
-    throw new Error(`mare --web-listen timed out: ${await new Response(mareProc.stderr as ReadableStream).text()}`);
-  }
-  console.log(`[smoke] listener ready at ${baseUrl}`);
-
-  // 5. Verify unauthenticated /ui/ is rejected
-  const unauthRes = await fetch(`${baseUrl}/ui/`, { redirect: "manual" });
+  const unauthRes = await fetch(`${harness.baseUrl}/ui/`, { redirect: "manual" });
   if (unauthRes.status === 200) {
     throw new Error(`Expected unauthenticated /ui/ to be denied, got ${unauthRes.status}`);
   }
 
-  // 6. Verify `mare web url` prints authenticated link, and exchange token for session cookie
-  const urlRes = Bun.spawnSync([DEFAULT_MARE_BIN, "web", "url"], {
-    cwd: wsDir,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (urlRes.exitCode !== 0) {
-    throw new Error(`mare web url failed: ${urlRes.stderr.toString()}`);
-  }
-  const printedUrl = urlRes.stdout.toString().trim().split(/\s+/).find((s) => s.startsWith("http"));
-  const token =
-    printedUrl && new URL(printedUrl).searchParams.get("token")
-      ? new URL(printedUrl).searchParams.get("token")!
-      : readFileSync(join(stateDir, "mare/host/token"), "utf8").trim();
-
-  const authRes = await fetch(`${baseUrl}/?token=${encodeURIComponent(token)}`, {
+  const authRes = await fetch(`${harness.baseUrl}/?token=${encodeURIComponent(harness.token)}`, {
     redirect: "manual",
   });
   if (authRes.status !== 303) {
@@ -150,8 +21,7 @@ try {
   if (!setCookie) throw new Error("Missing set-cookie header after token exchange");
   const cookiePair = setCookie.split(";")[0]!;
 
-  // 7. Verify /ui/ and built JS asset are served with session cookie
-  const uiRes = await fetch(`${baseUrl}/ui/`, { headers: { Cookie: cookiePair } });
+  const uiRes = await fetch(`${harness.baseUrl}/ui/`, { headers: { Cookie: cookiePair } });
   if (uiRes.status !== 200) {
     throw new Error(`GET /ui/ failed with ${uiRes.status}`);
   }
@@ -161,9 +31,9 @@ try {
   }
   const assetMatch = html.match(/src="(\/ui\/assets\/[^"]+\.js)"/);
   if (!assetMatch?.[1]) {
-    throw new Error(`Could not find built script tag in /ui/ HTML`);
+    throw new Error("Could not find built script tag in /ui/ HTML");
   }
-  const assetRes = await fetch(`${baseUrl}${assetMatch[1]}`, {
+  const assetRes = await fetch(`${harness.baseUrl}${assetMatch[1]}`, {
     headers: { Cookie: cookiePair },
   });
   if (assetRes.status !== 200) {
@@ -171,8 +41,7 @@ try {
   }
   console.log(`[smoke] /ui/ and ${assetMatch[1]} served cleanly via cookie auth`);
 
-  // 8. Connect WebSocket /rpc with session cookie and exercise full MVP flow
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/rpc`, {
+  const ws = new WebSocket(`ws://127.0.0.1:${harness.port}/rpc`, {
     headers: { Cookie: cookiePair },
   } as any);
   await new Promise<void>((resolve, reject) => {
@@ -219,10 +88,14 @@ try {
     throw new Error(`Unexpected faux/echo turn result: ${JSON.stringify(waitRes)}`);
   }
 
-  const permEventsBefore = events.filter((e) => e.method === "event" && e.params?.type === "permission/changed").length;
+  const permEventsBefore = events.filter(
+    (e) => e.method === "event" && e.params?.type === "permission/changed",
+  ).length;
   await call("commands.run", { line: "/permission read-only" });
   await Bun.sleep(100);
-  const permEventsAfter = events.filter((e) => e.method === "event" && e.params?.type === "permission/changed");
+  const permEventsAfter = events.filter(
+    (e) => e.method === "event" && e.params?.type === "permission/changed",
+  );
   if (permEventsAfter.length <= permEventsBefore) {
     throw new Error("Expected permission/changed event after /permission read-only");
   }
@@ -233,8 +106,9 @@ try {
   }
 
   ws.close();
-  console.log("[smoke] RPC 3.0 initialize -> session.create -> agent.prompt -> streaming -> /permission ok");
+  console.log(
+    "[smoke] RPC 3.0 initialize -> session.create -> agent.prompt -> streaming -> /permission ok",
+  );
 } finally {
-  mareProc?.kill();
-  rmSync(work, { recursive: true, force: true });
+  harness.cleanup();
 }

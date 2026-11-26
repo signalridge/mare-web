@@ -526,15 +526,47 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     resetCursor = false,
   ): Promise<void> {
     const canResume = !resetCursor && epoch && subscribedEpoch === epoch && lastSeq !== null;
-    await rpc.call("events.subscribe", {
-      session_id: sessionId,
-      ...(canResume ? { session_epoch: epoch, last_seq: lastSeq } : {}),
-      include: ["*"],
-    });
+    if (resetCursor) {
+      setSyncState("syncing");
+    }
+    const res = await rpc.call<{ mode?: string; session_epoch?: string; seq?: number }>(
+      "events.subscribe",
+      {
+        session_id: sessionId,
+        ...(canResume ? { session_epoch: epoch, last_seq: lastSeq } : {}),
+        include: ["*"],
+      },
+    );
+    if (res?.mode === "live") {
+      if (activeSession()?.session_id !== sessionId) return;
+      if (typeof res.session_epoch === "string") subscribedEpoch = res.session_epoch;
+      if (typeof res.seq === "number") lastSeq = res.seq;
+      if (resetCursor || timeline().length === 0) {
+        const itemsRes = await rpc.call<{ data: SessionItem[] }>("session.list_items", {
+          session_id: sessionId,
+          branch: "current",
+        });
+        if (activeSession()?.session_id !== sessionId) return;
+        setTimeline(buildTimelineFromSessionItems(itemsRes.data ?? []));
+      }
+      setSyncState("live");
+    }
+  }
+
+  function mergeLiveSession(list: SessionSummary[], current: LiveSession | null): SessionSummary[] {
+    if (!current || current.archived) return list;
+    const idx = list.findIndex((s) => s.session_id === current.session_id);
+    if (idx === -1) {
+      return [current, ...list];
+    }
+    const next = list.slice();
+    next[idx] = { ...next[idx]!, ...current };
+    return next;
   }
 
   async function hydrateSessionState(session: LiveSession, resetCursor = true): Promise<void> {
     setActiveSession(session);
+    setSessions((prev) => mergeLiveSession(prev, session));
     if (resetCursor) {
       lastSeq = null;
       subscribedEpoch = null;
@@ -573,7 +605,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function refreshSessions(): Promise<void> {
     try {
       const res = await rpc.call<{ data: SessionSummary[] }>("session.list", { limit: 50 });
-      setSessions(res.data ?? []);
+      setSessions(mergeLiveSession(res.data ?? [], activeSession()));
     } catch {
       // Non-fatal
     }
@@ -672,6 +704,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setQueue([]);
       await hydrateSessionState(s, true);
       await refreshSessions();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setSessionLoading(false);
     }
@@ -686,6 +720,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setQueue([]);
       await hydrateSessionState(s, true);
       await refreshSessions();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setSessionLoading(false);
     }
@@ -702,6 +738,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setQueue([]);
       await hydrateSessionState(s, true);
       await refreshSessions();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setSessionLoading(false);
     }
@@ -718,6 +756,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function deleteSession(sessionId: string): Promise<void> {
     const wasActive = activeSession()?.session_id === sessionId;
     await rpc.call("session.delete", { session_id: sessionId });
+    if (wasActive) {
+      setActiveSession(null);
+    }
     await refreshSessions();
     if (wasActive) {
       const remaining = sessions();

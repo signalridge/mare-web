@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createTwoFilesPatch } from "diff";
 
 export interface DiffViewProps {
@@ -6,6 +6,7 @@ export interface DiffViewProps {
   oldText?: string;
   newText?: string;
   path?: string;
+  onFullDiffViewed?: () => void;
 }
 
 interface DiffLine {
@@ -63,16 +64,52 @@ export function DiffView(props: DiffViewProps) {
     return { adds, dels };
   });
 
+  const [reviewed, setReviewed] = createSignal(false);
+  let linesRef: HTMLDivElement | undefined;
+
+  const markReviewed = () => {
+    if (reviewed()) return;
+    setReviewed(true);
+    props.onFullDiffViewed?.();
+  };
+
+  const checkScrollCompletion = () => {
+    if (!linesRef || reviewed()) return;
+    const fitsInDom = linesRef.clientHeight > 0 && linesRef.scrollHeight <= linesRef.clientHeight + 4;
+    const shortInHeadless = linesRef.clientHeight === 0 && lines().length <= 15;
+    if (fitsInDom || shortInHeadless) {
+      markReviewed();
+      return;
+    }
+    if (linesRef.clientHeight > 0 && linesRef.scrollTop + linesRef.clientHeight >= linesRef.scrollHeight - 4) {
+      markReviewed();
+    }
+  };
+
+  createEffect(() => {
+    void lines();
+    setReviewed(false);
+    const raf = requestAnimationFrame(() => checkScrollCompletion());
+    onCleanup(() => cancelAnimationFrame(raf));
+  });
+
   return (
     <Show when={lines().length > 0}>
       <div class="diff-view" data-component="diff-view">
         <div class="diff-header">
           <span>{props.path ?? "diff"}</span>
-          <span>
-            +{stats().adds} / -{stats().dels}
+          <span style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+            <span>
+              +{stats().adds} / -{stats().dels}
+            </span>
+            <Show when={props.onFullDiffViewed && !reviewed()}>
+              <button type="button" class="btn btn-ghost btn-sm" onClick={markReviewed}>
+                Mark reviewed
+              </button>
+            </Show>
           </span>
         </div>
-        <div class="diff-lines">
+        <div ref={linesRef} class="diff-lines" onScroll={checkScrollCompletion}>
           <For each={lines()}>
             {(line) => (
               <div class={`diff-line ${line.kind}`}>

@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import type { ApprovalDecision } from "../rpc/types";
 import type { PendingApproval } from "../state/store";
 import { DiffView } from "./DiffView";
@@ -10,17 +10,28 @@ export interface ApprovalCardProps {
 
 /**
  * Interactive approval prompt matching mare TUI/RPC decisions (`allow`, `allow_session`,
- * `allow_amend`, `deny`, `abort`) with optional denial reason (CodeNomad interruption-permission.tsx)
- * and IME-guarded Enter/Escape shortcuts (dsh ApprovalCard.tsx).
+ * `allow_amend`, `deny`, `abort`) with diff-review gating (CodeNomad permission-block.tsx),
+ * optional denial reason (CodeNomad interruption-permission.tsx), and IME-guarded shortcuts (dsh).
  */
 export function ApprovalCard(props: ApprovalCardProps) {
   const [answered, setAnswered] = createSignal(false);
   const [reason, setReason] = createSignal("");
+  const [diffReviewed, setDiffReviewed] = createSignal(false);
   let composing = false;
   let compositionEnded = false;
 
+  createEffect(() => {
+    void props.approval.rpcId;
+    setAnswered(false);
+    setReason("");
+    setDiffReviewed(!Boolean(props.approval.params.diff));
+  });
+
+  const approvalBlocked = () => Boolean(props.approval.params.diff) && !diffReviewed();
+
   const submit = (decision: ApprovalDecision, amendment?: unknown) => {
     if (answered()) return;
+    if (decision !== "deny" && decision !== "abort" && approvalBlocked()) return;
     setAnswered(true);
     const note = decision === "deny" || decision === "abort" ? reason().trim() || undefined : undefined;
     props.onAnswer(decision, amendment, note);
@@ -91,7 +102,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </Show>
 
         <Show when={p().diff}>
-          <DiffView unified={p().diff!} path={p().tool ?? "patch"} />
+          <DiffView
+            unified={p().diff!}
+            path={p().tool ?? "patch"}
+            onFullDiffViewed={() => setDiffReviewed(true)}
+          />
+          <Show when={approvalBlocked()}>
+            <div style={{ "font-size": "12px", color: "var(--warning)" }}>
+              Review the full diff (scroll to end or click “Mark reviewed”) before approving.
+            </div>
+          </Show>
         </Show>
 
         <Show when={!p().command && !p().diff && p().arguments}>
@@ -141,7 +161,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <button
           type="button"
           class="btn"
-          disabled={answered()}
+          disabled={answered() || approvalBlocked()}
           onClick={() => submit("allow_session")}
         >
           Allow session
@@ -150,7 +170,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           <button
             type="button"
             class="btn"
-            disabled={answered()}
+            disabled={answered() || approvalBlocked()}
             onClick={() => submit("allow_amend", p().proposed_amendment)}
           >
             Always allow
@@ -159,7 +179,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <button
           type="button"
           class="btn btn-primary"
-          disabled={answered()}
+          disabled={answered() || approvalBlocked()}
           onClick={() => submit("allow")}
         >
           Allow once

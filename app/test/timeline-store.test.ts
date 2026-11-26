@@ -318,6 +318,7 @@ describe("createMareStore baseline + callbacks", () => {
       clearInterval(responder);
 
       expect(store.permission().preset).toBe("read-only");
+      expect(store.sessions().map((s) => s.session_id)).toEqual(["s1"]);
       expect(store.timeline().length).toBe(2);
       const assistant = store.timeline()[1]!;
       expect(assistant.kind).toBe("assistant");
@@ -341,6 +342,84 @@ describe("createMareStore baseline + callbacks", () => {
       await Bun.sleep(10);
       expect(store.pendingApprovals().length).toBe(0);
       expect(ws.sent.some((m) => m.id === 777 && m.result?.decision === "allow_session")).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("hydrates timeline via session.list_items when switching back returns live mode", async () => {
+    let ws!: StoreMockWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new StoreMockWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(0);
+
+      const responder = setInterval(() => {
+        while (ws.sent.length > 0) {
+          const msg = ws.sent.shift();
+          if (!msg.method) continue;
+          if (msg.method === "initialize") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.0",
+                server: { name: "mare", version: "1.0.0" },
+                capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s2", session_epoch: "ep2", cwd: "/repo", loaded: true, created_at_ms: 2, updated_at_ms: 2 },
+              },
+            });
+          } else if (msg.method === "session.list") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ session_id: "s1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 }] },
+            });
+          } else if (msg.method === "llm.list_models" || msg.method === "commands.list") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+          } else if (msg.method === "status.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } });
+          } else if (msg.method === "llm.get_model") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { ref: "faux/echo", provider: "faux", model_id: "echo", available: true, ready: true, reasoning: false, efforts: [], images: false, defer_loading: false, parameters: [] } });
+          } else if (msg.method === "usage.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { context_tokens: 0, totals: { input: 0, output: 0, cost: 0 }, rate_limits: {} } });
+          } else if (msg.method === "agent.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: false, queued: 0 } });
+          } else if (msg.method === "options.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { "plugins.permissions.preset": "auto" } });
+          } else if (msg.method === "session.load") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 } });
+          } else if (msg.method === "events.subscribe") {
+            const sid = msg.params?.session_id;
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: sid === "s1" ? "live" : "baseline", session_epoch: sid === "s1" ? "ep1" : "ep2", seq: 5 } });
+            if (sid === "s2") {
+              ws.emit({ jsonrpc: "2.0", method: "snapshot", params: { session_id: "s2", session_epoch: "ep2", seq: 5, retained: {}, parts: [] } });
+            }
+          } else if (msg.method === "session.list_items") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ type: "user_message", item_id: "u1", message: { role: "user", content: [{ type: "text", text: "restored history" }] } }] },
+            });
+          }
+        }
+      }, 5);
+
+      await Bun.sleep(40);
+      await store.switchSession("s1");
+      await Bun.sleep(40);
+      clearInterval(responder);
+
+      expect(store.activeSession()?.session_id).toBe("s1");
+      expect(store.timeline().length).toBe(1);
+      expect(store.timeline()[0]?.kind === "user" ? store.timeline()[0]!.text : "").toBe("restored history");
 
       store.stop();
       cleanup();

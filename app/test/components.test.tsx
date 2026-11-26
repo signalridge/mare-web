@@ -111,6 +111,49 @@ describe("ApprovalCard", () => {
     denyBtn.click();
     expect(calls).toEqual([{ d: "deny", r: "too risky" }]);
   });
+
+  test("gates approval on large unreviewed diff until Mark reviewed is clicked", async () => {
+    const calls: string[] = [];
+    const longDiff = [
+      "--- a/big.ts",
+      "+++ b/big.ts",
+      "@@ -1,20 +1,20 @@",
+      ...Array.from({ length: 20 }, (_, i) => `+line ${i}`),
+    ].join("\n");
+
+    const root = mount(() => (
+      <ApprovalCard
+        approval={{
+          rpcId: 2,
+          params: {
+            kind: "tool",
+            tool: "edit",
+            diff: longDiff,
+            cwd: "/repo",
+          },
+          resolve: () => {},
+        }}
+        onAnswer={(d) => calls.push(d)}
+      />
+    ));
+    await Bun.sleep(10);
+
+    const allowBtn = Array.from(root.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim() === "Allow once",
+    ) as HTMLButtonElement;
+    expect(allowBtn.disabled).toBe(true);
+    allowBtn.click();
+    expect(calls.length).toBe(0);
+
+    const markBtn = Array.from(root.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim() === "Mark reviewed",
+    ) as HTMLButtonElement;
+    markBtn.click();
+    await Bun.sleep(10);
+    expect(allowBtn.disabled).toBe(false);
+    allowBtn.click();
+    expect(calls).toEqual(["allow"]);
+  });
 });
 
 describe("Composer", () => {

@@ -4,14 +4,23 @@ import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
 import { resolveToolPresenter } from "./tool-registry";
 
+const OUTPUT_PREVIEW_CHARS = 16_000;
+
 export function ToolCard(props: { tool: ToolCallView }) {
   const presenter = createMemo(() => resolveToolPresenter(props.tool.name));
   const diffProps = createMemo(() => presenter().extractDiff?.(props.tool) ?? null);
   const [open, setOpen] = createSignal(
     props.tool.status === "error" || props.tool.status === "denied",
   );
+  const [showFullOutput, setShowFullOutput] = createSignal(false);
 
-  const bodyText = createMemo(() => props.tool.resultText ?? props.tool.output ?? "");
+  const rawBodyText = createMemo(() => props.tool.resultText ?? props.tool.output ?? "");
+  const isTruncatedOutput = createMemo(
+    () => !showFullOutput() && rawBodyText().length > OUTPUT_PREVIEW_CHARS,
+  );
+  const bodyText = createMemo(() =>
+    isTruncatedOutput() ? rawBodyText().slice(0, OUTPUT_PREVIEW_CHARS) : rawBodyText(),
+  );
 
   return (
     <Collapsible open={open()} onOpenChange={setOpen} class="collapsible-card" data-component="tool-card">
@@ -48,6 +57,16 @@ export function ToolCard(props: { tool: ToolCallView }) {
           <pre class="tool-pre" style={props.tool.isError ? { color: "var(--danger)" } : undefined}>
             {bodyText()}
           </pre>
+          <Show when={isTruncatedOutput()}>
+            <button
+              type="button"
+              class="btn btn-sm"
+              style={{ "margin-bottom": "8px" }}
+              onClick={() => setShowFullOutput(true)}
+            >
+              Show full output ({rawBodyText().length} chars)
+            </button>
+          </Show>
         </Show>
 
         <Show when={props.tool.images && props.tool.images.length > 0}>
