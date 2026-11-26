@@ -5,22 +5,25 @@ import { DiffView } from "./DiffView";
 
 export interface ApprovalCardProps {
   approval: PendingApproval;
-  onAnswer: (decision: ApprovalDecision, amendment?: unknown) => void;
+  onAnswer: (decision: ApprovalDecision, amendment?: unknown, reason?: string) => void;
 }
 
 /**
  * Interactive approval prompt matching mare TUI/RPC decisions (`allow`, `allow_session`,
- * `allow_amend`, `deny`, `abort`) with IME-guarded Enter/Escape shortcuts (dsh ApprovalCard.tsx).
+ * `allow_amend`, `deny`, `abort`) with optional denial reason (CodeNomad interruption-permission.tsx)
+ * and IME-guarded Enter/Escape shortcuts (dsh ApprovalCard.tsx).
  */
 export function ApprovalCard(props: ApprovalCardProps) {
   const [answered, setAnswered] = createSignal(false);
+  const [reason, setReason] = createSignal("");
   let composing = false;
   let compositionEnded = false;
 
   const submit = (decision: ApprovalDecision, amendment?: unknown) => {
     if (answered()) return;
     setAnswered(true);
-    props.onAnswer(decision, amendment);
+    const note = decision === "deny" || decision === "abort" ? reason().trim() || undefined : undefined;
+    props.onAnswer(decision, amendment, note);
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
@@ -106,6 +109,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
             <pre class="tool-pre">{JSON.stringify(p().requested_permissions, null, 2)}</pre>
           </div>
         </Show>
+
+        <input
+          type="text"
+          class="sidebar-search"
+          aria-label="Optional reason for denial"
+          placeholder="Optional reason if denying (shown to model)…"
+          disabled={answered()}
+          value={reason()}
+          onInput={(e) => setReason(e.currentTarget.value)}
+        />
       </div>
 
       <div class="approval-actions">

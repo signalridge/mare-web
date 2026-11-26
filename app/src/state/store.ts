@@ -114,6 +114,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
   const [activeSession, setActiveSession] = createSignal<LiveSession | null>(null);
   const [sessionLoading, setSessionLoading] = createSignal(false);
+  const [syncState, setSyncState] = createSignal<"idle" | "syncing" | "live" | "error">("idle");
 
   const [timeline, setTimeline] = createSignal<TimelineEntry[]>([]);
   const [busy, setBusy] = createSignal(false);
@@ -342,6 +343,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
     const myGen = ++subscribeGeneration;
     hydratingBaseline = true;
+    setSyncState("syncing");
     baselineCutSeq = snap.seq;
     subscribedEpoch = snap.session_epoch;
     bufferedEvents = [];
@@ -413,6 +415,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         setTimeline(fromItems);
         lastSeq = snap.seq;
         hydratingBaseline = false;
+        setSyncState("live");
         replayBufferedEvents();
         return;
       }
@@ -421,6 +424,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const nextEntries = buildTimelineFromBaseline(rawEntries, activeItems);
       lastSeq = snap.seq;
       hydratingBaseline = false;
+      setSyncState("live");
 
       // Apply buffered events with offset validation
       bufferedEvents.sort((a, b) => a.seq - b.seq);
@@ -443,6 +447,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
     } catch (err) {
       hydratingBaseline = false;
+      setSyncState("error");
       if (err instanceof RpcCallError && err.rpcCode === "baseline.stale") {
         const sid = activeSession()?.session_id;
         if (sid && myGen === subscribeGeneration) {
@@ -817,12 +822,21 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     await rpc.call("commands.run", { line: `/permission ${preset}` });
   }
 
-  function answerApproval(rpcId: RequestId, decision: ApprovalDecision, amendment?: unknown): void {
+  function answerApproval(
+    rpcId: RequestId,
+    decision: ApprovalDecision,
+    amendment?: unknown,
+    reason?: string,
+  ): void {
     const target = pendingApprovals().find((a) => a.rpcId === rpcId);
     if (!target) return;
+    const trimmedReason = reason?.trim();
     target.resolve({
       decision,
       ...(decision === "allow_amend" && amendment !== undefined ? { amendment } : {}),
+      ...((decision === "deny" || decision === "abort") && trimmedReason
+        ? { reason: trimmedReason }
+        : {}),
     });
   }
 
@@ -835,6 +849,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     sessions,
     activeSession,
     sessionLoading,
+    syncState,
     timeline,
     busy,
     activeTurnId,
@@ -853,6 +868,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     start: () => rpc.start(),
     stop: () => rpc.stop(),
     reconnect: () => rpc.reconnect(),
+    probeOrReconnect: () => rpc.probeOrReconnect(),
     setNetworkAvailable: (ok: boolean) => rpc.setNetworkAvailable(ok),
     refreshSessions,
     createSession,

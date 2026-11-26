@@ -27,6 +27,8 @@ export interface ReconnectConfig {
   backoffBaseMs?: number;
   backoffFactor?: number;
   backoffMaxMs?: number;
+  stableResetMs?: number;
+  probeTimeoutMs?: number;
 }
 
 export type CallbackHandler<P = any, R = any> = (
@@ -40,6 +42,7 @@ export interface RpcClientOptions {
   capabilities?: ClientCapabilities;
   socketFactory?: WebSocketFactory;
   probeAuth?: () => Promise<boolean>;
+  probeConnection?: () => Promise<void>;
   reconnect?: ReconnectConfig;
   onStateChange?: (state: ConnectionState, detail?: string) => void;
   onConnected?: (init: InitializeResult) => void;
@@ -110,6 +113,8 @@ export class MareRpcClient {
   private readonly backoffBaseMs: number;
   private readonly backoffFactor: number;
   private readonly backoffMaxMs: number;
+  private readonly stableResetMs: number;
+  private readonly probeTimeoutMs: number;
 
   private ws: WebSocketLike | null = null;
   private initialized = false;
@@ -122,6 +127,8 @@ export class MareRpcClient {
   private loopAbort: AbortController | null = null;
   private retryAbort: AbortController | null = null;
   private generationAbort: AbortController | null = null;
+  private stableTimer: ReturnType<typeof setTimeout> | null = null;
+  private probing: Promise<boolean> | null = null;
 
   private pending = new Map<
     RequestId,
@@ -145,6 +152,8 @@ export class MareRpcClient {
     this.backoffBaseMs = options.reconnect?.backoffBaseMs ?? 500;
     this.backoffFactor = options.reconnect?.backoffFactor ?? 2;
     this.backoffMaxMs = options.reconnect?.backoffMaxMs ?? 10_000;
+    this.stableResetMs = options.reconnect?.stableResetMs ?? 5_000;
+    this.probeTimeoutMs = options.reconnect?.probeTimeoutMs ?? 2_500;
   }
 
   getState(): ConnectionState {
@@ -181,15 +190,61 @@ export class MareRpcClient {
     this.retryAbort?.abort();
   }
 
+  /**
+   * Probe an established socket on foreground/network events before replacing it
+   * (T3 Code 09_connection-runtime.md: probe-before-reconnect).
+   */
+  async probeOrReconnect(): Promise<boolean> {
+    if (!this.running) return false;
+    if (!this.ws || !this.initialized) {
+      if (this.state !== "auth_required") {
+        this.retryAbort?.abort();
+      }
+      return false;
+    }
+    if (this.probing) return this.probing;
+    const gen = this.generation;
+    const runProbe = async (): Promise<boolean> => {
+      try {
+        const probeCall = this.options.probeConnection
+          ? this.options.probeConnection()
+          : this.call("status.get", {});
+        await Promise.race([
+          probeCall,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("connection probe timed out")), this.probeTimeoutMs),
+          ),
+        ]);
+        return true;
+      } catch {
+        if (this.running && gen === this.generation) {
+          this.reconnect();
+        }
+        return false;
+      } finally {
+        this.probing = null;
+      }
+    };
+    this.probing = runProbe();
+    return this.probing;
+  }
+
   setNetworkAvailable(available: boolean): void {
     if (this.networkAvailable === available) return;
     this.networkAvailable = available;
-    this.attempt = 0;
     if (!this.running) return;
     if (!available) {
+      if (this.initialized) {
+        // OS offline signals can be false on loopback (T3 09_connection-runtime.md); probe first.
+        void this.probeOrReconnect();
+        return;
+      }
       this.setState("disconnected", "offline");
       this.generationAbort?.abort();
+    } else if (this.initialized) {
+      void this.probeOrReconnect();
     } else {
+      this.attempt = 0;
       this.setState("reconnecting");
       this.retryAbort?.abort();
     }
@@ -266,6 +321,10 @@ export class MareRpcClient {
   }
 
   private closeCurrentSocket(): void {
+    if (this.stableTimer) {
+      clearTimeout(this.stableTimer);
+      this.stableTimer = null;
+    }
     const ws = this.ws;
     this.ws = null;
     this.initialized = false;
@@ -416,7 +475,13 @@ export class MareRpcClient {
           });
           if (settled || gen !== this.generation || genAc.signal.aborted) return;
           this.initialized = true;
-          this.attempt = 0;
+          // Reset backoff only once the connection stays healthy (T3 supervisor.ts BACKOFF_RESET_AFTER_MS).
+          if (this.stableTimer) clearTimeout(this.stableTimer);
+          this.stableTimer = setTimeout(() => {
+            if (this.running && gen === this.generation && this.initialized) {
+              this.attempt = 0;
+            }
+          }, this.stableResetMs);
           this.setState("connected");
           try {
             this.options.onConnected?.(init);

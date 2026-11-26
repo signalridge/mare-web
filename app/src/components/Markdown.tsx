@@ -1,7 +1,9 @@
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { marked, type Token, type Tokens } from "marked";
-import type { ThemedToken } from "shiki";
+import type { ThemedToken } from "shiki/core";
 import { highlightCodeTokens } from "../lib/highlight";
+
+const STREAMING_RENDER_INTERVAL_MS = 80;
 
 function isSafeHref(href: string | undefined | null): string | null {
   if (!href) return null;
@@ -10,7 +12,7 @@ function isSafeHref(href: string | undefined | null): string | null {
   return null;
 }
 
-function CodeBlock(props: { code: string; lang?: string }) {
+function CodeBlock(props: { code: string; lang?: string; deferHighlight?: boolean }) {
   const [tokens, setTokens] = createSignal<ThemedToken[][]>(
     props.code.split("\n").map((line) => [{ content: line, offset: 0 }]),
   );
@@ -19,6 +21,11 @@ function CodeBlock(props: { code: string; lang?: string }) {
   createEffect(() => {
     const code = props.code;
     const lang = props.lang;
+    const defer = Boolean(props.deferHighlight);
+    if (defer) {
+      setTokens(code.split("\n").map((line) => [{ content: line, offset: 0 }]));
+      return;
+    }
     let cancelled = false;
     void highlightCodeTokens(code, lang).then((res) => {
       if (!cancelled) setTokens(res);
@@ -116,10 +123,10 @@ function InlineTokens(props: { tokens?: Token[] }): JSX.Element {
   );
 }
 
-function BlockTokens(props: { tokens: Token[] }): JSX.Element {
+function BlockTokens(props: { tokens: Token[]; streaming?: boolean }): JSX.Element {
   return (
     <For each={props.tokens}>
-      {(tok) => (
+      {(tok, idx) => (
         <Switch fallback={<p>{tok.raw}</p>}>
           <Match when={tok.type === "space"}>{null}</Match>
           <Match when={tok.type === "hr"}>
@@ -144,7 +151,11 @@ function BlockTokens(props: { tokens: Token[] }): JSX.Element {
             </p>
           </Match>
           <Match when={tok.type === "code"}>
-            <CodeBlock code={(tok as Tokens.Code).text} lang={(tok as Tokens.Code).lang} />
+            <CodeBlock
+              code={(tok as Tokens.Code).text}
+              lang={(tok as Tokens.Code).lang}
+              deferHighlight={Boolean(props.streaming && idx() === props.tokens.length - 1)}
+            />
           </Match>
           <Match when={tok.type === "blockquote"}>
             <blockquote>
@@ -213,11 +224,55 @@ function BlockTokens(props: { tokens: Token[] }): JSX.Element {
   );
 }
 
-export function Markdown(props: { text: string }) {
-  const tokens = createMemo(() => marked.lexer(props.text || ""));
+/**
+ * Renders Markdown safely via `marked.lexer` tokens (no raw HTML injection).
+ * Throttles lexing and defers trailing code-block Shiki highlighting during active streaming
+ * (CodeNomad `components/markdown.tsx` pattern).
+ */
+export function Markdown(props: { text: string; streaming?: boolean }) {
+  const [settledText, setSettledText] = createSignal(props.text || "");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastRenderedAt = 0;
+
+  createEffect(() => {
+    const raw = props.text || "";
+    const streaming = Boolean(props.streaming);
+    if (!streaming) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      setSettledText(raw);
+      lastRenderedAt = Date.now();
+      return;
+    }
+    const elapsed = Date.now() - lastRenderedAt;
+    if (elapsed >= STREAMING_RENDER_INTERVAL_MS) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      setSettledText(raw);
+      lastRenderedAt = Date.now();
+      return;
+    }
+    if (!timer) {
+      timer = setTimeout(() => {
+        timer = undefined;
+        setSettledText(props.text || "");
+        lastRenderedAt = Date.now();
+      }, STREAMING_RENDER_INTERVAL_MS - elapsed);
+    }
+  });
+
+  onCleanup(() => {
+    if (timer) clearTimeout(timer);
+  });
+
+  const tokens = createMemo(() => marked.lexer(settledText()));
   return (
     <div class="md-root" data-component="markdown">
-      <BlockTokens tokens={tokens()} />
+      <BlockTokens tokens={tokens()} streaming={props.streaming} />
     </div>
   );
 }

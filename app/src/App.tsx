@@ -21,11 +21,18 @@ export function App(props: AppProps) {
     store.start();
     const onOnline = () => store.setNetworkAvailable(true);
     const onOffline = () => store.setNetworkAvailable(false);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void store.probeOrReconnect();
+      }
+    };
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    document.addEventListener("visibilitychange", onVisibility);
     onCleanup(() => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      document.removeEventListener("visibilitychange", onVisibility);
       if (!props.store) store.stop();
     });
   });
@@ -125,6 +132,12 @@ export function App(props: AppProps) {
           </div>
 
           <div class="topbar-right">
+            <Show when={store.connectionState() === "connected" && store.syncState() === "syncing"}>
+              <span class="conn-badge">Syncing session…</span>
+            </Show>
+            <Show when={store.connectionState() === "connected" && store.syncState() === "error"}>
+              <span class="conn-badge" style={{ color: "var(--warning)" }}>Sync error</span>
+            </Show>
             <span class="conn-badge">
               <span class={`status-dot dot-${store.connectionState()}`} />
               <span>{connLabel()}</span>
@@ -167,8 +180,8 @@ export function App(props: AppProps) {
           {(approval) => (
             <ApprovalCard
               approval={approval()}
-              onAnswer={(decision, amendment) =>
-                store.answerApproval(approval().rpcId, decision, amendment)
+              onAnswer={(decision, amendment, reason) =>
+                store.answerApproval(approval().rpcId, decision, amendment, reason)
               }
             />
           )}

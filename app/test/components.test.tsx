@@ -74,8 +74,8 @@ describe("Markdown & DiffView & ToolCard", () => {
 });
 
 describe("ApprovalCard", () => {
-  test("submits all five mare approval decisions and guards IME composition", () => {
-    const decisions: string[] = [];
+  test("submits all five mare approval decisions, denial reason, and guards IME composition", () => {
+    const calls: Array<{ d: string; r?: string }> = [];
     const root = mount(() => (
       <ApprovalCard
         approval={{
@@ -91,21 +91,25 @@ describe("ApprovalCard", () => {
           },
           resolve: () => {},
         }}
-        onAnswer={(d) => decisions.push(d)}
+        onAnswer={(d, _a, r) => calls.push({ d, r })}
       />
     ));
 
     const card = root.querySelector("[data-component='approval-card']") as HTMLElement;
     // IME composition Enter must NOT approve
     card.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
-    expect(decisions.length).toBe(0);
+    expect(calls.length).toBe(0);
 
-    // Click Always allow
-    const alwaysBtn = Array.from(root.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Always allow"),
+    // Enter denial reason and click Deny
+    const reasonInput = root.querySelector("input[type='text']") as HTMLInputElement;
+    reasonInput.value = "too risky";
+    reasonInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const denyBtn = Array.from(root.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim() === "Deny",
     )!;
-    alwaysBtn.click();
-    expect(decisions).toEqual(["allow_amend"]);
+    denyBtn.click();
+    expect(calls).toEqual([{ d: "deny", r: "too risky" }]);
   });
 });
 

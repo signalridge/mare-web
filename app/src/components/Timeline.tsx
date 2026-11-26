@@ -51,7 +51,10 @@ function AssistantEntry(props: { entry: Extract<TimelineEntry, { kind: "assistan
               />
             </Match>
             <Match when={blk.type === "text"}>
-              <Markdown text={(blk as Extract<AssistantBlock, { type: "text" }>).text} />
+              <Markdown
+                text={(blk as Extract<AssistantBlock, { type: "text" }>).text}
+                streaming={props.entry.streaming}
+              />
             </Match>
             <Match when={blk.type === "tool_call"}>
               <ToolCard tool={blk as Extract<AssistantBlock, { type: "tool_call" }>} />

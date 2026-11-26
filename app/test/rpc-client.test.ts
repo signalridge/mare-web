@@ -253,4 +253,51 @@ describe("MareRpcClient", () => {
 
     client.stop();
   });
+
+  test("probeOrReconnect keeps healthy socket and replaces timed-out socket", async () => {
+    const sockets: MockWebSocket[] = [];
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      reconnect: { probeTimeoutMs: 25, backoffBaseMs: 10 },
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      probeAuth: async () => true,
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    const ws1 = sockets[0]!;
+    ws1.emitOpen();
+    await Bun.sleep(0);
+    const init1 = JSON.parse(ws1.sent[0]!);
+    ws1.emitMessage({
+      jsonrpc: "2.0",
+      id: init1.id,
+      result: {
+        protocol_version: "3.0",
+        server: { name: "mare", version: "1.0.0" },
+        capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+      },
+    });
+    await Bun.sleep(0);
+
+    // Healthy probe keeps ws1
+    const healthyPromise = client.probeOrReconnect();
+    const probeReq = JSON.parse(ws1.sent[1]!);
+    expect(probeReq.method).toBe("status.get");
+    ws1.emitMessage({ jsonrpc: "2.0", id: probeReq.id, result: { state: "idle", message: "", cwd: "/", seq: 1 } });
+    expect(await healthyPromise).toBe(true);
+    expect(sockets.length).toBe(1);
+
+    // Unanswered probe times out and replaces ws1
+    const deadResult = await client.probeOrReconnect();
+    expect(deadResult).toBe(false);
+    await Bun.sleep(30);
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
+
+    client.stop();
+  });
 });
