@@ -1,13 +1,40 @@
 import { Dialog } from "@kobalte/core/dialog";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { ModelInfo, StatusSnapshot, UiStatusParams, UsageSnapshot } from "../rpc/types";
+import type {
+  ModelInfo,
+  PermissionPresetEntry,
+  StatusSnapshot,
+  UiStatusParams,
+  UsageSnapshot,
+} from "../rpc/types";
 import type { PermissionState } from "../state/store";
 
-const PRESET_OPTIONS = [
-  { id: "read-only", label: "READ", desc: "Read-only sandbox; file writes and commands ask first" },
-  { id: "auto", label: "AUTO", desc: "Workspace writable; asks before leaving sandbox" },
-  { id: "full-access", label: "FULL", desc: "No sandbox; dangerous commands still ask" },
+const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
+  {
+    name: "read-only",
+    label: "READ",
+    desc: "Read-only sandbox; file writes and commands ask first",
+    like: "read-only",
+    level: "read",
+    current: false,
+  },
+  {
+    name: "auto",
+    label: "AUTO",
+    desc: "Workspace writable; asks before leaving sandbox",
+    like: "auto",
+    level: "auto",
+    current: false,
+  },
+  {
+    name: "full-access",
+    label: "FULL",
+    desc: "No sandbox; dangerous commands still ask",
+    like: "full-access",
+    level: "full",
+    current: false,
+  },
 ];
 
 function formatCompactNum(n: number): string {
@@ -22,6 +49,7 @@ export interface StatusBarProps {
   effort: string | null;
   usage: UsageSnapshot | null;
   permission: PermissionState;
+  permissionPresets?: PermissionPresetEntry[];
   statusSegments?: UiStatusParams[];
   hostStatus: StatusSnapshot | null;
   busy: boolean;
@@ -74,11 +102,18 @@ export function StatusBar(props: StatusBarProps) {
 
   const permBadge = createMemo(() => {
     const p = props.permission.preset;
-    if (p === "read-only") return { label: "READ", color: "var(--accent)" };
-    if (p === "full-access") return { label: "FULL", color: "var(--danger)" };
-    if (p === "auto") return { label: "AUTO", color: "var(--success)" };
+    const like = props.permission.like || p;
+    if (like === "read-only") return { label: props.permission.label || "READ", color: "var(--accent)" };
+    if (like === "full-access") return { label: props.permission.label || "FULL", color: "var(--danger)" };
+    if (like === "auto") return { label: props.permission.label || "AUTO", color: "var(--success)" };
     return { label: props.permission.label || p.toUpperCase(), color: "var(--warning)" };
   });
+
+  const presetOptions = createMemo(() =>
+    props.permissionPresets && props.permissionPresets.length > 0
+      ? props.permissionPresets
+      : FALLBACK_PRESET_OPTIONS,
+  );
 
   return (
     <>
@@ -257,18 +292,18 @@ export function StatusBar(props: StatusBarProps) {
                 </button>
               </div>
               <div class="dialog-body">
-                <For each={PRESET_OPTIONS}>
+                <For each={presetOptions()}>
                   {(opt) => (
                     <button
                       type="button"
-                      class={`session-item ${props.permission.preset === opt.id ? "active" : ""}`}
+                      class={`session-item ${props.permission.preset === opt.name ? "active" : ""}`}
                       onClick={async () => {
-                        await props.onSelectPermission(opt.id);
+                        await props.onSelectPermission(opt.name);
                         setPermOpen(false);
                       }}
                     >
                       <div class="session-item-title">
-                        {opt.label} · {opt.id}
+                        {opt.label} · {opt.name}
                       </div>
                       <div class="session-item-meta">{opt.desc}</div>
                     </button>

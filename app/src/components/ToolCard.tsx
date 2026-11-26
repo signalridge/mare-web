@@ -21,6 +21,27 @@ export function ToolCard(props: { tool: ToolCallView }) {
   const bodyText = createMemo(() =>
     isTruncatedOutput() ? rawBodyText().slice(0, OUTPUT_PREVIEW_CHARS) : rawBodyText(),
   );
+  const extraDetails = createMemo(() => {
+    const d = props.tool.details;
+    if (!d || typeof d !== "object") return "";
+    const diff = diffProps();
+    const entries = Object.entries(d).filter(
+      ([k]) => !(diff && (k === "diff" || k === "old" || k === "new")),
+    );
+    if (entries.length === 0) return "";
+    return JSON.stringify(Object.fromEntries(entries), null, 2);
+  });
+  const hasArguments = createMemo(
+    () => Boolean(props.tool.arguments && Object.keys(props.tool.arguments).length > 0),
+  );
+  const hasAnyBody = createMemo(
+    () =>
+      hasArguments() ||
+      Boolean(diffProps()) ||
+      Boolean(bodyText()) ||
+      Boolean(extraDetails()) ||
+      Boolean(props.tool.images && props.tool.images.length > 0),
+  );
 
   return (
     <Collapsible open={open()} onOpenChange={setOpen} class="collapsible-card" data-component="tool-card">
@@ -34,7 +55,7 @@ export function ToolCard(props: { tool: ToolCallView }) {
         </span>
       </Collapsible.Trigger>
       <Collapsible.Content class="collapsible-body">
-        <Show when={props.tool.arguments && Object.keys(props.tool.arguments).length > 0}>
+        <Show when={hasArguments()}>
           <div class="tool-section-label">Arguments</div>
           <pre class="tool-pre">
             {typeof props.tool.arguments?.command === "string"
@@ -69,6 +90,11 @@ export function ToolCard(props: { tool: ToolCallView }) {
           </Show>
         </Show>
 
+        <Show when={extraDetails()}>
+          <div class="tool-section-label">Details</div>
+          <pre class="tool-pre">{extraDetails()}</pre>
+        </Show>
+
         <Show when={props.tool.images && props.tool.images.length > 0}>
           <div class="tool-section-label">Images</div>
           <For each={props.tool.images}>
@@ -82,6 +108,10 @@ export function ToolCard(props: { tool: ToolCallView }) {
               </Show>
             )}
           </For>
+        </Show>
+
+        <Show when={!hasAnyBody()}>
+          <div style={{ color: "var(--text-dim)", "font-size": "12px" }}>No arguments or output</div>
         </Show>
       </Collapsible.Content>
     </Collapsible>

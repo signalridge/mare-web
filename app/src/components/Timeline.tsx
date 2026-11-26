@@ -130,7 +130,7 @@ function AssistantEntry(props: {
   );
 }
 
-function TimelineEntryView(props: {
+export function TimelineEntryView(props: {
   entry: TimelineEntry;
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
@@ -221,7 +221,51 @@ function TimelineEntryView(props: {
           );
         })()}
       </Match>
+      <Match when={props.entry.kind === "custom"}>
+        <CustomEntryCard entry={props.entry as Extract<TimelineEntry, { kind: "custom" }>} />
+      </Match>
     </Switch>
+  );
+}
+
+function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom" }> }) {
+  const [open, setOpen] = createSignal(!props.entry.text && props.entry.data !== undefined);
+  const dataJson = () => {
+    if (props.entry.data === undefined) return "";
+    try {
+      return JSON.stringify(props.entry.data, null, 2);
+    } catch {
+      return String(props.entry.data);
+    }
+  };
+  const heading = () => props.entry.title || props.entry.customType || "Custom entry";
+
+  return (
+    <div class="notice-card" data-component="custom-entry-card">
+      <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>
+        <div style={{ display: "flex", "align-items": "center", gap: "8px", "min-width": 0 }}>
+          <strong>{heading()}</strong>
+          <Show when={props.entry.customType && props.entry.customType !== heading()}>
+            <span class="overlay-kbd">{props.entry.customType}</span>
+          </Show>
+        </div>
+        <Show when={dataJson()}>
+          <button type="button" class="btn btn-sm" onClick={() => setOpen((v) => !v)}>
+            {open() ? "Hide data ▾" : "Show data ▸"}
+          </button>
+        </Show>
+      </div>
+      <Show when={props.entry.text}>
+        <div style={{ "margin-top": "4px", color: "var(--text-muted)", "white-space": "pre-wrap" }}>
+          {props.entry.text}
+        </div>
+      </Show>
+      <Show when={open() && dataJson()}>
+        <pre class="tool-pre" style={{ "margin-top": "8px", "margin-bottom": "0" }}>
+          {dataJson()}
+        </pre>
+      </Show>
+    </div>
   );
 }
 

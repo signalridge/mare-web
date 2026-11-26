@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import type { KeymapActionInfo, KeymapSnapshot, UiOverlayParams } from "../rpc/types";
 import { keyboardEventToMareKey } from "./keymap";
@@ -25,17 +25,24 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
       return;
     }
     queueMicrotask(() => backdropRef?.focus());
+    const onDocKeyDown = (e: KeyboardEvent) => {
+      if (backdropRef && e.target instanceof Node && backdropRef.contains(e.target)) return;
+      handleKeyDown(e);
+    };
+    document.addEventListener("keydown", onDocKeyDown);
     if (!ov.context || !props.onGetKeymap) {
       setKeymap(null);
+      onCleanup(() => document.removeEventListener("keydown", onDocKeyDown));
       return;
     }
     let cancelled = false;
     void props.onGetKeymap(ov.context).then((km) => {
       if (!cancelled) setKeymap(km);
     });
-    return () => {
+    onCleanup(() => {
       cancelled = true;
-    };
+      document.removeEventListener("keydown", onDocKeyDown);
+    });
   });
 
   const contextActions = createMemo<KeymapActionInfo[]>(() => {
@@ -68,10 +75,15 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     if (!ov) return;
     const key = keyboardEventToMareKey(e);
     if (!key) return;
-    if (props.onCallKeymap && props.uiResponder !== false) {
+    if (key === "esc" && !ov.context) {
+      e.preventDefault();
+      props.onClose();
+      return;
+    }
+    if (ov.context && props.onCallKeymap && props.uiResponder !== false) {
       e.preventDefault();
       void props.onCallKeymap({
-        context: ov.context ?? undefined,
+        context: ov.context,
         key,
       }).then((handled) => {
         if (!handled && key === "esc") {
@@ -90,7 +102,10 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     <Show when={active()}>
       {(ov) => (
         <div
-          ref={backdropRef}
+          ref={(el) => {
+            backdropRef = el;
+            queueMicrotask(() => el.focus());
+          }}
           class="overlay-backdrop"
           data-component="overlay-surface"
           role="dialog"

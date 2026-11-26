@@ -1,5 +1,5 @@
 .mare-node-root {
-  font-family: var(--font-mono, "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--font-mono, "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, "Symbols Nerd Font Mono", monospace);
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--mare-text, var(--text, #e6edf3));

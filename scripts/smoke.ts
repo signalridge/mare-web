@@ -88,17 +88,16 @@ try {
     throw new Error(`Unexpected faux/echo turn result: ${JSON.stringify(waitRes)}`);
   }
 
-  const permEventsBefore = events.filter(
-    (e) => e.method === "event" && e.params?.type === "permission/changed",
-  ).length;
-  await call("commands.run", { line: "/permission read-only" });
-  await Bun.sleep(100);
-  const permEventsAfter = events.filter(
-    (e) => e.method === "event" && e.params?.type === "permission/changed",
-  );
-  if (permEventsAfter.length <= permEventsBefore) {
-    throw new Error("Expected permission/changed event after /permission read-only");
+  const listPermRes = await call("permissions.list", { session_id: sid });
+  if (!Array.isArray(listPermRes.data) || !listPermRes.data.some((p: any) => p.name === "read-only")) {
+    throw new Error(`Expected read-only in permissions.list: ${JSON.stringify(listPermRes)}`);
   }
+  const setPermRes = await call("permissions.set", { session_id: sid, name: "read-only" });
+  const getPermRes = await call("permissions.get", { session_id: sid });
+  if (setPermRes.preset !== "read-only" || getPermRes.preset !== "read-only") {
+    throw new Error(`Unexpected permissions.set/get result: ${JSON.stringify({ setPermRes, getPermRes })}`);
+  }
+  await call("commands.run", { line: "/help", session_id: sid });
 
   const listRes = await call("session.list", {});
   if (!listRes.data.some((s: any) => s.session_id === sid)) {
@@ -107,7 +106,7 @@ try {
 
   ws.close();
   console.log(
-    "[smoke] RPC 3.0 initialize -> session.create -> agent.prompt -> streaming -> /permission ok",
+    "[smoke] RPC 3.0 initialize -> session.create -> agent.prompt -> streaming -> permissions.{list,set,get} -> commands.run(session_id) ok",
   );
 } finally {
   harness.cleanup();

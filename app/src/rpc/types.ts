@@ -489,3 +489,24 @@ export interface UiNotifyParams {
   text: string;
   level?: "info" | "success" | "warning" | "error" | string | null;
 }
+
+export interface PermissionPresetEntry {
+  name: string;
+  label: string;
+  desc: string;
+  like: "read-only" | "auto" | "full-access" | string;
+  level: string;
+  current: boolean;
+}
+
+export interface PermissionStateSnapshot {
+  preset: string;
+  label: string;
+  partial: boolean;
+  level?: string;
+  like?: "read-only" | "auto" | "full-access" | string;
+  desc?: string;
+  rules?: Array<Record<string, unknown>>;
+  grants?: PermissionProfile;
+  policy_revision?: number;
+}

@@ -74,6 +74,8 @@ export function App(props: AppProps) {
         return "Reconnecting…";
       case "auth_required":
         return "Login required";
+      case "incompatible":
+        return "Incompatible version";
       case "disconnected":
         return "Disconnected";
     }
@@ -190,6 +192,22 @@ export function App(props: AppProps) {
           </div>
         </Show>
 
+        <Show when={store.connectionState() === "incompatible"}>
+          <div class="auth-banner" role="alert" data-component="version-banner">
+            <div>
+              <strong>Incompatible mare RPC protocol version.</strong> Please upgrade{" "}
+              <code>mare</code> or <code>mare-web</code>.
+              <Show when={store.connectionDetail()}>
+                {" "}
+                <span style={{ color: "var(--text-muted)" }}>({store.connectionDetail()})</span>
+              </Show>
+            </div>
+            <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
+              Retry
+            </button>
+          </div>
+        </Show>
+
         <Show when={store.connectionState() === "disconnected" || store.connectionState() === "reconnecting"}>
           <div class="auth-banner" role="status">
             <div>
@@ -253,6 +271,7 @@ export function App(props: AppProps) {
             effort={store.currentEffort()}
             usage={store.usage()}
             permission={store.permission()}
+            permissionPresets={store.permissionPresets()}
             statusSegments={store.statusSegments()}
             hostStatus={store.hostStatus()}
             busy={store.busy()}

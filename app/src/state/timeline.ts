@@ -80,6 +80,14 @@ export type TimelineEntry =
       id: string;
       text: string;
       node?: WireNode;
+    }
+  | {
+      kind: "custom";
+      id: string;
+      customType?: string;
+      title?: string;
+      text?: string;
+      data?: unknown;
     };
 
 const encoder = new TextEncoder();
@@ -267,20 +275,55 @@ function normalizeJournalEntries(rawEntries: unknown[]): TimelineEntry[] {
         tokensBefore: typeof raw.tokens_before === "number" ? raw.tokens_before : undefined,
         tokensAfter: typeof raw.tokens_after === "number" ? raw.tokens_after : undefined,
       });
-    } else if (raw.type === "custom" && raw.display !== false) {
-      const data = raw.data as Record<string, unknown> | undefined;
-      if (raw.custom_type === "ui/card" && data && typeof data.markdown === "string") {
-        entries.push({
-          kind: "notice",
-          id: entryId,
-          level: "info",
-          title: typeof data.title === "string" ? data.title : undefined,
-          text: data.markdown,
-        });
-      }
+    } else if (raw.type === "custom") {
+      const entry = customEntryToTimelineEntry(entryId, raw);
+      if (entry) entries.push(entry);
     }
   }
   return entries;
+}
+
+function customEntryToTimelineEntry(
+  id: string,
+  raw: Record<string, unknown>,
+): TimelineEntry | null {
+  if (raw.display === false) return null;
+  const customType = typeof raw.custom_type === "string" ? raw.custom_type : undefined;
+  const data = raw.data;
+  const dataRec =
+    data && typeof data === "object" && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : undefined;
+  if (customType === "ui/card" && dataRec && typeof dataRec.markdown === "string") {
+    return {
+      kind: "notice",
+      id,
+      level: "info",
+      title: typeof dataRec.title === "string" ? dataRec.title : undefined,
+      text: dataRec.markdown,
+    };
+  }
+  const title =
+    typeof raw.title === "string"
+      ? raw.title
+      : typeof dataRec?.title === "string"
+        ? dataRec.title
+        : customType || "Custom entry";
+  const text =
+    typeof raw.snippet === "string"
+      ? raw.snippet
+      : typeof raw.text === "string"
+        ? raw.text
+        : typeof raw.summary === "string"
+          ? raw.summary
+          : typeof dataRec?.text === "string"
+            ? dataRec.text
+            : typeof dataRec?.summary === "string"
+              ? dataRec.summary
+              : typeof dataRec?.markdown === "string"
+                ? dataRec.markdown
+                : undefined;
+  return { kind: "custom", id, customType, title, text, data };
 }
 
 export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEntry[] {
@@ -328,6 +371,9 @@ export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEnt
         id: item.item_id,
         summary: item.summary ?? "Conversation compacted",
       });
+    } else if (item.type === "custom") {
+      const entry = customEntryToTimelineEntry(item.item_id, item);
+      if (entry) entries.push(entry);
     }
   }
   return entries;
@@ -481,6 +527,11 @@ export function applyTimelineEvent(
           id: itemId,
           summary: item.summary ?? "Compacting conversation...",
         });
+      }
+    } else if (item.type === "custom") {
+      if (!entries.some((e) => e.id === itemId)) {
+        const entry = customEntryToTimelineEntry(itemId, item);
+        if (entry) entries.push(entry);
       }
     }
     return { offsetMismatch: false };
@@ -681,6 +732,16 @@ export function applyTimelineEvent(
       };
       if (idx >= 0) entries[idx] = next;
       else entries.push(next);
+    } else if (item.type === "custom") {
+      const next = customEntryToTimelineEntry(itemId, item);
+      const idx = entries.findIndex((e) => e.id === itemId);
+      if (!next) {
+        if (idx >= 0) entries.splice(idx, 1);
+      } else if (idx >= 0) {
+        entries[idx] = next;
+      } else {
+        entries.push(next);
+      }
     }
     return { offsetMismatch: false };
   }

@@ -15,6 +15,8 @@ import type {
   MarkdownPresenterInfo,
   McpElicitationParams,
   ModelInfo,
+  PermissionPresetEntry,
+  PermissionStateSnapshot,
   QueuedInput,
   RequestId,
   SessionItem,
@@ -98,6 +100,9 @@ export interface PermissionState {
   preset: string;
   label?: string;
   partial?: boolean;
+  like?: string;
+  level?: string;
+  desc?: string;
 }
 
 function cloneEntries(entries: TimelineEntry[]): TimelineEntry[] {
@@ -139,6 +144,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [usage, setUsage] = createSignal<UsageSnapshot | null>(null);
   const [commands, setCommands] = createSignal<CommandInfo[]>([]);
   const [permission, setPermission] = createSignal<PermissionState>({ preset: "auto" });
+  const [permissionPresets, setPermissionPresets] = createSignal<PermissionPresetEntry[]>([]);
   const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
   const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
   const [widgets, setWidgets] = createSignal<UiWidgetParams[]>([]);
@@ -605,10 +611,12 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
     } else if (ev.type === "permission/changed") {
       hasLivePermission = true;
-      setPermission({
-        preset: typeof data.preset === "string" ? data.preset : "auto",
-        label: typeof data.label === "string" ? data.label : undefined,
-        partial: typeof data.partial === "boolean" ? data.partial : undefined,
+      const preset = typeof data.preset === "string" ? data.preset : "auto";
+      applyPermissionSnapshot({
+        preset,
+        label: typeof data.label === "string" ? data.label : preset.toUpperCase(),
+        partial: typeof data.partial === "boolean" ? data.partial : false,
+        like: typeof data.like === "string" ? data.like : undefined,
       });
     } else if (ev.type === "usage/changed") {
       const sid = activeSession()?.session_id;
@@ -658,7 +666,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     if (res?.mode === "live") {
       if (activeSession()?.session_id !== sessionId) return;
       if (typeof res.session_epoch === "string") subscribedEpoch = res.session_epoch;
-      if (typeof res.seq === "number") lastSeq = res.seq;
+      if (typeof res.seq === "number" && lastSeq === null) {
+        // In mare `live` subscriptions, `seq` is the next sequence number to be emitted.
+        lastSeq = res.seq > 0 ? res.seq - 1 : null;
+      }
       if (resetCursor || timeline().length === 0) {
         const itemsRes = await rpc.call<{ data: SessionItem[] }>("session.list_items", {
           session_id: sessionId,
@@ -710,7 +721,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       attachSessionUi(session.session_id),
       refreshModelAndUsage(session.session_id),
       refreshAgentState(session.session_id),
-      refreshPermissionFallback(session.session_id),
+      refreshPermissions(session.session_id, session.session_epoch),
     ]);
   }
 
@@ -839,13 +850,45 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
-  async function refreshPermissionFallback(sessionId: string): Promise<void> {
+  function applyPermissionSnapshot(res: PermissionStateSnapshot): void {
+    setPermission({
+      preset: res.preset,
+      label: res.label,
+      partial: res.partial,
+      like: res.like,
+      level: res.level,
+      desc: res.desc,
+    });
+    setPermissionPresets((prev) =>
+      prev.length > 0 ? prev.map((p) => ({ ...p, current: p.name === res.preset })) : prev,
+    );
+  }
+
+  async function refreshPermissions(sessionId: string, expectedEpoch?: string): Promise<void> {
+    const params = expectedEpoch
+      ? { session_id: sessionId, expected_epoch: expectedEpoch }
+      : { session_id: sessionId };
+    const [getRes, listRes] = await Promise.allSettled([
+      rpc.call<PermissionStateSnapshot>("permissions.get", params),
+      rpc.call<{ data: PermissionPresetEntry[] }>("permissions.list", params),
+    ]);
+    if (activeSession()?.session_id !== sessionId) return;
+    if (listRes.status === "fulfilled" && Array.isArray(listRes.value?.data)) {
+      setPermissionPresets(listRes.value.data);
+    }
+    if (getRes.status === "fulfilled" && getRes.value?.preset) {
+      if (!hasLivePermission) {
+        applyPermissionSnapshot(getRes.value);
+      }
+      return;
+    }
+    // Fallback for hosts before permissions.{get,list} RPCs exist.
     try {
       const opts = await rpc.call<Record<string, unknown>>("options.get", {
         session_id: sessionId,
         keys: ["plugins.permissions.preset"],
       });
-      if (hasLivePermission) return;
+      if (hasLivePermission || activeSession()?.session_id !== sessionId) return;
       if (typeof opts["plugins.permissions.preset"] === "string") {
         setPermission((p) => ({ ...p, preset: opts["plugins.permissions.preset"] as string }));
         return;
@@ -853,7 +896,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const cfg = await rpc.call<{
         options?: Record<string, { effective?: unknown }>;
       }>("config.describe", { keys: ["plugins.permissions.preset"] });
-      if (hasLivePermission) return;
+      if (hasLivePermission || activeSession()?.session_id !== sessionId) return;
       const eff = cfg?.options?.["plugins.permissions.preset"]?.effective;
       if (typeof eff === "string") {
         setPermission((p) => ({ ...p, preset: eff }));
@@ -960,7 +1003,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     if (!trimmed) return;
 
     if (trimmed.startsWith("/") && mode === "prompt") {
-      const res = await rpc.call<{ result?: unknown }>("commands.run", { line: trimmed });
+      const res = await rpc.call<{ result?: unknown }>("commands.run", {
+        line: trimmed,
+        session_id: s.session_id,
+      });
       if (res?.result !== undefined && res.result !== null) {
         pushToast(typeof res.result === "string" ? res.result : JSON.stringify(res.result), "info");
       }
@@ -1043,7 +1089,18 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function selectPermissionPreset(preset: string): Promise<void> {
-    await rpc.call("commands.run", { line: `/permission ${preset}` });
+    const s = activeSession();
+    if (!s) throw new Error("No active session");
+    const res = await rpc.call<PermissionStateSnapshot>("permissions.set", {
+      session_id: s.session_id,
+      expected_epoch: s.session_epoch,
+      name: preset,
+      confirm: true,
+    });
+    if (res && typeof res.preset === "string") {
+      hasLivePermission = true;
+      applyPermissionSnapshot(res);
+    }
   }
 
   function answerApproval(
@@ -1204,6 +1261,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     usage,
     commands,
     permission,
+    permissionPresets,
     hostStatus,
     theme,
     widgets,

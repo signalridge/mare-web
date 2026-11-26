@@ -38,6 +38,7 @@ function runGit(cwd: string, args: string[], env: Record<string, string | undefi
 export async function startMareWebHarness(opts?: {
   fauxScript?: unknown[];
   preset?: string;
+  extraPlugins?: Record<string, string>;
 }): Promise<MareTestHarness> {
   const mareBin = process.env.MARE_BIN || "mare";
   if (!existsSync(DIST_INDEX)) {
@@ -84,10 +85,31 @@ export async function startMareWebHarness(opts?: {
   runGit(pkgRepo, ["add", "-f", "LICENSE", "mare-plugin.toml", "plugins"], env);
   runGit(pkgRepo, ["commit", "-m", "release build"], env);
 
-  writeFileSync(
-    join(cfgDir, "init.lua"),
-    `mare.plugins.add {\n  { "file://${pkgRepo}", branch = "release" },\n}\n`,
-  );
+  const pluginSpecs = [`  { "file://${pkgRepo}", branch = "release" },`];
+  if (opts?.extraPlugins) {
+    for (const [pluginName, luaSource] of Object.entries(opts.extraPlugins)) {
+      const extraRepo = join(workDir, `extra-pkg-${pluginName}`);
+      const pDir = join(extraRepo, "plugins", pluginName);
+      mkdirSync(pDir, { recursive: true });
+      writeFileSync(
+        join(extraRepo, "mare-plugin.toml"),
+        `name = "test/${pluginName}"\nversion = "0.1.0"\nrequires = ">=1.0.0"\n`,
+      );
+      writeFileSync(
+        join(pDir, "mare-plugin.toml"),
+        `name = "${pluginName}"\nversion = "0.1.0"\ndescription = "Test helper plugin"\ncategory = "tools"\nrequires = ">=1.0.0"\nlicense = "MIT"\n`,
+      );
+      writeFileSync(join(pDir, "init.lua"), luaSource);
+      runGit(extraRepo, ["init", "-b", "release"], env);
+      runGit(extraRepo, ["config", "user.name", "smoke"], env);
+      runGit(extraRepo, ["config", "user.email", "smoke@example.com"], env);
+      runGit(extraRepo, ["add", "-A"], env);
+      runGit(extraRepo, ["commit", "-m", `plugin ${pluginName}`], env);
+      pluginSpecs.push(`  { "file://${extraRepo}", branch = "release" },`);
+    }
+  }
+
+  writeFileSync(join(cfgDir, "init.lua"), `mare.plugins.add {\n${pluginSpecs.join("\n")}\n}\n`);
 
   const syncRes = Bun.spawnSync([mareBin, "plugin", "sync"], {
     cwd: wsDir,

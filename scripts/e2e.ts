@@ -32,7 +32,56 @@ const fauxScript = [
   },
 ];
 
-const harness = await startMareWebHarness({ fauxScript, preset: "read-only" });
+const pluginSurfaceScript = `return {
+  name = "e2e-surface",
+  inject = { "commands" },
+  apply = function(ctx)
+    ctx.commands:register("e2e-surface", {
+      description = "Show E2E plugin surfaces",
+      run = function()
+        local ui = mare.ui
+        if ui and ui.set_widget then
+          ui.set_widget("e2e-widget", "above-editor", ui.Lines({
+            ui.Row({
+              ui.Span(" [INFO] "):hl("MareAccent"):bold(),
+              ui.Span("\u{f15b} Workspace widget · 中文状态 · \u{e0a0} main"):hl("MareAccent"):bold(),
+            }),
+            ui.Checklist({
+              { text = "Node renderer active", done = true },
+              { text = "Live plugin surface", active = true },
+            }),
+          }), 10)
+        end
+        if ui and ui.set_status then
+          ui.set_status("e2e-status", "right", ui.Span("\u{f15b} E2E"):hl("MareAccent"):bold(), 10, true)
+        end
+        if ui and ui.print then
+          ui.print(ui.Block(ui.Lines({
+            ui.Line({ ui.Span("renderer: "):hl("MareMuted"), ui.Span("@mare-web/node-renderer"):bold() }),
+            ui.Line({ ui.Span("glyph: "):hl("MareMuted"), ui.Span("\u{e0a0} Nerd Font + 中文"):hl("MareSuccess") }),
+          }), { title = "Plugin Notice", border_style = "MareBorder" }))
+        end
+        if ui and ui.overlay then
+          ui.overlay("Plugin Surface Demo", ui.Lines({
+            ui.Block(ui.Lines({
+              ui.Line({ ui.Span("Widget: "):bold(), ui.Span("rendered"):hl("MareSuccess") }),
+              ui.Line({ ui.Span("Print: "):bold(), ui.Span("rendered"):hl("MareSuccess") }),
+              ui.Line({ ui.Span("Theme: "):bold(), ui.Span("dynamic CSS"):hl("MareAccent") }),
+            }), { title = "Components", border_style = "MareBorder" }),
+            ui.Line({ ui.Span("Esc"):bold(), ui.Span(" close overlay"):hl("MareMuted") }),
+          }))
+        end
+      end,
+    })
+  end,
+}
+`;
+
+const harness = await startMareWebHarness({
+  fauxScript,
+  preset: "read-only",
+  extraPlugins: { "e2e-surface": pluginSurfaceScript },
+});
 const browser = await chromium.launch({ headless: true });
 
 try {
@@ -129,8 +178,48 @@ try {
     throw new Error("Expected context_disclosure message to stay hidden after session switch replay");
   }
 
-  // 6. Rotate token -> server closes WS with 4001 -> UI shows Login required & mare web url hint
-  console.log("[e2e] 6. rotating token...");
+  // 6. Exercise live plugin surfaces (W1-W7): widget, status, ui/print, overlay, Nerd font & permissions.set
+  console.log("[e2e] 6. verifying plugin widgets, status, print, overlay, Nerd Font & permissions.set...");
+  await textarea.fill("/e2e-surface");
+  await textarea.press("Enter");
+  await page.locator('[data-component="widget-area-above-editor"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.waitForFunction(
+    () =>
+      document.body.innerText.includes("Workspace widget") &&
+      document.body.innerText.includes("E2E"),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: 10_000 });
+  const fontLoaded = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return document.fonts.check('12px "Symbols Nerd Font Mono"');
+  });
+  if (!fontLoaded) {
+    throw new Error('Expected bundled "Symbols Nerd Font Mono" font to load in Chromium');
+  }
+  await page.waitForTimeout(100);
+  if (screenshotDir) {
+    await page.screenshot({ path: join(screenshotDir, "06-plugin-surfaces.png") });
+  }
+  await page.keyboard.press("Escape");
+  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
+  await page.locator(".timeline-scroll").evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await page.locator('[data-entry-kind="print"]').waitFor({ state: "visible", timeout: 10_000 });
+
+  await page.getByTitle("Switch permission preset").click();
+  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator(".dialog-content button", { hasText: "AUTO · auto" }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-component="statusbar"]')?.textContent?.includes("AUTO"),
+    null,
+    { timeout: 10_000 },
+  );
+
+  // 7. Rotate token -> server closes WS with 4001 -> UI shows Login required & mare web url hint
+  console.log("[e2e] 7. rotating token...");
   const rotateRes = Bun.spawnSync(
     [harness.mareBin, "token", "rotate", "--accept-partial", "fs_host_protect"],
     { cwd: harness.wsDir, env: harness.env, stdout: "pipe", stderr: "pipe" },

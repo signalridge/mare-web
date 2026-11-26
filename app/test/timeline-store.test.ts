@@ -347,6 +347,14 @@ describe("createMareStore baseline + callbacks", () => {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: false, queued: 0 } });
           } else if (msg.method === "options.get") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { "plugins.permissions.preset": "auto" } });
+          } else if (msg.method === "permissions.get") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { preset: "auto", label: "AUTO", partial: false, like: "auto", level: "auto", rules: [], grants: {}, policy_revision: 1 },
+            });
+          } else if (msg.method === "permissions.list") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
           } else if (msg.method === "events.subscribe") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "baseline", session_epoch: "ep1", seq: 5 } });
             ws.emit({
@@ -559,6 +567,14 @@ describe("createMareStore baseline + callbacks", () => {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: false, queued: 0 } });
           } else if (msg.method === "options.get") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { "plugins.permissions.preset": "auto" } });
+          } else if (msg.method === "permissions.get") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { preset: "auto", label: "AUTO", partial: false, like: "auto", level: "auto", rules: [], grants: {}, policy_revision: 1 },
+            });
+          } else if (msg.method === "permissions.list") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
           } else if (msg.method === "session.load") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 } });
           } else if (msg.method === "events.subscribe") {
@@ -639,6 +655,21 @@ describe("createMareStore baseline + callbacks", () => {
       expect(store.timeline()[0]?.kind === "user" ? store.timeline()[0]!.text : "").toBe("restored history");
       expect(store.widgets().some((w) => w.widget_id === "attached-w")).toBe(true);
 
+      // Verify first post-live-subscribe event at seq === subscribeResult.seq (5) is accepted
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "ui/print",
+          session_id: "s1",
+          session_epoch: "ep1",
+          seq: 5,
+          data: { text: "post-live print" },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.timeline().some((e) => e.kind === "print" && e.text === "post-live print")).toBe(true);
+
       await store.setViewportAndInvalidate({
         width: 110,
         height: 40,
@@ -666,6 +697,175 @@ describe("createMareStore baseline + callbacks", () => {
       });
       await Bun.sleep(10);
       expect((store.markdownPresentations()["doc-m1"]?.node as any)?.text).toBe("Updated mermaid node");
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("preserves non-ui/card custom journal and session items as generic custom entries (W7)", () => {
+    const fromBaseline = buildTimelineFromBaseline(
+      [
+        {
+          type: "custom",
+          entry_id: "c-hidden",
+          custom_type: "internal/trace",
+          display: false,
+          data: { secret: true },
+        },
+        {
+          type: "custom",
+          entry_id: "c-note",
+          custom_type: "plugin/metrics",
+          title: "Benchmark run",
+          snippet: "Completed in 42ms",
+          data: { duration_ms: 42, ok: true },
+        },
+      ],
+      [],
+    );
+    expect(fromBaseline.length).toBe(1);
+    expect(fromBaseline[0]).toEqual({
+      kind: "custom",
+      id: "c-note",
+      customType: "plugin/metrics",
+      title: "Benchmark run",
+      text: "Completed in 42ms",
+      data: { duration_ms: 42, ok: true },
+    });
+
+    const liveEntries: TimelineEntry[] = [];
+    applyTimelineEvent(liveEntries, {
+      seq: 1,
+      type: "item/completed",
+      session_epoch: "ep1",
+      data: {
+        item_id: "item-c1",
+        status: "completed",
+        item: {
+          item_id: "item-c1",
+          type: "custom",
+          custom_type: "workflow/summary",
+          snippet: "Stage 1 finished",
+          data: { stage: 1 },
+        },
+      },
+    });
+    expect(liveEntries.length).toBe(1);
+    expect(liveEntries[0]?.kind).toBe("custom");
+    if (liveEntries[0]?.kind === "custom") {
+      expect(liveEntries[0].customType).toBe("workflow/summary");
+      expect(liveEntries[0].text).toBe("Stage 1 finished");
+    }
+  });
+
+  test("uses permissions.{get,list,set} RPC and passes session_id to commands.run", async () => {
+    const sent: Array<{ method: string; params: any }> = [];
+    let ws!: StoreMockWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new StoreMockWs()),
+      });
+      store.start();
+      await Bun.sleep(5);
+      ws.emitOpen();
+      await Bun.sleep(5);
+
+      const responder = setInterval(() => {
+        while (ws.sent.length > 0) {
+          const msg = ws.sent.shift()!;
+          sent.push({ method: msg.method, params: msg.params });
+          if (msg.method === "initialize") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.0",
+                server: { name: "mare", version: "1.0.0" },
+                capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-perm", session_epoch: "ep-p", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+              },
+            });
+          } else if (msg.method === "permissions.get") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                preset: "read-only",
+                label: "READ",
+                partial: false,
+                like: "read-only",
+                level: "read",
+                rules: [],
+                grants: {},
+                policy_revision: 1,
+              },
+            });
+          } else if (msg.method === "permissions.list") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { name: "read-only", label: "READ", desc: "RO", like: "read-only", level: "read", current: true },
+                  { name: "auto", label: "AUTO", desc: "Auto", like: "auto", level: "auto", current: false },
+                ],
+              },
+            });
+          } else if (msg.method === "permissions.set") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                preset: msg.params.name,
+                label: "AUTO",
+                partial: false,
+                like: "auto",
+                level: "auto",
+                rules: [],
+                grants: {},
+                policy_revision: 2,
+              },
+            });
+          } else if (msg.method === "session.list" || msg.method === "llm.list_models" || msg.method === "commands.list" || msg.method === "ui.list_markdown_presenters") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+          } else if (msg.method === "baseline.read") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { baseline_id: "b0", seq: 0, entries: [], active_items: [] } });
+          } else if (msg.method === "events.subscribe") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: "s-perm", session_epoch: "ep-p", mode: "baseline", baseline_id: "b0" } });
+          } else {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: {} });
+          }
+        }
+      }, 5);
+
+      await Bun.sleep(50);
+      expect(store.permission().preset).toBe("read-only");
+      expect(store.permissionPresets().map((p) => p.name)).toEqual(["read-only", "auto"]);
+
+      await store.selectPermissionPreset("auto");
+      await store.sendPrompt("/status");
+      await Bun.sleep(10);
+      clearInterval(responder);
+
+      expect(
+        sent.some(
+          (c) =>
+            c.method === "permissions.set" &&
+            c.params?.session_id === "s-perm" &&
+            c.params?.expected_epoch === "ep-p" &&
+            c.params?.name === "auto" &&
+            c.params?.confirm === true,
+        ),
+      ).toBe(true);
+      expect(
+        sent.some(
+          (c) => c.method === "commands.run" && c.params?.line === "/status" && c.params?.session_id === "s-perm",
+        ),
+      ).toBe(true);
+      expect(store.permission().preset).toBe("auto");
 
       store.stop();
       cleanup();

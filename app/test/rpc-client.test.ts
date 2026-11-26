@@ -300,4 +300,47 @@ describe("MareRpcClient", () => {
 
     client.stop();
   });
+
+  test("stops reconnecting and reports incompatible state on unsupported_version", async () => {
+    const sockets: MockWebSocket[] = [];
+    const states: string[] = [];
+    let detailMsg = "";
+
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      reconnect: { backoffBaseMs: 5 },
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      onStateChange: (s, detail) => {
+        states.push(s);
+        if (detail) detailMsg = detail;
+      },
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    const ws = sockets[0]!;
+    ws.emitOpen();
+    await Bun.sleep(0);
+
+    const initReq = JSON.parse(ws.sent[0]!);
+    ws.emitMessage({
+      jsonrpc: "2.0",
+      id: initReq.id,
+      error: {
+        code: -32600,
+        message: "Server requires protocol 4.0",
+        data: { code: "unsupported_version" },
+      },
+    });
+
+    await Bun.sleep(40);
+    expect(sockets.length).toBe(1);
+    expect(states).toContain("incompatible");
+    expect(detailMsg).toContain("Server requires protocol 4.0");
+    client.stop();
+  });
 });

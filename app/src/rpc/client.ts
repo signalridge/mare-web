@@ -11,6 +11,7 @@ export type ConnectionState =
   | "connected"
   | "reconnecting"
   | "auth_required"
+  | "incompatible"
   | "disconnected";
 
 export interface WebSocketLike {
@@ -413,6 +414,23 @@ export class MareRpcClient {
         continue;
       }
 
+      if (outcome.incompatible) {
+        this.setState(
+          "incompatible",
+          outcome.reason || "Unsupported mare RPC protocol version",
+        );
+        try {
+          this.options.onDisconnected?.({
+            code: outcome.code,
+            reason: outcome.reason,
+            authRequired: false,
+          });
+        } catch (err) {
+          console.error("[mare-rpc] onDisconnected threw:", err);
+        }
+        return;
+      }
+
       try {
         this.options.onDisconnected?.({
           code: outcome.code,
@@ -428,7 +446,7 @@ export class MareRpcClient {
 
   private runGeneration(
     loopSignal: AbortSignal,
-  ): Promise<{ authRequired: boolean; code?: number; reason?: string }> {
+  ): Promise<{ authRequired: boolean; incompatible?: boolean; code?: number; reason?: string }> {
     const gen = ++this.generation;
     const genAc = new AbortController();
     this.generationAbort = genAc;
@@ -436,13 +454,30 @@ export class MareRpcClient {
     return new Promise((resolve) => {
       let settled = false;
       let opened = false;
-      let ws: WebSocketLike;
+      let listenersBound = false;
+      let ws: WebSocketLike | undefined;
 
-      const finish = (outcome: { authRequired: boolean; code?: number; reason?: string }) => {
+      const cleanup = () => {
+        if (!listenersBound || !ws) return;
+        listenersBound = false;
+        ws.removeEventListener("open", onOpen);
+        ws.removeEventListener("message", onMessage);
+        ws.removeEventListener("error", onError);
+        ws.removeEventListener("close", onClose);
+        loopSignal.removeEventListener("abort", onAbort);
+        genAc.signal.removeEventListener("abort", onAbort);
+      };
+
+      const finish = (outcome: {
+        authRequired: boolean;
+        incompatible?: boolean;
+        code?: number;
+        reason?: string;
+      }) => {
         if (settled) return;
         settled = true;
         cleanup();
-        if (this.ws === ws) {
+        if (ws && this.ws === ws) {
           this.closeCurrentSocket();
         }
         if (this.generationAbort === genAc) {
@@ -489,8 +524,11 @@ export class MareRpcClient {
             console.error("[mare-rpc] onConnected threw:", err);
           }
         } catch (err) {
+          const incompatible =
+            err instanceof RpcCallError && err.rpcCode === "unsupported_version";
           finish({
             authRequired: false,
+            incompatible,
             reason: err instanceof Error ? err.message : String(err),
           });
         }
@@ -532,15 +570,7 @@ export class MareRpcClient {
         finish({ authRequired: false, reason: "aborted" });
       };
 
-      const cleanup = () => {
-        ws.removeEventListener("open", onOpen);
-        ws.removeEventListener("message", onMessage);
-        ws.removeEventListener("error", onError);
-        ws.removeEventListener("close", onClose);
-        loopSignal.removeEventListener("abort", onAbort);
-        genAc.signal.removeEventListener("abort", onAbort);
-      };
-
+      listenersBound = true;
       ws.addEventListener("open", onOpen);
       ws.addEventListener("message", onMessage);
       ws.addEventListener("error", onError);

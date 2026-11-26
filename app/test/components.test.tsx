@@ -7,7 +7,7 @@ import { DiffView } from "../src/components/DiffView";
 import { InteractionDialog } from "../src/components/InteractionDialog";
 import { Markdown } from "../src/components/Markdown";
 import { StatusBar } from "../src/components/StatusBar";
-import { ReasoningBlock } from "../src/components/Timeline";
+import { ReasoningBlock, TimelineEntryView } from "../src/components/Timeline";
 import { ToolCard } from "../src/components/ToolCard";
 import { keyboardEventToMareKey } from "../src/surfaces/keymap";
 import { OverlaySurface } from "../src/surfaces/OverlaySurface";
@@ -463,5 +463,95 @@ describe("Plugin UI surfaces (W3)", () => {
       />
     ));
     expect(root.querySelector('[data-component="presented-block"] img')).not.toBeNull();
+  });
+
+  test("renders generic fallback cards for unknown tools and custom entries (W7)", () => {
+    const toolRoot = mount(() => (
+      <ToolCard
+        tool={{
+          type: "tool_call",
+          toolCallId: "tc-unknown",
+          name: "mcp_custom_lookup",
+          argumentsText: "{}",
+          status: "completed",
+          output: "",
+          outputByteOffset: 0,
+          details: { matched: 3, source: "index" },
+        }}
+      />
+    ));
+    expect(toolRoot.textContent).toContain("mcp_custom_lookup");
+    (toolRoot.querySelector("button.collapsible-trigger") as HTMLButtonElement).click();
+    expect(toolRoot.textContent).toContain("Details");
+    expect(toolRoot.textContent).toContain("matched");
+
+    const customRoot = mount(() => (
+      <TimelineEntryView
+        entry={{
+          kind: "custom",
+          id: "c1",
+          customType: "plugin/report",
+          title: "Audit summary",
+          text: "2 checks passed",
+          data: { passed: 2 },
+        }}
+      />
+    ));
+    const card = customRoot.querySelector('[data-component="custom-entry-card"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("Audit summary");
+    expect(card?.textContent).toContain("plugin/report");
+    expect(card?.textContent).toContain("2 checks passed");
+    (card?.querySelector("button") as HTMLButtonElement).click();
+    expect(card?.textContent).toContain('"passed": 2');
+  });
+
+  test("shows protocol version banner when initialize fails with unsupported_version (W8)", async () => {
+    const listeners = new Map<string, Set<(ev: any) => void>>();
+    const ws: WebSocketLike = {
+      readyState: 1,
+      addEventListener: (t, fn) => {
+        let s = listeners.get(t);
+        if (!s) {
+          s = new Set();
+          listeners.set(t, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (t, fn) => {
+        listeners.get(t)?.delete(fn);
+      },
+      send: (raw) => {
+        const msg = JSON.parse(raw);
+        if (msg.method === "initialize") {
+          setTimeout(() => {
+            listeners.get("message")?.forEach((fn) =>
+              fn({
+                data: JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  error: {
+                    code: -32600,
+                    message: "Unsupported version 2.0",
+                    data: { code: "unsupported_version" },
+                  },
+                }),
+              }),
+            );
+          }, 0);
+        }
+      },
+      close: () => {},
+    };
+    const store = createMareStore({ socketFactory: () => ws });
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(10);
+    listeners.get("open")?.forEach((fn) => fn({}));
+    await Bun.sleep(30);
+
+    const banner = root.querySelector('[data-component="version-banner"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain("Incompatible mare RPC protocol version");
+    store.stop();
   });
 });
