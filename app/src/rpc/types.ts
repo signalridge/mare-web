@@ -337,6 +337,7 @@ export interface UiSelectItem {
   label: string;
   detail?: string | null;
   header?: string | null;
+  preview?: unknown;
   disabled?: boolean | null;
   checked?: boolean;
 }

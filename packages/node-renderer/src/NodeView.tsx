@@ -100,6 +100,31 @@ function renderInnerNode(
       return <ListView node={node as WireListNode} renderNode={recurse} />;
     case "split":
       return <SplitView node={node as WireSplitNode} widthCols={props.widthCols} renderNode={recurse} />;
+    case "checklist": {
+      const items = Array.isArray((node as { items?: unknown[] }).items)
+        ? ((node as { items: Array<Record<string, unknown>> }).items)
+        : [];
+      return (
+        <div class="mare-node-checklist" data-node-type="checklist">
+          <For each={items}>
+            {(item) => {
+              const done = Boolean(item.done ?? item.checked);
+              const active = !done && Boolean(item.active);
+              const glyph = done ? "✓" : active ? "◔" : "○";
+              const tone = done ? "done" : active ? "active" : "pending";
+              return (
+                <div class={`mare-checklist-row ${tone}`}>
+                  <span class="mare-checklist-glyph">{glyph}</span>
+                  <span class="mare-checklist-text">
+                    {String(item.text ?? item.label ?? item.content ?? "")}
+                  </span>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      );
+    }
     default: {
       const unk = node as WireUnknownNode;
       if (unk.child !== undefined) {

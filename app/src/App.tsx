@@ -542,6 +542,7 @@ export function App(props: AppProps) {
             statusSegments={store.statusSegments()}
             hostStatus={store.hostStatus()}
             busy={store.busy()}
+            workingLabel={store.workingLabel()}
             canAnswerApprovals={store.capabilities().approvals && store.uiResponder()}
             onSelectModel={(ref) => store.selectModel(ref)}
             onSelectEffort={(eff) => store.selectEffort(eff)}

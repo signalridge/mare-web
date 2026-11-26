@@ -10,13 +10,15 @@ const OUTPUT_PREVIEW_CHARS = 16_000;
 export function ToolCard(props: {
   tool: ToolCallView;
   expandSignal?: { seq: number; expanded: boolean };
+  defaultExpanded?: boolean;
 }) {
   const presenter = createMemo(() => resolveToolPresenter(props.tool.name));
   const diffProps = createMemo(() => presenter().extractDiff?.(props.tool) ?? null);
   const [open, setOpen] = createSignal(
-    props.tool.status === "error" || props.tool.status === "denied",
+    Boolean(props.defaultExpanded) || props.tool.status === "error" || props.tool.status === "denied",
   );
   const [showFullOutput, setShowFullOutput] = createSignal(false);
+  const [showRaw, setShowRaw] = createSignal(false);
 
   createEffect(() => {
     const sig = props.expandSignal;
@@ -53,6 +55,9 @@ export function ToolCard(props: {
       Boolean(extraDetails()) ||
       Boolean(props.tool.images && props.tool.images.length > 0),
   );
+  const customBody = createMemo(() =>
+    !showRaw() && presenter().renderBody ? presenter().renderBody!(props.tool) ?? null : null,
+  );
 
   return (
     <AppCollapsible
@@ -71,66 +76,83 @@ export function ToolCard(props: {
         </span>
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="collapsible-body">
-        <Show when={hasArguments()}>
-          <div class="tool-section">
-            <div class="tool-section-label">Arguments</div>
-            <pre class="tool-pre">
-              {typeof props.tool.arguments?.command === "string"
-                ? props.tool.arguments.command
-                : JSON.stringify(props.tool.arguments, null, 2)}
-            </pre>
+        <Show when={presenter().renderBody}>
+          <div class="flex justify-end">
+            <Button size="sm" variant="ghost" onClick={() => setShowRaw((v) => !v)}>
+              {showRaw() ? "Rich view" : "Raw payload"}
+            </Button>
           </div>
         </Show>
 
-        <Show when={diffProps()}>
-          {(dp) => (
-            <div class="tool-section">
-              <div class="tool-section-label">Diff</div>
-              <DiffView {...dp()} />
-            </div>
-          )}
-        </Show>
+        <Show
+          when={customBody()}
+          fallback={
+            <>
+              <Show when={hasArguments()}>
+                <div class="tool-section">
+                  <div class="tool-section-label">Arguments</div>
+                  <pre class="tool-pre">
+                    {typeof props.tool.arguments?.command === "string"
+                      ? props.tool.arguments.command
+                      : JSON.stringify(props.tool.arguments, null, 2)}
+                  </pre>
+                </div>
+              </Show>
 
-        <Show when={bodyText()}>
-          <div class="tool-section">
-            <div class="tool-section-label">{props.tool.isError ? "Error" : "Output"}</div>
-            <pre class="tool-pre" classList={{ "text-destructive": props.tool.isError }}>
-              {bodyText()}
-            </pre>
-            <Show when={isTruncatedOutput()}>
-              <Button size="sm" class="mt-2" onClick={() => setShowFullOutput(true)}>
-                Show full output ({rawBodyText().length} chars)
-              </Button>
-            </Show>
-          </div>
-        </Show>
+              <Show when={diffProps()}>
+                {(dp) => (
+                  <div class="tool-section">
+                    <div class="tool-section-label">Diff</div>
+                    <DiffView {...dp()} />
+                  </div>
+                )}
+              </Show>
 
-        <Show when={extraDetails()}>
-          <div class="tool-section">
-            <div class="tool-section-label">Details</div>
-            <pre class="tool-pre">{extraDetails()}</pre>
-          </div>
-        </Show>
+              <Show when={bodyText()}>
+                <div class="tool-section">
+                  <div class="tool-section-label">{props.tool.isError ? "Error" : "Output"}</div>
+                  <pre class="tool-pre" classList={{ "text-destructive": props.tool.isError }}>
+                    {bodyText()}
+                  </pre>
+                  <Show when={isTruncatedOutput()}>
+                    <Button size="sm" class="mt-2" onClick={() => setShowFullOutput(true)}>
+                      Show full output ({rawBodyText().length} chars)
+                    </Button>
+                  </Show>
+                </div>
+              </Show>
 
-        <Show when={props.tool.images && props.tool.images.length > 0}>
-          <div class="tool-section">
-            <div class="tool-section-label">Images</div>
-            <For each={props.tool.images}>
-              {(img) => (
-                <Show when={img.data}>
-                  <img
-                    src={`data:${img.mime};base64,${img.data}`}
-                    alt={img.path ?? "tool image"}
-                    class="max-w-full rounded-sm"
-                  />
-                </Show>
-              )}
-            </For>
-          </div>
-        </Show>
+              <Show when={extraDetails()}>
+                <div class="tool-section">
+                  <div class="tool-section-label">Details</div>
+                  <pre class="tool-pre">{extraDetails()}</pre>
+                </div>
+              </Show>
 
-        <Show when={!hasAnyBody()}>
-          <div class="text-dim-foreground text-[13px]">No arguments or output</div>
+              <Show when={props.tool.images && props.tool.images.length > 0}>
+                <div class="tool-section">
+                  <div class="tool-section-label">Images</div>
+                  <For each={props.tool.images}>
+                    {(img) => (
+                      <Show when={img.data}>
+                        <img
+                          src={`data:${img.mime};base64,${img.data}`}
+                          alt={img.path ?? "tool image"}
+                          class="max-w-full rounded-sm"
+                        />
+                      </Show>
+                    )}
+                  </For>
+                </div>
+              </Show>
+
+              <Show when={!hasAnyBody()}>
+                <div class="text-dim-foreground text-[13px]">No arguments or output</div>
+              </Show>
+            </>
+          }
+        >
+          {(rendered) => rendered()}
         </Show>
       </AppCollapsibleContent>
     </AppCollapsible>

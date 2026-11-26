@@ -199,3 +199,35 @@
     transform: rotate(360deg);
   }
 }
+
+.mare-node-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mare-checklist-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.mare-checklist-glyph {
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+  font-weight: 700;
+}
+
+.mare-checklist-row.done .mare-checklist-glyph {
+  color: var(--mare-MareSuccess-fg, var(--success, #4ade80));
+}
+
+.mare-checklist-row.done .mare-checklist-text {
+  color: var(--mare-MareMuted-fg, var(--text-muted, #94a3b8));
+  text-decoration: line-through;
+}
+
+.mare-checklist-row.active .mare-checklist-glyph {
+  color: var(--mare-MareWarning-fg, var(--warning, #fbbf24));
+}

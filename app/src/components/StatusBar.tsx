@@ -54,6 +54,7 @@ export interface StatusBarProps {
   statusSegments?: UiStatusParams[];
   hostStatus: StatusSnapshot | null;
   busy: boolean;
+  workingLabel?: string | null;
   canAnswerApprovals: boolean;
   onSelectModel: (ref: string) => Promise<void>;
   onSelectEffort: (effort: string) => Promise<void>;
@@ -197,8 +198,8 @@ export function StatusBar(props: StatusBarProps) {
           </Show>
 
           <span class="status-meta">
-            <span class={`status-dot ${props.busy ? "dot-running" : "dot-completed"}`} />
-            <span>{props.busy ? "working" : props.hostStatus?.state ?? "idle"}</span>
+            <span class={`status-dot ${props.busy || props.workingLabel ? "dot-running" : "dot-completed"}`} />
+            <span>{props.workingLabel || (props.busy ? "working" : props.hostStatus?.state ?? "idle")}</span>
           </span>
         </div>
       </div>

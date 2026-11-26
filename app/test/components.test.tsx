@@ -660,3 +660,285 @@ describe("Plugin UI surfaces (W3)", () => {
     expect(triggers.every((b) => b.getAttribute("aria-expanded") === "true")).toBe(true);
   });
 });
+
+describe("Rich plugin tool renderers & interactive upgrades", () => {
+  test("renders rich views for domain plugin tools and toggles raw payload", async () => {
+    const cases = [
+      {
+        name: "todo_write",
+        argumentsText: JSON.stringify({
+          explanation: "Sync checklist",
+          todos: [
+            { content: "Wire tokens", status: "completed" },
+            { content: "Render plugins", activeForm: "Rendering plugins", status: "in_progress" },
+          ],
+        }),
+        expectedSelector: '[data-rich-tool="todo"]',
+        expectedText: "Tasks · 1/2 completed (50%)",
+      },
+      {
+        name: "exit_plan_mode",
+        argumentsText: JSON.stringify({ plan: "1. Build tokens\n2. Verify screenshots" }),
+        expectedSelector: '[data-rich-tool="plan"]',
+        expectedText: "Implementation plan",
+      },
+      {
+        name: "create_goal",
+        argumentsText: JSON.stringify({ objective: "Ship premium web UI", token_budget: 8000 }),
+        details: { goal: { objective: "Ship premium web UI", status: "active", tokens_used: 1200, token_budget: 8000, rounds: 2 } },
+        expectedSelector: '[data-rich-tool="goal"]',
+        expectedText: "Tokens: 1200 / 8000",
+      },
+      {
+        name: "ask_user_question",
+        argumentsText: JSON.stringify({
+          questions: [{ id: "scope", header: "Scope", question: "Pick target package" }],
+        }),
+        details: { answers: { scope: "mare-web" } },
+        expectedSelector: '[data-rich-tool="ask-user-question"]',
+        expectedText: "Answer: mare-web",
+      },
+      {
+        name: "mermaid",
+        argumentsText: JSON.stringify({ source: "flowchart LR\n  A-->B" }),
+        expectedSelector: '[data-rich-tool="mermaid"]',
+        expectedText: "mermaid",
+      },
+      {
+        name: "codemode",
+        argumentsText: JSON.stringify({ input: "return 1 + 1" }),
+        resultText: "2",
+        expectedSelector: '[data-rich-tool="codemode"]',
+        expectedText: "Cell output",
+      },
+      {
+        name: "terminal_send",
+        argumentsText: JSON.stringify({ session_id: "term-1", text: "ls -la" }),
+        details: { session_id: "term-1", command_exit_code: 0, output: "\x1b[32mhello.txt\x1b[0m" },
+        expectedSelector: '[data-rich-tool="terminal"]',
+        expectedText: "hello.txt",
+      },
+      {
+        name: "subagent",
+        argumentsText: JSON.stringify({ role: "Renderer inspector", model: "flash" }),
+        details: { id: "sa-42", status: "completed", summary: "Checked all 18 plugins" },
+        expectedSelector: '[data-rich-tool="subagent"]',
+        expectedText: "Renderer inspector",
+      },
+      {
+        name: "web_search",
+        argumentsText: JSON.stringify({ queries: ["solidjs mermaid"] }),
+        details: { data: [{ title: "SolidJS Docs", url: "https://docs.solidjs.com", snippet: "Reactive primitives" }] },
+        expectedSelector: '[data-rich-tool="web"]',
+        expectedText: "SolidJS Docs",
+      },
+      {
+        name: "session_search",
+        argumentsText: JSON.stringify({ query: "oklch" }),
+        details: { hits: [{ session_id: "sess-123456", seq: 4, role: "assistant", snippet: "Added oklch ramps" }] },
+        expectedSelector: '[data-rich-tool="session-search"]',
+        expectedText: "1 matches",
+      },
+      {
+        name: "worktree_inspect",
+        argumentsText: JSON.stringify({ action: "list" }),
+        details: { worktrees: [{ branch: "main", path: "/repo/wt", dirty: true }] },
+        expectedSelector: '[data-rich-tool="worktree"]',
+        expectedText: "dirty",
+      },
+      {
+        name: "peer_list",
+        argumentsText: JSON.stringify({}),
+        details: { peers: [{ name: "coord", status: "online", cwd: "/repo" }] },
+        expectedSelector: '[data-rich-tool="peers"]',
+        expectedText: "coord",
+      },
+      {
+        name: "schedule_list",
+        argumentsText: JSON.stringify({}),
+        details: { tasks: [{ id: "sched-1", active: true, title: "Check build" }] },
+        expectedSelector: '[data-rich-tool="schedule"]',
+        expectedText: "Check build",
+      },
+      {
+        name: "read_spill",
+        argumentsText: JSON.stringify({ handle: "spill-abc", offset: 0, limit: 120 }),
+        resultText: "spilled chunk line 1",
+        expectedSelector: '[data-rich-tool="tool-spill"]',
+        expectedText: "spill-abc",
+      },
+      {
+        name: "read",
+        argumentsText: JSON.stringify({ path: "app/src/App.tsx", offset: 1, limit: 10 }),
+        resultText: "1: export function App() {}",
+        expectedSelector: "pre",
+        expectedText: "export function App",
+      },
+    ];
+
+    for (const tc of cases) {
+      const root = mount(() => (
+        <ToolCard
+          defaultExpanded
+          tool={{
+            type: "tool_call",
+            toolCallId: `tc-${tc.name}`,
+            name: tc.name,
+            arguments: JSON.parse(tc.argumentsText),
+            argumentsText: tc.argumentsText,
+            status: "completed",
+            output: tc.resultText ?? "",
+            outputByteOffset: 0,
+            resultText: tc.resultText,
+            details: tc.details,
+          }}
+        />
+      ));
+      await Bun.sleep(5);
+      expect(root.querySelector(tc.expectedSelector)).not.toBeNull();
+      expect(root.textContent).toContain(tc.expectedText);
+    }
+
+    // Verify Rich view <-> Raw payload toggle on a rich card
+    const toggleRoot = mount(() => (
+      <ToolCard
+        defaultExpanded
+        tool={{
+          type: "tool_call",
+          toolCallId: "tc-toggle",
+          name: "todo_write",
+          arguments: { todos: [{ content: "Inspect diff", status: "completed" }] },
+          argumentsText: '{"todos":[{"content":"Inspect diff","status":"completed"}]}',
+          status: "completed",
+          output: "",
+          outputByteOffset: 0,
+          resultText: '{"ok":true}',
+        }}
+      />
+    ));
+    await Bun.sleep(5);
+    expect(toggleRoot.querySelector('[data-rich-tool="todo"]')).not.toBeNull();
+    const rawBtn = Array.from(toggleRoot.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Raw payload"),
+    ) as HTMLButtonElement;
+    expect(rawBtn).toBeDefined();
+    rawBtn.click();
+    await Bun.sleep(5);
+    expect(toggleRoot.querySelector('[data-rich-tool="todo"]')).toBeNull();
+    expect(toggleRoot.textContent).toContain("Arguments");
+    expect(toggleRoot.textContent).toContain("Inspect diff");
+  });
+
+  test("InteractionDialog renders static item.preview and multi-select ui.questions", async () => {
+    let fetchCalls = 0;
+    let selectResult: unknown = null;
+    mount(() => (
+      <InteractionDialog
+        dialog={{
+          kind: "select",
+          rpcId: 101,
+          params: {
+            title: "Choose preset",
+            items: [
+              { id: "fast", label: "Fast", preview: { type: "lines", items: [{ type: "line", spans: ["speed=high"] }, { type: "line", spans: ["cost=low"] }] } },
+              { id: "deep", label: "Deep", preview: { type: "markdown", text: "**Thorough** review" } },
+            ],
+          },
+          resolve: (res) => {
+            selectResult = res;
+          },
+        }}
+        onFetchSelectPreview={async () => {
+          fetchCalls += 1;
+          return null;
+        }}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(fetchCalls).toBe(0);
+    expect(document.body.querySelector('[data-component="select-preview"]')?.textContent).toContain("speed=high");
+    const items = Array.from(document.body.querySelectorAll("button.session-item")) as HTMLButtonElement[];
+    items[1]!.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await Bun.sleep(10);
+    expect(document.body.querySelector('[data-component="select-preview"]')?.textContent).toContain("Thorough");
+    expect(fetchCalls).toBe(0);
+    items[1]!.click();
+    expect(selectResult).toEqual({ index: 1, filter: "" });
+
+    for (const fn of cleanupFns.splice(0)) fn();
+
+    let submittedQuestions: unknown = null;
+    mount(() => (
+      <InteractionDialog
+        dialog={{
+          kind: "questions",
+          rpcId: 102,
+          params: {
+            title: "Project setup",
+            questions: [
+              {
+                id: "features",
+                header: "Features",
+                question: "Which plugins?",
+                multiple: true,
+                allow_other: true,
+                options: [
+                  { label: "Mermaid", description: "Render diagrams" },
+                  { label: "Todo", description: "Track tasks" },
+                ],
+              },
+              {
+                id: "notes",
+                header: "Notes",
+                question: "Extra note",
+                allow_other: true,
+              },
+            ],
+          },
+          resolve: (res) => {
+            submittedQuestions = res;
+          },
+        }}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(document.body.textContent).toContain("Render diagrams");
+    const optButtons = Array.from(document.body.querySelectorAll("button.session-item")) as HTMLButtonElement[];
+    optButtons[0]!.click();
+    optButtons[1]!.click();
+    const inputs = Array.from(document.body.querySelectorAll("input.sidebar-search")) as HTMLInputElement[];
+    expect(inputs.length).toBe(2);
+    inputs[1]!.value = "worktree";
+    inputs[1]!.dispatchEvent(new Event("input", { bubbles: true }));
+    const submitBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Submit",
+    ) as HTMLButtonElement;
+    submitBtn.click();
+    expect(submittedQuestions).toEqual({
+      answers: {
+        features: "Mermaid\nTodo",
+        notes: "worktree",
+      },
+    });
+  });
+
+  test("StatusBar renders live ui.working label", () => {
+    const root = mount(() => (
+      <StatusBar
+        model={{ id: "faux/echo", provider: "faux", label: "faux/echo" }}
+        models={[]}
+        effort={null}
+        usage={null}
+        permission={{ preset: "read", mode: "read", label: "READ" }}
+        hostStatus={null}
+        busy={true}
+        workingLabel="Running pre-commit hook"
+        canAnswerApprovals={false}
+        onSelectModel={async () => {}}
+        onSelectEffort={async () => {}}
+        onSelectPermission={async () => {}}
+      />
+    ));
+    expect(root.textContent).toContain("Running pre-commit hook");
+  });
+});

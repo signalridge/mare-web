@@ -50,10 +50,14 @@ export function InteractionDialog(props: InteractionDialogProps) {
       );
     } else if (d.kind === "questions") {
       const init: Record<string, string> = {};
-      d.params.questions.forEach((q, idx) => {
-        const key = q.id ?? String(idx);
-        init[key] = q.options?.[0]?.label ?? "";
-      });
+      for (const [k, q] of d.params.questions.entries()) {
+        const key = q.id ?? String(k);
+        if (q.multi_select || q.multiple) {
+          init[key] = "";
+        } else {
+          init[key] = q.options?.[0]?.label ?? "";
+        }
+      }
       setQuestionAnswers(init);
     }
   });
@@ -75,13 +79,22 @@ export function InteractionDialog(props: InteractionDialogProps) {
 
   createEffect(() => {
     const d = props.dialog;
+    if (!d || d.kind !== "select") {
+      setPreviewNode(undefined);
+      return;
+    }
+    const idx = selectedIdx();
+    const inlinePreview = d.params.items?.[idx]?.preview;
+    if (inlinePreview !== undefined && inlinePreview !== null) {
+      setPreviewNode(inlinePreview as WireNode);
+      return;
+    }
     const fetcher = props.onFetchSelectPreview;
-    if (!d || d.kind !== "select" || !d.params.select_id || !fetcher) {
+    if (!d.params.select_id || !fetcher) {
       setPreviewNode(undefined);
       return;
     }
     const sid = d.params.select_id;
-    const idx = selectedIdx();
     const tab = d.params.tabs && d.params.tabs.length > 0 ? activeTab() : undefined;
     let cancelled = false;
     void fetcher(sid, idx, tab).then((node) => {
@@ -352,63 +365,97 @@ export function InteractionDialog(props: InteractionDialogProps) {
                               {qp.params.title || "Questions"}
                             </AppDialogTitle>
                           </AppDialogHeader>
-                          <div class="dialog-body">
+                          <AppDialogBody>
                             <For each={qp.params.questions}>
                               {(q, idx) => {
                                 const key = q.id ?? String(idx());
+                                const isMulti = Boolean(q.multi_select || q.multiple);
+                                const selectedValues = () =>
+                                  (questionAnswers()[key] ?? "")
+                                    .split("\n")
+                                    .map((x) => x.trim())
+                                    .filter(Boolean);
+                                const toggleMulti = (label: string) => {
+                                  const cur = selectedValues();
+                                  const next = cur.includes(label)
+                                    ? cur.filter((x) => x !== label)
+                                    : [...cur, label];
+                                  setQuestionAnswers((prev) => ({ ...prev, [key]: next.join("\n") }));
+                                };
                                 return (
-                                  <div style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
-                                    <strong>{q.question}</strong>
+                                  <div class="question-block">
+                                    <div class="flex items-center justify-between gap-2">
+                                      <strong class="text-[14px]">{q.question}</strong>
+                                      <Show when={q.header}>
+                                        <span class="text-[13px] text-primary font-medium">{q.header}</span>
+                                      </Show>
+                                    </div>
                                     <Show when={q.options && q.options.length > 0}>
-                                      <div style={{ display: "flex", "flex-wrap": "wrap", gap: "6px" }}>
+                                      <div class="flex flex-col gap-1.5">
                                         <For each={q.options}>
-                                          {(opt) => (
-                                            <button
-                                              type="button"
-                                              class={`btn btn-sm ${
-                                                questionAnswers()[key] === opt.label ? "btn-primary" : ""
-                                              }`}
-                                              onClick={() =>
-                                                setQuestionAnswers((prev) => ({
-                                                  ...prev,
-                                                  [key]: opt.label,
-                                                }))
-                                              }
-                                            >
-                                              {opt.label}
-                                            </button>
-                                          )}
+                                          {(opt) => {
+                                            const active = () =>
+                                              isMulti
+                                                ? selectedValues().includes(opt.label)
+                                                : questionAnswers()[key] === opt.label;
+                                            return (
+                                              <button
+                                                type="button"
+                                                class={`session-item ${active() ? "active" : ""}`}
+                                                onClick={() => {
+                                                  if (isMulti) toggleMulti(opt.label);
+                                                  else
+                                                    setQuestionAnswers((prev) => ({
+                                                      ...prev,
+                                                      [key]: opt.label,
+                                                    }));
+                                                }}
+                                              >
+                                                <div class="session-item-title">
+                                                  <Show when={isMulti}>
+                                                    <span class="mr-1.5 font-mono">
+                                                      {active() ? "[x]" : "[ ]"}
+                                                    </span>
+                                                  </Show>
+                                                  {opt.label}
+                                                </div>
+                                                <Show when={opt.description}>
+                                                  <div class="session-item-meta">{opt.description}</div>
+                                                </Show>
+                                              </button>
+                                            );
+                                          }}
                                         </For>
                                       </div>
                                     </Show>
-                                    <input
-                                      type={q.secret ? "password" : "text"}
-                                      class="sidebar-search"
-                                      value={questionAnswers()[key] ?? ""}
-                                      onInput={(e) =>
-                                        setQuestionAnswers((prev) => ({
-                                          ...prev,
-                                          [key]: e.currentTarget.value,
-                                        }))
-                                      }
-                                    />
+                                    <Show when={q.allow_other !== false || !q.options?.length}>
+                                      <input
+                                        type={q.secret ? "password" : "text"}
+                                        class="sidebar-search"
+                                        placeholder={q.options?.length ? "Or enter custom answer…" : "Type your answer…"}
+                                        value={questionAnswers()[key] ?? ""}
+                                        onInput={(e) =>
+                                          setQuestionAnswers((prev) => ({
+                                            ...prev,
+                                            [key]: e.currentTarget.value,
+                                          }))
+                                        }
+                                      />
+                                    </Show>
                                   </div>
                                 );
                               }}
                             </For>
-                          </div>
-                          <div class="dialog-footer">
-                            <button type="button" class="btn" onClick={cancel}>
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              class="btn btn-primary"
+                          </AppDialogBody>
+                          <AppDialogFooter>
+                            <Button onClick={cancel}>Cancel</Button>
+                            <Button
+                              variant="primary"
                               onClick={() => qp.resolve({ answers: questionAnswers() })}
                             >
                               Submit
-                            </button>
-                          </div>
+                            </Button>
+                          </AppDialogFooter>
                         </>
                       );
                     })()}

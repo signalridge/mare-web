@@ -169,6 +169,7 @@ function BlockTokens(props: {
   appearance?: ThemeAppearance;
   presentedBlocks?: PresentedMarkdownBlock[];
   renderNode?: (node: WireNode) => JSX.Element;
+  renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
 }): JSX.Element {
   const positioned = createMemo(() => indexTokenBytes(props.tokens));
 
@@ -209,17 +210,32 @@ function BlockTokens(props: {
                 <InlineTokens tokens={(tok as Tokens.Paragraph).tokens} />
               </p>
             </Match>
+            <Match when={tok.type === "text"}>
+              <Show
+                when={Array.isArray((tok as { tokens?: Token[] }).tokens) && (tok as { tokens?: Token[] }).tokens!.length > 0}
+                fallback={<>{tok.raw}</>}
+              >
+                <InlineTokens tokens={(tok as { tokens: Token[] }).tokens} />
+              </Show>
+            </Match>
             <Match when={tok.type === "code"}>
               <Show
                 when={presented() !== undefined && props.renderNode}
-                fallback={
-                  <CodeBlock
-                    code={(tok as Tokens.Code).text}
-                    lang={(tok as Tokens.Code).lang}
-                    appearance={props.appearance}
-                    deferHighlight={Boolean(props.streaming && idx() === positioned().length - 1)}
-                  />
-                }
+                fallback={(() => {
+                  const code = (tok as Tokens.Code).text;
+                  const lang = (tok as Tokens.Code).lang;
+                  const defer = Boolean(props.streaming && idx() === positioned().length - 1);
+                  return (
+                    props.renderCodeBlock?.(code, lang, defer) ?? (
+                      <CodeBlock
+                        code={code}
+                        lang={lang}
+                        appearance={props.appearance}
+                        deferHighlight={defer}
+                      />
+                    )
+                  );
+                })()}
               >
                 <div class="presented-block" data-component="presented-block">
                   {props.renderNode!(presented()!)}
@@ -305,6 +321,7 @@ export function Markdown(props: {
   appearance?: ThemeAppearance;
   presentedBlocks?: PresentedMarkdownBlock[] | Record<string, WireNode>;
   renderNode?: (node: WireNode) => JSX.Element;
+  renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
 }) {
   const [settledText, setSettledText] = createSignal(props.text || "");
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -356,6 +373,7 @@ export function Markdown(props: {
         appearance={props.appearance}
         presentedBlocks={blocks()}
         renderNode={props.renderNode}
+        renderCodeBlock={props.renderCodeBlock}
       />
     </div>
   );

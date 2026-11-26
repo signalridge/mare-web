@@ -140,6 +140,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
   const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
   const [reduceMotion, setReduceMotion] = createSignal(false);
+  const [workingLabel, setWorkingLabel] = createSignal<string | null>(null);
   const [widgets, setWidgets] = createSignal<UiWidgetParams[]>([]);
   const [statusSegments, setStatusSegments] = createSignal<UiStatusParams[]>([]);
   const [overlay, setOverlay] = createSignal<UiOverlayParams | null>(null);
@@ -365,6 +366,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setWidgets([]);
     setStatusSegments((prev) => prev.filter((s) => s.keep));
     setOverlay(null);
+    setWorkingLabel(snap.working?.label ?? null);
     for (const w of snap.widgets ?? []) upsertWidget(w);
     for (const s of snap.statuses ?? []) upsertStatusSegment(s);
     const activeOverlay = (snap.overlays ?? []).find((o) => o.open && o.node != null);
@@ -376,6 +378,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   rpc.onNotification<UiStatusParams>("ui.status", upsertStatusSegment);
 
   rpc.onNotification<UiOverlayParams>("ui.overlay", applyOverlayState);
+
+  rpc.onNotification<{ session_id?: string | null; label?: string | null }>("ui.working", (params) => {
+    if (!params || !isActiveSessionTarget(params.session_id)) return;
+    setWorkingLabel(params.label ?? null);
+  });
 
   function setBoundedPresentation(snap: MarkdownPresentationSnapshot): void {
     setMarkdownPresentations((prev) => {
@@ -652,6 +659,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     } else if (ev.type === "ui/presenter-changed") {
       void refreshMarkdownPresenters();
     } else if (ev.type === "session/changed" && typeof data.session_id === "string") {
+      if (data.session_id === activeSession()?.session_id && typeof data.name === "string") {
+        setActiveSession((cur) => (cur ? { ...cur, name: data.name as string } : cur));
+      }
       void refreshSessions();
     }
   }
@@ -840,7 +850,20 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function refreshSessions(): Promise<void> {
     try {
       const res = await rpc.call<{ data: SessionSummary[] }>("session.list", { limit: 50 });
-      setSessions(mergeLiveSession(res.data ?? [], activeSession()));
+      const list = res.data ?? [];
+      const cur = activeSession();
+      if (cur) {
+        const fresh = list.find((s) => s.session_id === cur.session_id);
+        if (
+          fresh &&
+          (fresh.name !== cur.name ||
+            fresh.name_revision !== cur.name_revision ||
+            fresh.updated_at_ms !== cur.updated_at_ms)
+        ) {
+          setActiveSession((prev) => (prev ? { ...prev, ...fresh } : prev));
+        }
+      }
+      setSessions(mergeLiveSession(list, activeSession()));
     } catch {
       // Non-fatal
     }
@@ -1333,6 +1356,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     hostStatus,
     theme,
     reduceMotion,
+    workingLabel,
     widgets,
     statusSegments,
     overlay,

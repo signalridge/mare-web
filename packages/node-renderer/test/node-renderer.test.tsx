@@ -187,4 +187,23 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     };
     expect(resolveThemeAppearance(headlessLightTheme)).toBe("light");
   });
+
+  test("renders raw checklist node and inline tokens inside tight markdown lists", () => {
+    const checklistRoot = mountNode({
+      type: "checklist",
+      items: [
+        { text: "Done task", done: true },
+        { text: "Active task", active: true },
+      ],
+    } as WireNode);
+    expect(checklistRoot.querySelector('[data-node-type="checklist"]')?.textContent).toContain("Done task");
+    expect(checklistRoot.textContent).not.toContain("[unsupported node");
+
+    const mdRoot = mountNode({
+      type: "markdown",
+      text: "- Budget: **42,800** tokens\n- Branch: `main`",
+    });
+    expect(mdRoot.querySelector("li strong")?.textContent).toBe("42,800");
+    expect(mdRoot.querySelector("li code")?.textContent).toBe("main");
+  });
 });
