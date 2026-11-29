@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 export const REPO_ROOT = resolve(import.meta.dir, "..");
-export const APP_DIR = join(REPO_ROOT, "app");
 export const DIST_INDEX = join(REPO_ROOT, "plugins/web-ui/dist/index.html");
 
 export interface MareTestHarness {
@@ -27,7 +26,7 @@ export interface MareTestHarness {
   cleanup: () => void;
 }
 
-function runGit(cwd: string, args: string[], env: Record<string, string | undefined>) {
+export function runGit(cwd: string, args: string[], env: Record<string, string | undefined>) {
   const res = Bun.spawnSync(
     ["env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_INDEX_FILE", "git", ...args],
     { cwd, env, stdout: "pipe", stderr: "pipe" },

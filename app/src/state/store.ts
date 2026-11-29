@@ -112,7 +112,6 @@ const MAX_PRESENTATION_CACHE = 200;
 export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [connectionState, setConnectionState] = createSignal<ConnectionState>("disconnected");
   const [connectionDetail, setConnectionDetail] = createSignal<string>("");
-  const [serverInfo, setServerInfo] = createSignal<{ name: string; version: string } | null>(null);
   const [capabilities, setCapabilities] = createSignal<InitializeResult["capabilities"]["callbacks"]>({
     callbacks: false,
     ui: false,
@@ -139,7 +138,6 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [permissionPresets, setPermissionPresets] = createSignal<PermissionPresetEntry[]>([]);
   const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
   const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
-  const [reduceMotion, setReduceMotion] = createSignal(false);
   const [workingLabel, setWorkingLabel] = createSignal<string | null>(null);
   const [widgets, setWidgets] = createSignal<UiWidgetParams[]>([]);
   const [statusSegments, setStatusSegments] = createSignal<UiStatusParams[]>([]);
@@ -167,7 +165,6 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let pendingTimelineTransition = false;
 
   function applyReduceMotion(enabled: boolean): void {
-    setReduceMotion(enabled);
     if (typeof document !== "undefined") {
       document.documentElement.dataset.reduceMotion = enabled ? "true" : "false";
     }
@@ -193,7 +190,6 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       clientOptions.onStateChange?.(state, detail);
     },
     onConnected: (init) => {
-      setServerInfo(init.server);
       setCapabilities(init.capabilities.callbacks);
       void hydrateAfterConnect(init);
       clientOptions.onConnected?.(init);
@@ -1336,7 +1332,6 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     rpc,
     connectionState,
     connectionDetail,
-    serverInfo,
     capabilities,
     sessions,
     activeSession,
@@ -1355,7 +1350,6 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     permissionPresets,
     hostStatus,
     theme,
-    reduceMotion,
     workingLabel,
     widgets,
     statusSegments,
@@ -1393,8 +1387,6 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     callKeymap,
     requestMarkdownPresentation,
     applyShellSnapshot,
-    // Expose internal snapshot/event handlers for deterministic tests
-    _handleSnapshotForTest: handleSnapshot,
   };
 }
 

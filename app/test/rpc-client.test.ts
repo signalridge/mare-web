@@ -1,24 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { MareRpcClient, RpcCallError, type WebSocketLike } from "../src/rpc/client";
+import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
 class MockWebSocket implements WebSocketLike {
   readyState = 0;
   sent: string[] = [];
   closed = false;
   closeCode?: number;
-  private listeners = new Map<string, Set<(ev: any) => void>>();
+  private listeners: MockListenerMap = new Map();
 
   addEventListener(type: string, listener: (ev: any) => void): void {
-    let set = this.listeners.get(type);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(type, set);
-    }
-    set.add(listener);
+    addMockListener(this.listeners, type, listener);
   }
 
   removeEventListener(type: string, listener: (ev: any) => void): void {
-    this.listeners.get(type)?.delete(listener);
+    removeMockListener(this.listeners, type, listener);
   }
 
   send(data: string): void {

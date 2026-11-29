@@ -15,6 +15,7 @@ import { OverlaySurface } from "../src/surfaces/OverlaySurface";
 import { WidgetArea } from "../src/surfaces/WidgetArea";
 import type { WebSocketLike } from "../src/rpc/client";
 import { createMareStore } from "../src/state/store";
+import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
 let cleanupFns: Array<() => void> = [];
 
@@ -207,13 +208,12 @@ describe("App shell integration", () => {
   test("displays mare web url hint when auth_required", async () => {
     class ClosedAuthWs implements WebSocketLike {
       readyState = 0;
-      private listeners = new Map<string, Set<(ev: any) => void>>();
+      private listeners: MockListenerMap = new Map();
       addEventListener(type: string, fn: (ev: any) => void) {
-        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-        this.listeners.get(type)!.add(fn);
+        addMockListener(this.listeners, type, fn);
       }
       removeEventListener(type: string, fn: (ev: any) => void) {
-        this.listeners.get(type)?.delete(fn);
+        removeMockListener(this.listeners, type, fn);
       }
       send() {}
       close() {
@@ -335,13 +335,12 @@ describe("Plugin UI surfaces (W3)", () => {
   test("renders read-only UI banner when ui.attach returns responder: false (W4)", async () => {
     class ReadOnlyWs implements WebSocketLike {
       readyState = 1;
-      private listeners = new Map<string, Set<(ev: any) => void>>();
+      private listeners: MockListenerMap = new Map();
       addEventListener(type: string, fn: (ev: any) => void) {
-        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-        this.listeners.get(type)!.add(fn);
+        addMockListener(this.listeners, type, fn);
       }
       removeEventListener(type: string, fn: (ev: any) => void) {
-        this.listeners.get(type)?.delete(fn);
+        removeMockListener(this.listeners, type, fn);
       }
       send(raw: string) {
         const msg = JSON.parse(raw);
@@ -508,20 +507,11 @@ describe("Plugin UI surfaces (W3)", () => {
   });
 
   test("shows protocol version banner when initialize fails with unsupported_version (W8)", async () => {
-    const listeners = new Map<string, Set<(ev: any) => void>>();
+    const listeners: MockListenerMap = new Map();
     const ws: WebSocketLike = {
       readyState: 1,
-      addEventListener: (t, fn) => {
-        let s = listeners.get(t);
-        if (!s) {
-          s = new Set();
-          listeners.set(t, s);
-        }
-        s.add(fn);
-      },
-      removeEventListener: (t, fn) => {
-        listeners.get(t)?.delete(fn);
-      },
+      addEventListener: (t, fn) => addMockListener(listeners, t, fn),
+      removeEventListener: (t, fn) => removeMockListener(listeners, t, fn),
       send: (raw) => {
         const msg = JSON.parse(raw);
         if (msg.method === "initialize") {

@@ -11,11 +11,6 @@ import type {
   WireSpanInput,
 } from "../types";
 
-export interface KindRenderProps {
-  theme?: ThemeSnapshot | null;
-  renderNode: (node: WireNode) => JSX.Element;
-}
-
 export function SpanView(props: { input: WireSpanInput; theme?: ThemeSnapshot | null }) {
   const spanObj = () => (typeof props.input === "string" ? null : props.input);
   const resolved = () => resolveWireStyle(spanObj()?.style, props.theme);

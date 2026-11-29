@@ -260,17 +260,17 @@ describe("timeline state reducer", () => {
 import { createRoot } from "solid-js";
 import { createMareStore } from "../src/state/store";
 import type { WebSocketLike } from "../src/rpc/client";
+import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
 class StoreMockWs implements WebSocketLike {
   readyState = 1;
   sent: any[] = [];
-  private listeners = new Map<string, Set<(ev: any) => void>>();
+  private listeners: MockListenerMap = new Map();
   addEventListener(type: string, fn: (ev: any) => void) {
-    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-    this.listeners.get(type)!.add(fn);
+    addMockListener(this.listeners, type, fn);
   }
   removeEventListener(type: string, fn: (ev: any) => void) {
-    this.listeners.get(type)?.delete(fn);
+    removeMockListener(this.listeners, type, fn);
   }
   send(data: string) {
     this.sent.push(JSON.parse(data));

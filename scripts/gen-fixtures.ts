@@ -1,20 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { REPO_ROOT, runGit } from "./mare-harness";
 
-const REPO_ROOT = resolve(import.meta.dir, "..");
 const FIXTURES_DIR = join(REPO_ROOT, "packages/node-renderer/fixtures");
 const MARE_BIN = process.env.MARE_BIN || "mare";
-
-function runGit(cwd: string, args: string[], env: Record<string, string | undefined>) {
-  const res = Bun.spawnSync(
-    ["env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_INDEX_FILE", "git", ...args],
-    { cwd, env, stdout: "pipe", stderr: "pipe" },
-  );
-  if (res.exitCode !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${res.stderr.toString()}`);
-  }
-}
 
 const tmpBase = process.env.TMPDIR || tmpdir();
 mkdirSync(tmpBase, { recursive: true });

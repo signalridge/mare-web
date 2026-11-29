@@ -1,4 +1,5 @@
 import type { WireNode } from "@mare-web/node-renderer";
+import { utf8ByteLength } from "@mare-web/node-renderer/utf8";
 import type {
   AgentEventEnvelope,
   BaselineActiveItem,
@@ -6,6 +7,8 @@ import type {
   SessionItem,
   WireMessage,
 } from "../rpc/types";
+
+export { utf8ByteLength };
 
 export interface ImageAttachment {
   mime: string;
@@ -90,12 +93,6 @@ export type TimelineEntry =
       data?: unknown;
     };
 
-const encoder = new TextEncoder();
-
-export function utf8ByteLength(text: string): number {
-  return encoder.encode(text).length;
-}
-
 export function extractTextFromBlocks(content: ContentBlock[] | string | undefined): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -151,17 +148,20 @@ function messageToBlocks(msg: WireMessage): AssistantBlock[] {
   return blocks;
 }
 
-function findToolCall(entries: TimelineEntry[], toolCallId: string): ToolCallView | undefined {
+function findToolCallMatch(
+  entries: TimelineEntry[],
+  toolCallId: string,
+): { entryIndex: number; tool: ToolCallView } | undefined {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
     if (entry.kind === "tool_call" && entry.tool.toolCallId === toolCallId) {
-      return entry.tool;
+      return { entryIndex: i, tool: entry.tool };
     }
     if (entry.kind === "assistant") {
       for (let j = entry.blocks.length - 1; j >= 0; j--) {
         const blk = entry.blocks[j]!;
         if (blk.type === "tool_call" && blk.toolCallId === toolCallId) {
-          return blk;
+          return { entryIndex: i, tool: blk };
         }
       }
     }
@@ -169,22 +169,12 @@ function findToolCall(entries: TimelineEntry[], toolCallId: string): ToolCallVie
   return undefined;
 }
 
+function findToolCall(entries: TimelineEntry[], toolCallId: string): ToolCallView | undefined {
+  return findToolCallMatch(entries, toolCallId)?.tool;
+}
+
 function findToolCallEntryIndex(entries: TimelineEntry[], toolCallId: string): number {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]!;
-    if (entry.kind === "tool_call" && entry.tool.toolCallId === toolCallId) {
-      return i;
-    }
-    if (entry.kind === "assistant") {
-      for (let j = entry.blocks.length - 1; j >= 0; j--) {
-        const blk = entry.blocks[j]!;
-        if (blk.type === "tool_call" && blk.toolCallId === toolCallId) {
-          return i;
-        }
-      }
-    }
-  }
-  return -1;
+  return findToolCallMatch(entries, toolCallId)?.entryIndex ?? -1;
 }
 
 function cloneTimelineEntry(e: TimelineEntry): TimelineEntry {

@@ -837,10 +837,6 @@ export function FileToolView(props: {
   );
 }
 
-export function ReadFileToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  return <FileToolView tool={props.tool} />;
-}
-
 export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null {
   const handle =
     typeof props.tool.arguments?.handle === "string" ? props.tool.arguments.handle : undefined;

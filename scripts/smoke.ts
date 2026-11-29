@@ -51,7 +51,6 @@ try {
 
   let rpcId = 1;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
-  const events: any[] = [];
   ws.onmessage = (ev) => {
     const msg = JSON.parse(String(ev.data));
     if (msg.id !== undefined && !msg.method) {
@@ -59,8 +58,6 @@ try {
       pending.delete(msg.id);
       if (msg.error) p?.reject(new Error(JSON.stringify(msg.error)));
       else p?.resolve(msg.result);
-    } else {
-      events.push(msg);
     }
   };
   const call = (method: string, params?: unknown) =>

@@ -300,14 +300,18 @@ export class MareRpcClient {
     });
   }
 
-  notify(method: string, params?: unknown): void {
-    if (!this.ws || !this.initialized) return;
-    const payload: JsonRpcEnvelope = { jsonrpc: "2.0", method };
-    if (params !== undefined) payload.params = params;
+  private notifyDisconnected(
+    outcome: { code?: number; reason?: string },
+    authRequired: boolean,
+  ): void {
     try {
-      this.ws.send(JSON.stringify(payload));
-    } catch {
-      // Ignore send errors on closed sockets during teardown.
+      this.options.onDisconnected?.({
+        code: outcome.code,
+        reason: outcome.reason,
+        authRequired,
+      });
+    } catch (err) {
+      console.error("[mare-rpc] onDisconnected threw:", err);
     }
   }
 
@@ -401,15 +405,7 @@ export class MareRpcClient {
 
       if (outcome.authRequired) {
         this.setState("auth_required", outcome.reason || "authentication required");
-        try {
-          this.options.onDisconnected?.({
-            code: outcome.code,
-            reason: outcome.reason,
-            authRequired: true,
-          });
-        } catch (err) {
-          console.error("[mare-rpc] onDisconnected threw:", err);
-        }
+        this.notifyDisconnected(outcome, true);
         // Pause retry loop until explicit reconnect() after user logs in via `mare web url`.
         const waitAc = new AbortController();
         this.retryAbort = waitAc;
@@ -428,27 +424,11 @@ export class MareRpcClient {
           "incompatible",
           outcome.reason || "Unsupported mare RPC protocol version",
         );
-        try {
-          this.options.onDisconnected?.({
-            code: outcome.code,
-            reason: outcome.reason,
-            authRequired: false,
-          });
-        } catch (err) {
-          console.error("[mare-rpc] onDisconnected threw:", err);
-        }
+        this.notifyDisconnected(outcome, false);
         return;
       }
 
-      try {
-        this.options.onDisconnected?.({
-          code: outcome.code,
-          reason: outcome.reason,
-          authRequired: false,
-        });
-      } catch (err) {
-        console.error("[mare-rpc] onDisconnected threw:", err);
-      }
+      this.notifyDisconnected(outcome, false);
       isRetry = true;
     }
   }

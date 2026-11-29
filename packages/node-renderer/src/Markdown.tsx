@@ -1,16 +1,13 @@
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { marked, type Token, type Tokens } from "marked";
 import type { ThemedToken } from "shiki/core";
+import { copyCodeToClipboard } from "./clipboard";
 import { highlightCodeTokens, type ThemeAppearance } from "./highlight";
 import { useThemeAppearance } from "./theme";
 import type { PresentedMarkdownBlock, WireNode } from "./types";
+import { utf8ByteLength } from "./utf8";
 
 const STREAMING_RENDER_INTERVAL_MS = 80;
-const textEncoder = new TextEncoder();
-
-function utf8Len(s: string): number {
-  return textEncoder.encode(s).length;
-}
 
 export function isSafeHref(href: string | undefined | null): string | null {
   if (!href) return null;
@@ -49,21 +46,15 @@ export function CodeBlock(props: {
     };
   });
 
-  const copyCode = async () => {
-    try {
-      await navigator.clipboard?.writeText(props.code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard may be unavailable in non-HTTPS or test environments.
-    }
-  };
-
   return (
     <div class="code-block" data-component="code-block">
       <div class="code-block-header">
         <span>{props.lang || "text"}</span>
-        <button type="button" class="btn btn-ghost btn-sm" onClick={copyCode}>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          onClick={() => copyCodeToClipboard(() => props.code, setCopied)}
+        >
           {copied() ? "Copied" : "Copy"}
         </button>
       </div>
@@ -147,7 +138,7 @@ function indexTokenBytes(tokens: Token[]): PositionedToken[] {
   let cursor = 0;
   return tokens.map((tok) => {
     const startByte = cursor;
-    cursor += utf8Len(tok.raw ?? "");
+    cursor += utf8ByteLength(tok.raw ?? "");
     return { tok, startByte, endByte: cursor };
   });
 }

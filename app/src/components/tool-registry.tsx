@@ -49,6 +49,26 @@ function extractStoredDiff(tool: ToolCallView): DiffViewProps | null {
   return null;
 }
 
+function extractEditDiff(tool: ToolCallView): DiffViewProps | null {
+  const stored = extractStoredDiff(tool);
+  if (stored) return stored;
+  const args = tool.arguments;
+  if (args && typeof args.old_string === "string" && typeof args.new_string === "string") {
+    return { oldText: args.old_string, newText: args.new_string, path: getPath(tool) };
+  }
+  return null;
+}
+
+function extractApplyPatchDiff(tool: ToolCallView): DiffViewProps | null {
+  const stored = extractStoredDiff(tool);
+  if (stored) return stored;
+  const input = tool.arguments?.input;
+  if (typeof input === "string" && input) {
+    return { unified: input, path: "apply_patch" };
+  }
+  return null;
+}
+
 const DEFAULT_PRESENTER: ToolPresenter = {
   summarize: (tool) => {
     const path = getPath(tool);
@@ -152,43 +172,16 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
   },
   edit: {
     summarize: (tool) => (getPath(tool) ? `Edit(${getPath(tool)})` : "Edit"),
-    extractDiff: (tool) => {
-      const stored = extractStoredDiff(tool);
-      if (stored) return stored;
-      const args = tool.arguments;
-      if (args && typeof args.old_string === "string" && typeof args.new_string === "string") {
-        return { oldText: args.old_string, newText: args.new_string, path: getPath(tool) };
-      }
-      return null;
-    },
+    extractDiff: extractEditDiff,
     renderBody: (tool) => {
-      const stored = extractStoredDiff(tool);
-      const args = tool.arguments;
-      const diff =
-        stored ??
-        (args && typeof args.old_string === "string" && typeof args.new_string === "string"
-          ? { oldText: args.old_string, newText: args.new_string, path: getPath(tool) }
-          : null);
-      return <FileToolView tool={tool} diff={diff} />;
+      return <FileToolView tool={tool} diff={extractEditDiff(tool)} />;
     },
   },
   apply_patch: {
     summarize: () => "ApplyPatch",
-    extractDiff: (tool) => {
-      const stored = extractStoredDiff(tool);
-      if (stored) return stored;
-      const input = tool.arguments?.input;
-      if (typeof input === "string" && input) {
-        return { unified: input, path: "apply_patch" };
-      }
-      return null;
-    },
+    extractDiff: extractApplyPatchDiff,
     renderBody: (tool) => {
-      const stored = extractStoredDiff(tool);
-      const input = tool.arguments?.input;
-      const diff =
-        stored ?? (typeof input === "string" && input ? { unified: input, path: "apply_patch" } : null);
-      return <FileToolView tool={tool} diff={diff} />;
+      return <FileToolView tool={tool} diff={extractApplyPatchDiff(tool)} />;
     },
   },
   bash: TERMINAL_PRESENTER,

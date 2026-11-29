@@ -1,5 +1,6 @@
 import { Check, Code2, Copy, Eye, Workflow } from "lucide-solid";
 import { useThemeAppearance } from "@mare-web/node-renderer";
+import { copyCodeToClipboard } from "@mare-web/node-renderer/clipboard";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { Button } from "./ui/button";
 
@@ -102,16 +103,6 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
     });
   });
 
-  const copySource = async () => {
-    try {
-      await navigator.clipboard?.writeText(props.source);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard may be restricted in headless contexts
-    }
-  };
-
   return (
     <div class="code-block mermaid-card" data-component="mermaid-diagram">
       <div class="code-block-header">
@@ -138,7 +129,11 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
               <span>Source</span>
             </Button>
           </Show>
-          <Button size="sm" variant="ghost" onClick={copySource}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => copyCodeToClipboard(() => props.source, setCopied)}
+          >
             {copied() ? <Check size={12} /> : <Copy size={12} />}
             <span>{copied() ? "Copied" : "Copy"}</span>
           </Button>
