@@ -3439,5 +3439,209 @@ describe("createMareStore baseline + callbacks", () => {
     });
     await dispose;
   });
+
+  test("createSession, forkSession, and deleteSession update pendingSwitchSessionId so new snapshots hydrate while stale snapshots are ignored", async () => {
+    let releaseCreate: (() => void) | null = null;
+    let releaseFork: (() => void) | null = null;
+    let sessionListMode: "initial" | "after_create" | "after_fork" | "after_delete" = "initial";
+
+    class LifecycleSnapWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-orig", session_epoch: "ep-0", name: "Origin", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          const data =
+            sessionListMode === "initial"
+              ? [{ session_id: "s-orig", name: "Origin", cwd: "/repo", loaded: true }]
+              : sessionListMode === "after_create"
+                ? [
+                    { session_id: "s-created", name: "Created", cwd: "/repo", loaded: true },
+                    { session_id: "s-orig", name: "Origin", cwd: "/repo", loaded: false },
+                  ]
+                : sessionListMode === "after_fork"
+                  ? [
+                      { session_id: "s-forked", name: "Forked", cwd: "/repo", loaded: true },
+                      { session_id: "s-created", name: "Created", cwd: "/repo", loaded: false },
+                    ]
+                  : [{ session_id: "s-created", name: "Created", cwd: "/repo", loaded: false }];
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data, next_cursor: null } }));
+          return;
+        }
+        if (msg.method === "session.create") {
+          sessionListMode = "after_create";
+          releaseCreate = () =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s-created", session_epoch: "ep-c", name: "Created", cwd: "/repo", loaded: true },
+            });
+          return;
+        }
+        if (msg.method === "session.fork") {
+          sessionListMode = "after_fork";
+          releaseFork = () =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s-forked", session_epoch: "ep-f", name: "Forked", cwd: "/repo", loaded: true },
+            });
+          return;
+        }
+        if (msg.method === "session.delete") {
+          sessionListMode = "after_delete";
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }));
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params?.session_id;
+          if (!sid) {
+            queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live" } }));
+            return;
+          }
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: `ep-${sid}`, seq: 2 } });
+            // Simulate a late/stale snapshot from outgoing s-orig right before target snapshot arrives
+            if (sid === "s-created" || sid === "s-forked") {
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: {
+                  session_id: "s-orig",
+                  session_epoch: "ep-0",
+                  seq: 99,
+                  retained: {
+                    state: "idle",
+                    active_items: [{ item_id: "stale-orig", item: { type: "assistant_message" }, content: [{ kind: "text", text: "STALE ORIG" }] }],
+                  },
+                },
+              });
+            }
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: sid,
+                session_epoch: `ep-${sid}`,
+                seq: 2,
+                baseline_id: `b-${sid}`,
+                retained: { state: "idle" },
+                parts: ["entries"],
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          const bid = msg.params?.baseline_id;
+          const entries =
+            bid === "b-s-created"
+              ? [{ type: "message", entry_id: "e-c1", message: { role: "user", content: [{ type: "text", text: "Created hello" }] } }]
+              : bid === "b-s-forked"
+                ? [{ type: "message", entry_id: "e-f1", message: { role: "assistant", content: [{ type: "text", text: "Forked branch content" }] } }]
+                : bid === "b-s-created-reload" || bid === "b-s-created"
+                  ? [{ type: "message", entry_id: "e-c1", message: { role: "user", content: [{ type: "text", text: "Created hello" }] } }]
+                  : [{ type: "message", entry_id: "e-o1", message: { role: "user", content: [{ type: "text", text: "Origin message" }] } }];
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: entries, next_cursor: null } }));
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: LifecycleSnapWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new LifecycleSnapWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Origin message")).toBe(true);
+
+      // 1. createSession accepts snapshot for s-created during hydrateSessionState and rejects outgoing s-orig
+      const createP = store.createSession({ name: "Created" });
+      await Bun.sleep(5);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "snapshot",
+        params: {
+          session_id: "s-orig",
+          session_epoch: "ep-0",
+          seq: 5,
+          retained: { state: "idle", active_items: [{ item_id: "x-stale", item: { type: "assistant_message" }, content: [{ kind: "text", text: "STALE" }] }] },
+        },
+      });
+      await Bun.sleep(5);
+      expect(store.timeline().length).toBe(0);
+      releaseCreate?.();
+      await createP;
+      await Bun.sleep(25);
+      expect(store.activeSession()?.session_id).toBe("s-created");
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Created hello")).toBe(true);
+      expect(store.timeline().some((e) => e.kind === "assistant" && JSON.stringify(e).includes("STALE"))).toBe(false);
+
+      // 2. forkSession accepts snapshot for s-forked during hydrateSessionState and rejects outgoing s-orig
+      const forkP = store.forkSession("s-created");
+      await Bun.sleep(5);
+      releaseFork?.();
+      await forkP;
+      await Bun.sleep(25);
+      expect(store.activeSession()?.session_id).toBe("s-forked");
+      expect(
+        store.timeline().some((e) => e.kind === "assistant" && e.blocks.some((b) => b.type === "text" && b.text === "Forked branch content")),
+      ).toBe(true);
+      expect(store.timeline().some((e) => JSON.stringify(e).includes("STALE ORIG"))).toBe(false);
+
+      // 3. deleteSession transitions cleanly to fallback session and accepts its snapshot
+      await store.deleteSession("s-forked");
+      await Bun.sleep(30);
+      expect(store.activeSession()?.session_id).toBe("s-created");
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Created hello")).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
 });
 

@@ -1408,6 +1408,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     subscribeGeneration += 1;
     attachGeneration += 1;
     subagentsGeneration += 1;
+    pendingSwitchSessionId = null;
     hydratingBaseline = false;
     hydratingSnapshot = false;
     try {
@@ -1810,6 +1811,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     try {
       const s = await rpc.call<LiveSession>("session.create", opts ?? {});
       if (myTransGen !== sessionTransitionGen) return;
+      pendingSwitchSessionId = s.session_id;
       await hydrateSessionState(s, true, myTransGen);
       if (myTransGen !== sessionTransitionGen) return;
       await refreshSessions();
@@ -1840,6 +1842,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     try {
       const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
       if (myTransGen !== sessionTransitionGen) return;
+      pendingSwitchSessionId = s.session_id;
       pendingTimelineTransition = true;
       clearTransientSessionUi();
       await hydrateSessionState(s, true, myTransGen);
@@ -1869,6 +1872,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         ...(beforeItemId ? { before_item_id: beforeItemId } : {}),
       });
       if (myTransGen !== sessionTransitionGen) return;
+      pendingSwitchSessionId = s.session_id;
       await hydrateSessionState(s, true, myTransGen);
       if (myTransGen !== sessionTransitionGen) return;
       await refreshSessions();
@@ -1902,10 +1906,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function deleteSession(sessionId: string): Promise<void> {
+    let deletingPending = false;
     try {
       const wasActive = activeSession()?.session_id === sessionId;
       if (wasActive) {
         sessionTransitionGen += 1;
+        pendingSwitchSessionId = "__deleting__";
+        deletingPending = true;
         failedPromptRetry = null;
         clearTransientSessionUi();
       }
@@ -1915,6 +1922,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
       await refreshSessions();
       if (wasActive) {
+        pendingSwitchSessionId = null;
+        deletingPending = false;
         const remaining = sessions();
         if (remaining.length > 0) {
           await switchSession(remaining[0]!.session_id);
@@ -1924,6 +1933,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      if (deletingPending && pendingSwitchSessionId === "__deleting__") {
+        pendingSwitchSessionId = null;
+      }
     }
   }
 
