@@ -2865,7 +2865,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     if (clearUi) clearTransientSessionUi();
     await hydrateSessionState(session, true, gen);
     if (gen !== sessionTransitionGen) return;
-    flushDeferredCatalogRefresh(session);
+    flushDeferredCatalogRefresh(activeSession());
     await refreshSessions();
   }
 

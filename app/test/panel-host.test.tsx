@@ -1508,10 +1508,11 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
     expect(document.activeElement).toBe(launcherB);
   });
 
-  test("PanelHost closes opened instance on post-open errors, stale_mount, createBridge throw, and abort before mount (#10)", async () => {
+  test("PanelHost closes opened instance once on post-open errors, stale_mount, createBridge throw, abort before mount, and post-create abort (#10)", async () => {
     const closed: Array<{ instanceId: string; reason: string }> = [];
+    const closedFor = (id: string) => closed.filter((entry) => entry.instanceId === id);
 
-    // 1. validatePanelEntryUrl failure after openPanel resolves closes the opened instance
+    // 1. validatePanelEntryUrl failure after openPanel resolves closes the opened instance once
     mount(() => (
       <PanelHost
         panel={makePanel({ entry_url: "/panels/ok.html" })}
@@ -1531,9 +1532,11 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
       />
     ));
     await Bun.sleep(20);
-    expect(closed).toContainEqual({ instanceId: "leak-url-1", reason: "invalid_entry_url" });
+    expect(closedFor("leak-url-1")).toEqual([
+      { instanceId: "leak-url-1", reason: "invalid_entry_url" },
+    ]);
 
-    // 2. Mount generation mismatch after openPanel resolves closes the opened instance
+    // 2. Mount generation mismatch after openPanel resolves closes the opened instance once
     mount(() => (
       <PanelHost
         panel={makePanel({ mount_generation: "mg-expected" })}
@@ -1553,9 +1556,11 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
       />
     ));
     await Bun.sleep(20);
-    expect(closed).toContainEqual({ instanceId: "leak-gen-1", reason: "stale_mount" });
+    expect(closedFor("leak-gen-1")).toEqual([
+      { instanceId: "leak-gen-1", reason: "stale_mount" },
+    ]);
 
-    // 3. createBridge throw after openPanel resolves closes the opened instance
+    // 3. createBridge throw after openPanel resolves closes the opened instance once
     mount(() => (
       <PanelHost
         panel={makePanel()}
@@ -1578,9 +1583,11 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
       />
     ));
     await Bun.sleep(20);
-    expect(closed).toContainEqual({ instanceId: "leak-bridge-1", reason: "open_failed" });
+    expect(closedFor("leak-bridge-1")).toEqual([
+      { instanceId: "leak-bridge-1", reason: "open_failed" },
+    ]);
 
-    // 4. Unmount/abort while openPanel is in-flight closes the resolved instance once openPanel settles
+    // 4. Unmount/abort while openPanel is in-flight closes the resolved instance once
     let resolveInflight!: (res: {
       instance_id: string;
       mount_generation: string;
@@ -1618,7 +1625,61 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
       methods: ["usage.get"],
     });
     await Bun.sleep(20);
-    expect(closed).toContainEqual({ instanceId: "leak-abort-1", reason: "aborted_before_mount" });
+    expect(closedFor("leak-abort-1")).toEqual([
+      { instanceId: "leak-abort-1", reason: "aborted_before_mount" },
+    ]);
+
+    // 5. Post-createBridge abort where custom bridge synchronously emits onCloseInstance inside dispose
+    // must invoke closePanel exactly once for the opened instance
+    const [showPostCreate, setShowPostCreate] = createSignal(true);
+    mount(() => (
+      <>
+        {showPostCreate() ? (
+          <PanelHost
+            panel={makePanel()}
+            sessionId="s1"
+            sessionEpoch="ep1"
+            theme={null}
+            connectionGeneration={1}
+            exactParentOrigin={ORIGIN}
+            openPanel={async () => ({
+              instance_id: "leak-post-create-1",
+              mount_generation: "mg-1",
+              entry_url: "/panels/ok.html",
+              methods: ["usage.get"],
+            })}
+            createBridge={(opts) => {
+              const iframe = document.createElement("iframe");
+              setShowPostCreate(false);
+              return {
+                iframe,
+                contentWindow: null,
+                instanceId: opts.binding.instance_id,
+                mountGeneration: opts.binding.mount_generation,
+                connectionGeneration: opts.connectionGeneration,
+                viewGeneration: opts.viewGeneration,
+                state: "handshaking",
+                ready: Promise.resolve(),
+                updateTheme: () => false,
+                dispose: async (reason = "disposed") => {
+                  opts.onCloseInstance?.({
+                    instanceId: opts.binding.instance_id,
+                    reason,
+                  });
+                },
+              };
+            }}
+            closePanel={(instanceId, reason) => {
+              closed.push({ instanceId, reason });
+            }}
+          />
+        ) : null}
+      </>
+    ));
+    await Bun.sleep(20);
+    expect(closedFor("leak-post-create-1")).toEqual([
+      { instanceId: "leak-post-create-1", reason: "aborted_before_mount" },
+    ]);
   });
 
   test("PanelIcon renders crisp distinct icons for clock, users, checklist, and workflow (#20)", () => {
@@ -2154,6 +2215,132 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
       method: "evolving.op",
       params: { ping: 1 },
     });
+
+    store.stop();
+  });
+
+  test("finishSessionTransition flushes deferred catalog refresh using post-hydration epoch after events.subscribe upgrade (#6)", async () => {
+    let ws!: MockSocket;
+    let holdS2Load: (() => void) | null = null;
+    let s2PanelsCalls = 0;
+    const pendingS2PanelsReplies: Array<() => void> = [];
+
+    const s2Panel = makePanel({
+      plugin: "epoch-panel",
+      panel_id: "main",
+      slot: "main",
+      scope: "session",
+      mount_generation: undefined,
+      asset_epoch: "ep-s2-upgraded",
+      methods: [],
+    });
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.2.0" },
+              capabilities: {
+                methods: ["services.list", "webserver.list_panels"],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: {
+                session_id: "s1",
+                session_epoch: "ep1",
+                cwd: "/repo",
+                loaded: true,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+              },
+            });
+          } else if (msg.method === "session.list") {
+            reply({
+              data: [
+                { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+                { session_id: "s2", session_epoch: "ep1", cwd: "/repo", loaded: false, created_at_ms: 2, updated_at_ms: 2 },
+              ],
+              next_cursor: null,
+            });
+          } else if (msg.method === "session.load") {
+            const sid = msg.params.session_id;
+            // Pre-hydration session carries old epoch "ep1"; events.subscribe will upgrade it to "ep2".
+            holdS2Load = () =>
+              reply({
+                session_id: sid,
+                session_epoch: "ep1",
+                cwd: "/repo",
+                loaded: true,
+                created_at_ms: 2,
+                updated_at_ms: 2,
+              });
+          } else if (msg.method === "ui.attach") {
+            const sid = msg.params?.session_id;
+            reply({
+              session_id: sid,
+              session_epoch: sid === "s2" ? "ep2" : "ep1",
+              responder: true,
+              takeover: [],
+              snapshot: { widgets: [], statuses: [], overlays: [] },
+            });
+          } else if (msg.method === "events.subscribe") {
+            const sid = msg.params?.session_id;
+            reply({ mode: "live", session_epoch: sid === "s2" ? "ep2" : "ep1", seq: 1 });
+          } else if (msg.method === "session.list_items") {
+            reply({ data: [] });
+          } else if (msg.method === "webserver.list_panels") {
+            if (msg.params?.session_id === "s2") {
+              s2PanelsCalls += 1;
+              if (s2PanelsCalls === 1) {
+                // Call #1 from hydrateSessionState Promise.all resolves so switchPromise completes
+                // while fire-and-forget Call #2 (ep2 upgrade) + Call #3 (deferred flush) remain in flight.
+                reply({ data: [s2Panel] });
+              } else {
+                pendingS2PanelsReplies.push(() => reply({ data: [s2Panel] }));
+              }
+            } else {
+              reply({ data: [] });
+            }
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(25);
+
+    const switchPromise = store.switchSession("s2");
+    await Bun.sleep(10);
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 2, session_id: "s2", reason: "reload_during_switch" },
+    });
+    await Bun.sleep(5);
+
+    holdS2Load!();
+    await switchPromise;
+    await Bun.sleep(10);
+
+    expect(store.activeSession()?.session_epoch).toBe("ep2");
+    expect(pendingS2PanelsReplies.length).toBeGreaterThanOrEqual(2);
+    for (const release of pendingS2PanelsReplies) {
+      release();
+    }
+    await Bun.sleep(20);
+
+    expect(store.sessionPanels().map((p) => `${p.plugin}:${p.panel_id}`)).toEqual([
+      "epoch-panel:main",
+    ]);
 
     store.stop();
   });

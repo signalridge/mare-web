@@ -263,7 +263,8 @@ export function PanelHost(props: PanelHostProps) {
           },
           onCloseInstance: ({ instanceId, reason }) => {
             if (instanceId === openedInstanceId) {
-              closedOpenedInstance = true;
+              closeOpenedInstance(reason);
+              return;
             }
             void props.closePanel?.(instanceId, reason);
           },
