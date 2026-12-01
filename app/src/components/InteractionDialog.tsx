@@ -11,6 +11,7 @@ import {
   untrack,
 } from "solid-js";
 import type { UiQuestionAnswer, UiQuestionItem, UiSelectItem, UiSelectParams } from "../rpc/types";
+import { isComposingKeyEvent } from "../lib/utils";
 import type { PendingDialog } from "../state/store";
 import { Button } from "./ui/button";
 import {
@@ -593,6 +594,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         value={textValue()}
                         onInput={(e) => setTextValue(e.currentTarget.value)}
                         onKeyDown={(e) => {
+                          if (isComposingKeyEvent(e)) return;
                           if (e.key === "Enter") textDialog()?.resolve({ text: textValue() });
                         }}
                       />
@@ -634,6 +636,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                 </AppDialogHeader>
                 <AppDialogBody
                   onKeyDown={(e) => {
+                    if (isComposingKeyEvent(e)) return;
                     if (e.key === "ArrowDown") {
                       e.preventDefault();
                       moveSelection(1);
@@ -821,7 +824,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                             <strong class="text-[14px]">{q.question}</strong>
                             <div class="flex items-center gap-2 shrink-0">
                               <Show when={q.header}>
-                                <span class="text-[13px] text-primary font-medium">{q.header}</span>
+                                <span class="text-[13px] text-muted-foreground font-medium">{q.header}</span>
                               </Show>
                               <Show when={allowSkip}>
                                 <Button

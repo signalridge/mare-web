@@ -6,10 +6,17 @@ export interface AppCollapsibleProps {
   open: boolean;
   onOpenChange: (next: boolean) => void;
   useViewTransition?: boolean;
+  variant?: "card" | "inline" | "tool";
   class?: string;
   dataComponent?: string;
   children: JSX.Element;
 }
+
+const VARIANT_CLASSES = {
+  card: "collapsible-card",
+  inline: "reasoning-disclosure",
+  tool: "tool-disclosure",
+} as const;
 
 export function AppCollapsible(props: AppCollapsibleProps) {
   const handleChange = (next: boolean) => {
@@ -24,7 +31,7 @@ export function AppCollapsible(props: AppCollapsibleProps) {
     <Collapsible
       open={props.open}
       onOpenChange={handleChange}
-      class={cn("collapsible-card", props.class)}
+      class={cn(VARIANT_CLASSES[props.variant ?? "card"], props.class)}
       data-component={props.dataComponent}
     >
       {props.children}

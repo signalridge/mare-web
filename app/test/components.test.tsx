@@ -13,6 +13,7 @@ import { Sidebar } from "../src/components/Sidebar";
 import { StatusBar } from "../src/components/StatusBar";
 import { ReasoningBlock, serializeEntryToMarkdown, Timeline, TimelineEntryView } from "../src/components/Timeline";
 import { MareThemeProvider } from "@mare-web/node-renderer";
+import { aggregateTimelineFileChanges } from "../src/components/tool-registry";
 import { ToolCard } from "../src/components/ToolCard";
 import { keyboardEventToMareKey } from "../src/surfaces/keymap";
 import { CommandPalette } from "../src/surfaces/CommandPalette";
@@ -20,6 +21,7 @@ import { OverlaySurface } from "../src/surfaces/OverlaySurface";
 import { WidgetArea } from "../src/surfaces/WidgetArea";
 import type { WebSocketLike } from "../src/rpc/client";
 import { createMareStore } from "../src/state/store";
+import { applyTimelineEventImmutable, type TimelineEntry, type ToolCallView } from "../src/state/timeline";
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
 let cleanupFns: Array<() => void> = [];
@@ -966,21 +968,13 @@ describe("Rich plugin tool renderers & interactive upgrades", () => {
     expect(root.textContent).not.toContain('"content":');
   });
 
-  test("Timeline renders empty hero workspace cards and fills starter prompt", () => {
-    let picked = "";
-    const root = mount(() => (
-      <Timeline
-        entries={[]}
-        onStarterPrompt={(p) => {
-          picked = p;
-        }}
-      />
-    ));
-    expect(root.querySelector('[data-component="empty-hero"]')).not.toBeNull();
-    const card = root.querySelector("button.hero-starter-card") as HTMLButtonElement;
-    expect(card).not.toBeNull();
-    card.click();
-    expect(picked.length).toBeGreaterThan(0);
+  test("Timeline renders calm empty editorial heading and workspace basename without starter cards", () => {
+    const root = mount(() => <Timeline entries={[]} workspaceCwd="/repo/mare-web" />);
+    const empty = root.querySelector('[data-component="empty-hero"]');
+    expect(empty).not.toBeNull();
+    expect(empty?.textContent).toContain("What are we building?");
+    expect(empty?.textContent).toContain("mare-web");
+    expect(root.querySelector("button.hero-starter-card")).toBeNull();
   });
 });
 
@@ -1188,10 +1182,9 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
     expect(runtimeRoot.textContent).toContain("deadbeef1");
   });
 
-  test("Composer supports @ file mentions, ! shell mode, ArrowUp/ArrowDown history, queued edits/promotion, and scope toggle", async () => {
+  test("Composer supports @ file mentions, ! shell mode, ArrowUp/ArrowDown history, and queued edits/promotion", async () => {
     const sent: Array<{ text: string; mode: string }> = [];
     const updates: Array<{ id: string; opts: { text?: string; lane?: string } }> = [];
-    const scopes: string[] = [];
 
     const root = mount(() => (
       <Composer
@@ -1200,8 +1193,6 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
         queue={[{ input_id: "q1", lane: "follow_up", text: "Check logs" }]}
         commands={[]}
         workspaceFiles={["app/src/App.tsx", "app/src/components/Composer.tsx"]}
-        modelScope="global"
-        onChangeModelScope={(s) => scopes.push(s)}
         onSend={async (text, mode) => {
           sent.push({ text, mode });
         }}
@@ -1253,10 +1244,8 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
     await Bun.sleep(5);
     expect(updates).toEqual([{ id: "q1", opts: { lane: "steer" } }]);
 
-    // 5. Scope toggle
-    const sessionRadio = root.querySelector('[role="radio"]:last-child') as HTMLElement;
-    sessionRadio.click();
-    expect(scopes).toEqual(["session"]);
+    // 5. Global | Session scope selector is kept out of the unified composer toolbar
+    expect(root.querySelector('[role="radio"]')).toBeNull();
   });
 
   test("Timeline supports per-turn Fork action and transcript search", async () => {
@@ -1765,6 +1754,31 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(root.querySelector('[data-status-id="left"]')).toBeNull();
     expect(root.querySelector('[data-status-id="git-branch"]')?.textContent).toContain("main");
     expect(root.querySelector('[data-status-id="jobs"]')?.textContent).toContain("2 jobs");
+
+    const integratedRoot = mount(() => (
+      <StatusBar
+        variant="integrated"
+        model={{ ref: "faux/echo", provider: "faux", name: "Echo", reasoning: true, context_window: 100_000 }}
+        models={[]}
+        effort="medium"
+        usage={{ context_tokens: 1000, totals: { input: 0, output: 0, cost: 0 } }}
+        permission={{ preset: "read-only", label: "READ" }}
+        statusSegments={[
+          { id: "left", align: "left", node: "READ" },
+          { id: "right", align: "right", node: "Echo thinking: medium" },
+          { id: "btw", align: "right", node: "side open" },
+        ]}
+        hostStatus={null}
+        busy={false}
+        canAnswerApprovals={true}
+        onSelectModel={async () => {}}
+        onSelectEffort={async () => {}}
+        onSelectPermission={async () => {}}
+      />
+    ));
+    expect(integratedRoot.querySelector('[data-status-id="left"]')).toBeNull();
+    expect(integratedRoot.querySelector('[data-status-id="right"]')).toBeNull();
+    expect(integratedRoot.querySelector('[data-status-id="btw"]')?.textContent).toContain("side open");
   });
 
   test("InteractionDialog renders tabbed select from tabs[activeTab].items, t.name, and t.selected", async () => {
@@ -1975,8 +1989,9 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
 
     // No nested interactive buttons inside role="button" or <button>
     expect(root.querySelectorAll('[role="button"] button, button button').length).toBe(0);
-    expect(root.textContent).toContain("dev/mare-web");
-    expect(root.textContent).toContain("dev/mare-core");
+    const rowButtons = Array.from(root.querySelectorAll("button.session-item-select")) as HTMLButtonElement[];
+    expect(rowButtons[0]!.getAttribute("title")).toContain("dev/mare-web");
+    expect(rowButtons[1]!.getAttribute("title")).toContain("dev/mare-core");
 
     // Clicking session trigger selects session
     (root.querySelectorAll("button.session-item-select")[1] as HTMLButtonElement).click();
@@ -3364,7 +3379,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await Bun.sleep(5);
     const sendBtn = Array.from(root.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "Send",
+      (b) => b.getAttribute("aria-label") === "Send",
     ) as HTMLButtonElement;
     expect(sendBtn).toBeDefined();
     expect(sendBtn.disabled).toBe(true);
@@ -3647,5 +3662,1389 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     }));
     await Bun.sleep(15);
     expect(document.body.querySelector("button.session-item.active")).toBeNull();
+  });
+});
+
+describe("Studio workbench shell & harness layout", () => {
+  test("defaults inspector closed, hides healthy Connected badge, uses New thread fallback, persists shell theme toggle, and keeps focus across empty->active transition", async () => {
+    try {
+      localStorage.removeItem("mare:shell-theme");
+    } catch {
+      // Ignore
+    }
+    Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
+
+    class StudioMockWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        const emitRes = (res: unknown) =>
+          queueMicrotask(() => {
+            this.listeners
+              .get("message")
+              ?.forEach((fn) => fn({ data: JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: res }) }));
+          });
+        if (msg.method === "initialize") {
+          emitRes({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.0.0" },
+            capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+            session: { session_id: "01a23232deadbeef", session_epoch: "ep1", cwd: "/workspace/mare-web", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+          });
+        } else if (msg.method === "session.list") {
+          emitRes({
+            data: [{ session_id: "01a23232deadbeef", cwd: "/workspace/mare-web", loaded: true, created_at_ms: 1, updated_at_ms: 1 }],
+          });
+        } else if (msg.method === "ui.attach") {
+          emitRes({ session_id: "01a23232deadbeef", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          emitRes({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "status.get") {
+          emitRes({ state: "idle", message: "", cwd: "/workspace/mare-web", seq: 1 });
+        } else if (msg.method === "theme.get") {
+          emitRes({ appearance: "dark", revision: 1, styles: {} });
+        } else if (msg.method === "agent.prompt") {
+          emitRes({ turn_id: "t1" });
+          queueMicrotask(() => {
+            this.emitMsg({
+              jsonrpc: "2.0",
+              method: "event",
+              params: {
+                type: "item/started",
+                session_id: "01a23232deadbeef",
+                session_epoch: "ep1",
+                seq: 2,
+                data: {
+                  item_id: "u1",
+                  item: {
+                    item_id: "u1",
+                    type: "user_message",
+                    message: { role: "user", content: [{ type: "text", text: "First message" }] },
+                  },
+                },
+              },
+            });
+          });
+        } else if (msg.id) {
+          emitRes({ data: [] });
+        }
+      }
+      close() {
+        this.readyState = 3;
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(payload: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(payload) }));
+      }
+    }
+
+    let ws!: StudioMockWs;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => (ws = new StudioMockWs()),
+    });
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(50);
+
+    const appEl = root.querySelector('[data-component="mare-app"]') as HTMLElement;
+    expect(appEl.getAttribute("data-connection-state")).toBe("connected");
+    expect(document.documentElement.dataset.mareShellTheme).toBe("studio");
+
+    // Inspector defaults closed even on 1440px desktop, with no activity badge initially
+    const inspector = root.querySelector("#workbench-inspector") as HTMLElement;
+    expect(inspector.getAttribute("aria-hidden")).toBe("true");
+    expect(root.querySelector(".inspector-badge")).toBeNull();
+
+    // Topbar hides healthy Connected pill & raw hex session ID, shows "New thread" and workspace basename
+    const topbar = root.querySelector("header.topbar") as HTMLElement;
+    expect(topbar.textContent).not.toContain("Connected");
+    expect(topbar.textContent).not.toContain("01a23232");
+    expect(topbar.textContent).toContain("New thread");
+    expect(topbar.textContent).toContain("mare-web");
+
+    // Empty workbench centers single mounted composer via .is-empty and preserves textarea node + focus on first send
+    const center = root.querySelector(".workbench-center") as HTMLElement;
+    expect(center.classList.contains("is-empty")).toBe(true);
+    const textarea = root.querySelector("textarea.composer-textarea") as HTMLTextAreaElement;
+    textarea.focus();
+    expect(document.activeElement).toBe(textarea);
+
+    textarea.value = "First message";
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await Bun.sleep(30);
+
+    expect(center.classList.contains("is-empty")).toBe(false);
+    expect(root.querySelector("textarea.composer-textarea")).toBe(textarea);
+    expect(document.activeElement).toBe(textarea);
+
+    // Adding an approval triggers the subtle inspector activity dot while inspector stays closed
+    ws.emitMsg({
+      jsonrpc: "2.0",
+      id: 980,
+      method: "approval.request",
+      params: { kind: "tool", tool: "bash", command: "ls", cwd: "/workspace/mare-web" },
+    });
+    await Bun.sleep(20);
+    expect(root.querySelector(".inspector-badge")).not.toBeNull();
+    store.answerApproval(980, "allow");
+    await Bun.sleep(20);
+    expect(root.querySelector(".inspector-badge")).toBeNull();
+
+    // Ctrl+I opens inspector cleanly
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "i", ctrlKey: true, bubbles: true }));
+    await Bun.sleep(15);
+    expect(inspector.getAttribute("aria-hidden")).toBe("false");
+
+    // Command Palette toggles shell theme between studio and tui and persists to localStorage
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    await Bun.sleep(20);
+    const palette = document.body.querySelector('[data-component="command-palette"]') as HTMLElement;
+    const toggleItem = Array.from(palette.querySelectorAll("button.cmd-palette-item")).find((b) =>
+      b.textContent?.includes("Switch web shell to TUI theme"),
+    ) as HTMLButtonElement;
+    expect(toggleItem).toBeDefined();
+    toggleItem.click();
+    await Bun.sleep(15);
+    expect(document.documentElement.dataset.mareShellTheme).toBe("tui");
+    expect(localStorage.getItem("mare:shell-theme")).toBe("tui");
+
+    // Reopen palette and switch back to Studio theme
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    await Bun.sleep(20);
+    const palette2 = document.body.querySelector('[data-component="command-palette"]') as HTMLElement;
+    const backItem = Array.from(palette2.querySelectorAll("button.cmd-palette-item")).find((b) =>
+      b.textContent?.includes("Switch web shell to Studio theme"),
+    ) as HTMLButtonElement;
+    expect(backItem).toBeDefined();
+    backItem.click();
+    await Bun.sleep(15);
+    expect(document.documentElement.dataset.mareShellTheme).toBe("studio");
+    expect(localStorage.getItem("mare:shell-theme")).toBe("studio");
+
+    store.stop();
+  });
+
+  test("Timeline renders deduplicated .turn-file-chips opening Inspector changes tab, Sidebar shows active diff counter, and jump-bottom hides during pending approval", async () => {
+    const editedSessionItems = [
+      {
+        item_id: "a-edits",
+        type: "assistant_message",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Updated alpha and added helper." },
+            { type: "tool_call", id: "tc-1", name: "edit", arguments: { path: "src/alpha.ts" } },
+            { type: "tool_call", id: "tc-2", name: "edit", arguments: { path: "src/alpha.ts" } },
+            {
+              type: "tool_call",
+              id: "tc-3",
+              name: "write",
+              arguments: { path: "src/helper.rs", content: "pub fn ok() -> bool {\n  true\n}\n" },
+            },
+            { type: "tool_call", id: "tc-err", name: "edit", arguments: { path: "src/ignored.ts" } },
+          ],
+        },
+      },
+      {
+        item_id: "tr-1",
+        type: "tool_call",
+        tool_call_id: "tc-1",
+        name: "edit",
+        status: "completed",
+        result_status: "completed",
+        message: {
+          role: "tool_result",
+          tool_call_id: "tc-1",
+          tool_name: "edit",
+          is_error: false,
+          content: [],
+          details: { path: "src/alpha.ts", diff: "@@ -1,2 +1,3 @@\n-old\n+new1\n+new2" },
+        },
+      },
+      {
+        item_id: "tr-2",
+        type: "tool_call",
+        tool_call_id: "tc-2",
+        name: "edit",
+        status: "completed",
+        result_status: "completed",
+        message: {
+          role: "tool_result",
+          tool_call_id: "tc-2",
+          tool_name: "edit",
+          is_error: false,
+          content: [],
+          details: { path: "src/alpha.ts", diff: "@@ -5 +5,2 @@\n same\n+new3" },
+        },
+      },
+      {
+        item_id: "tr-3",
+        type: "tool_call",
+        tool_call_id: "tc-3",
+        name: "write",
+        status: "completed",
+        result_status: "completed",
+        message: {
+          role: "tool_result",
+          tool_call_id: "tc-3",
+          tool_name: "write",
+          is_error: false,
+          content: [],
+          details: { path: "src/helper.rs" },
+        },
+      },
+      {
+        item_id: "tr-err",
+        type: "tool_call",
+        tool_call_id: "tc-err",
+        name: "edit",
+        status: "error",
+        result_status: "error",
+        message: {
+          role: "tool_result",
+          tool_call_id: "tc-err",
+          tool_name: "edit",
+          is_error: true,
+          content: [],
+          details: { path: "src/ignored.ts", diff: "@@ -1 +1 @@\n-bad\n+nope" },
+        },
+      },
+    ];
+
+    const now = Date.now();
+    class DiffChipsWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw) as { id?: number; method?: string };
+        const emitRes = (res: unknown) =>
+          queueMicrotask(() =>
+            this.listeners
+              .get("message")
+              ?.forEach((fn) => fn({ data: JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: res }) })),
+          );
+        if (msg.method === "initialize") {
+          emitRes({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.0.0" },
+            capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+            session: { session_id: "s-active-diff", session_epoch: "ep1", name: "Diff session", cwd: "/workspace/mare-web", loaded: true, created_at_ms: now, updated_at_ms: now },
+          });
+        } else if (msg.method === "session.list") {
+          emitRes({
+            data: [
+              { session_id: "s-active-diff", name: "Diff session", cwd: "/workspace/mare-web", loaded: true, created_at_ms: now, updated_at_ms: now },
+              { session_id: "s-idle-row", name: "Idle session", cwd: "/workspace/mare-web", loaded: false, created_at_ms: now - 300_000, updated_at_ms: now - 300_000 },
+            ],
+            has_more: false,
+          });
+        } else if (msg.method === "session.list_items") {
+          emitRes({ data: editedSessionItems, has_more: false });
+        } else if (msg.method === "events.subscribe") {
+          emitRes({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "ui.attach") {
+          emitRes({
+            session_id: "s-active-diff",
+            session_epoch: "ep1",
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "status.get") {
+          emitRes({ state: "idle", message: "", cwd: "/workspace/mare-web", seq: 1 });
+        } else if (msg.method === "theme.get") {
+          emitRes({ appearance: "dark", revision: 1, styles: {} });
+        } else if (msg.method === "permissions.get") {
+          emitRes({ preset: "auto", label: "Auto" });
+        } else if (msg.method === "permissions.list") {
+          emitRes({ presets: [{ name: "auto", label: "Auto", current: true }] });
+        } else if (msg.method === "commands.list" || msg.method === "models.list" || msg.method === "subagent.list") {
+          emitRes({ data: [], models: [], subagents: [] });
+        } else if (msg.id) {
+          emitRes({ data: [] });
+        }
+      }
+      close() {
+        this.readyState = 3;
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(payload: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(payload) }));
+      }
+    }
+
+    const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element>; disconnected: boolean }> = [];
+    const OrigRO = globalThis.ResizeObserver;
+    (globalThis as any).ResizeObserver = class MockResizeObserver {
+      private rec: { cb: ResizeObserverCallback; targets: Set<Element>; disconnected: boolean };
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: new Set(), disconnected: false };
+        observers.push(this.rec);
+      }
+      observe(el: Element) {
+        this.rec.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.rec.targets.delete(el);
+      }
+      disconnect() {
+        this.rec.disconnected = true;
+      }
+    };
+
+    try {
+      let ws!: DiffChipsWs;
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new DiffChipsWs()),
+      });
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(50);
+
+      const appScrollEl = root.querySelector(".timeline-scroll") as HTMLElement;
+      Object.defineProperty(appScrollEl, "clientWidth", { value: 800, configurable: true });
+      Object.defineProperty(appScrollEl, "clientHeight", { value: 600, configurable: true });
+      for (const obs of observers) {
+        if (obs.targets.has(appScrollEl)) {
+          obs.cb([{ target: appScrollEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+      await Bun.sleep(20);
+
+      // .turn-file-chips deduplicates src/alpha.ts (+3 -1) and includes src/helper.rs (+3), skipping errored src/ignored.ts
+      const chipGroup = root.querySelector('[data-component="turn-file-chips"]') as HTMLElement;
+      expect(chipGroup).not.toBeNull();
+      const chips = Array.from(chipGroup.querySelectorAll("button.turn-file-chip")) as HTMLButtonElement[];
+      expect(chips.length).toBe(2);
+      expect(chips[0]!.textContent).toContain("TS");
+      expect(chips[0]!.textContent).toContain("alpha.ts");
+      expect(chips[0]!.textContent).toContain("+3");
+      expect(chips[0]!.textContent).toContain("-1");
+      expect(chips[1]!.textContent).toContain("RS");
+      expect(chips[1]!.textContent).toContain("helper.rs");
+      expect(chips[1]!.textContent).toContain("+3");
+      expect(chipGroup.textContent).not.toContain("ignored.ts");
+
+      // Sidebar active row shows total diff stats (+6 -1) while idle row keeps timestamp
+      const sidebarRows = Array.from(root.querySelectorAll("#sessions-sidebar .session-item")) as HTMLElement[];
+      const activeRow = sidebarRows.find((r) => r.classList.contains("active"))!;
+      const idleRow = sidebarRows.find((r) => !r.classList.contains("active"))!;
+      const diffCounter = activeRow.querySelector('[data-component="session-diff-counter"]') as HTMLElement;
+      expect(diffCounter).not.toBeNull();
+      expect(diffCounter.textContent).toContain("+6");
+      expect(diffCounter.textContent).toContain("-1");
+      expect(idleRow.querySelector('[data-component="session-diff-counter"]')).toBeNull();
+      expect(idleRow.querySelector(".session-item-time")?.textContent).toContain("5m ago");
+
+      // Inspector starts closed; clicking a turn file chip opens Inspector directly on "changes" and expands src/alpha.ts
+      const inspector = root.querySelector("#workbench-inspector") as HTMLElement;
+      expect(inspector.getAttribute("aria-hidden")).toBe("true");
+      chips[0]!.click();
+      await Bun.sleep(15);
+      expect(inspector.getAttribute("aria-hidden")).toBe("false");
+      expect(inspector.querySelector("#inspector-tab-changes")?.getAttribute("aria-selected")).toBe("true");
+      expect(inspector.textContent).toContain("src/alpha.ts");
+      expect(inspector.querySelector("[data-component='diff-view']")?.textContent).toContain("new1");
+
+      // Verify jump-bottom-btn hides while hasPendingApproval=true and ApprovalCard uses tabIndex=-1
+      const [pendingApproval, setPendingApproval] = createSignal(false);
+      const tlRoot = mount(() => (
+        <Timeline
+          entries={[{ kind: "user", id: "u-scroll", text: "Scroll test", images: [] }]}
+          hasPendingApproval={pendingApproval()}
+        />
+      ));
+      const scrollEl = tlRoot.querySelector(".timeline-scroll") as HTMLElement;
+      Object.defineProperty(scrollEl, "scrollHeight", { value: 1000, configurable: true });
+      Object.defineProperty(scrollEl, "clientHeight", { value: 250, configurable: true });
+      scrollEl.scrollTop = 0;
+      scrollEl.dispatchEvent(new Event("scroll"));
+      await Bun.sleep(10);
+      expect(tlRoot.querySelector(".jump-bottom-btn")).not.toBeNull();
+
+      setPendingApproval(true);
+      await Bun.sleep(10);
+      expect(tlRoot.querySelector(".jump-bottom-btn")).toBeNull();
+
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 991,
+        method: "approval.request",
+        params: { kind: "tool", tool: "bash", command: "ls", cwd: "/workspace/mare-web" },
+      });
+      await Bun.sleep(20);
+      const approvalCard = root.querySelector('[data-component="approval-card"]') as HTMLElement;
+      expect(approvalCard).not.toBeNull();
+      expect(approvalCard.tabIndex).toBe(-1);
+
+      store.stop();
+    } finally {
+      (globalThis as any).ResizeObserver = OrigRO;
+    }
+  });
+
+  test("WeakMap caches turn/tool diffs over 200 streaming deltas and collapsed ToolCard defers heavy evaluation", async () => {
+    let oldStringReads = 0;
+    const argsWithCounter: Record<string, unknown> = { path: "src/cached.ts", new_string: "b\n" };
+    Object.defineProperty(argsWithCounter, "old_string", {
+      enumerable: true,
+      get() {
+        oldStringReads += 1;
+        return "a\n";
+      },
+    });
+
+    const completedTool = {
+      type: "tool_call" as const,
+      toolCallId: "tc-cache",
+      name: "edit",
+      arguments: argsWithCounter,
+      argumentsText: "",
+      output: "",
+      status: "completed" as const,
+      details: { path: "src/cached.ts" },
+    };
+
+    let entries: TimelineEntry[] = [
+      {
+        kind: "assistant",
+        id: "turn-cache-1",
+        itemId: "item-cache-1",
+        streaming: true,
+        blocks: [completedTool, { type: "text", text: "Start ", byteOffset: 6 }],
+      },
+    ];
+
+    expect(aggregateTimelineFileChanges(entries).length).toBe(1);
+    expect(oldStringReads).toBe(1);
+
+    // 200 sequential text deltas clone the assistant entry wrapper while keeping completedTool identity
+    let offset = 6;
+    for (let i = 0; i < 200; i++) {
+      const chunk = `w${i} `;
+      entries = applyTimelineEventImmutable(entries, {
+        type: "item/delta",
+        seq: i + 1,
+        data: { item_id: "item-cache-1", delta: chunk, offset, block_kind: "text" },
+      }).next;
+      offset += chunk.length;
+      const summary = aggregateTimelineFileChanges(entries);
+      expect(summary[0]?.adds).toBe(1);
+    }
+    // Zero extra recomputations of completedTool across all 200 text deltas
+    expect(oldStringReads).toBe(1);
+
+    // Collapsed ToolCard defers diff/details evaluation until opened
+    let detailReads = 0;
+    const detailsWithCounter: Record<string, unknown> = { path: "src/lazy.ts" };
+    Object.defineProperty(detailsWithCounter, "diff", {
+      enumerable: true,
+      get() {
+        detailReads += 1;
+        return "--- a/src/lazy.ts\n+++ b/src/lazy.ts\n@@ -1 +1 @@\n-x\n+y\n";
+      },
+    });
+    const lazyTool: ToolCallView = {
+      toolCallId: "tc-lazy",
+      name: "edit",
+      arguments: { path: "src/lazy.ts" },
+      argumentsText: '{"path":"src/lazy.ts"}',
+      output: "",
+      status: "completed",
+      details: detailsWithCounter,
+    };
+
+    const cardRoot = mount(() => <ToolCard tool={lazyTool} />);
+    await Bun.sleep(10);
+    expect(detailReads).toBe(0);
+    expect(cardRoot.querySelector('[data-component="diff-view"]')).toBeNull();
+
+    (cardRoot.querySelector(".collapsible-trigger") as HTMLButtonElement).click();
+    await Bun.sleep(15);
+    expect(detailReads).toBeGreaterThan(0);
+    expect(cardRoot.querySelector('[data-component="diff-view"]')).not.toBeNull();
+  });
+
+  test("mobile narrow viewport elevates ApprovalCard outside inert drawer and Escape closes drawer", async () => {
+    const origWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true, writable: true });
+
+    const sent: any[] = [];
+    class MobileWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-mob", session_epoch: "ep-mob", name: "Mobile", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-mob", name: "Mobile", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-mob", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "ui.attach") {
+          queueMicrotask(() =>
+            this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { session_id: "s-mob", session_epoch: "ep-mob", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } } }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+      close() {}
+    }
+
+    try {
+      let ws!: MobileWs;
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new MobileWs()),
+      });
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      // Request approval and open mobile sidebar drawer
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 801,
+        method: "approval.request",
+        params: { kind: "tool", tool: "bash", command: "ls", cwd: "/repo" },
+      });
+      await Bun.sleep(20);
+
+      const sidebarToggle = root.querySelector('button[aria-label="Toggle sessions sidebar"]') as HTMLButtonElement;
+      sidebarToggle.click();
+      await Bun.sleep(20);
+
+      const sidebar = root.querySelector("#sessions-sidebar") as HTMLElement;
+      expect(sidebar.classList.contains("collapsed")).toBe(false);
+      // ApprovalCard is elevated outside inert workbench-center so it stays interactive
+      const layer = root.querySelector(".approval-dock-layer") as HTMLElement;
+      expect(layer).not.toBeNull();
+      const elevatedCard = layer.querySelector('[data-component="approval-card"]') as HTMLElement;
+      expect(elevatedCard).not.toBeNull();
+      expect(elevatedCard.closest("[inert]")).toBeNull();
+
+      // Escape inside sidebar drawer closes drawer instead of answering approval
+      const sidebarNewBtn = sidebar.querySelector(".sidebar-new-btn") as HTMLButtonElement;
+      sidebarNewBtn.focus();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Bun.sleep(15);
+      expect(sidebar.classList.contains("collapsed")).toBe(true);
+
+      // Click Allow once on ApprovalCard
+      const allowBtn = Array.from(
+        root.querySelectorAll('[data-component="approval-card"] button'),
+      ).find((b) => b.textContent?.trim() === "Allow once") as HTMLButtonElement;
+      allowBtn.click();
+      await Bun.sleep(15);
+      expect(sent.some((m) => m.id === 801 && m.result?.decision === "allow")).toBe(true);
+
+      store.stop();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: origWidth, configurable: true, writable: true });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  test("guards IME composition (isComposing / keyCode 229) across InteractionDialog, CommandPalette, Composer queue edit, and App rename", async () => {
+    // 1. InteractionDialog ui.input
+    const inputAnswers: any[] = [];
+    const inputDlg = mount(() => (
+      <InteractionDialog
+        dialog={{
+          kind: "input",
+          rpcId: 1,
+          params: { title: "Name" },
+          resolve: (r) => inputAnswers.push(r),
+        }}
+      />
+    ));
+    await Bun.sleep(15);
+    const uiInput = document.body.querySelector('input[type="text"]') as HTMLInputElement;
+    uiInput.value = "東京";
+    uiInput.dispatchEvent(new Event("input", { bubbles: true }));
+    uiInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    uiInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+    expect(inputAnswers.length).toBe(0);
+    uiInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(inputAnswers).toEqual([{ text: "東京" }]);
+    void inputDlg;
+
+    // 2. InteractionDialog ui.select
+    const selectAnswers: any[] = [];
+    mount(() => (
+      <InteractionDialog
+        dialog={{
+          kind: "select",
+          rpcId: 2,
+          params: { title: "Pick", items: [{ label: "One" }, { label: "Two" }], allow_search: true },
+          resolve: (r) => selectAnswers.push(r),
+        }}
+      />
+    ));
+    await Bun.sleep(15);
+    const selectSearch = document.body.querySelector('[role="dialog"] input.sidebar-search') as HTMLInputElement;
+    selectSearch.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 229, bubbles: true }));
+    selectSearch.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    expect(selectAnswers.length).toBe(0);
+
+    // 3. CommandPalette
+    let paletteClosed = false;
+    let paletteRan = false;
+    mount(() => (
+      <CommandPalette
+        open={true}
+        onClose={() => {
+          paletteClosed = true;
+        }}
+        items={[{ id: "a1", category: "Action", title: "Do thing", run: () => { paletteRan = true; } }]}
+      />
+    ));
+    await Bun.sleep(15);
+    const palInput = document.body.querySelector('[data-component="command-palette"] input') as HTMLInputElement;
+    palInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    palInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+    expect(paletteClosed).toBe(false);
+    expect(paletteRan).toBe(false);
+
+    // 4. Composer inline queued edit
+    const queueUpdates: any[] = [];
+    const compRoot = mount(() => (
+      <Composer
+        disabled={false}
+        busy={true}
+        queue={[{ input_id: "q-ime", lane: "follow_up", text: "queued item" }]}
+        commands={[]}
+        onSend={async () => {}}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+        onUpdateQueued={async (id, opts) => {
+          queueUpdates.push({ id, opts });
+        }}
+      />
+    ));
+    await Bun.sleep(10);
+    (compRoot.querySelector('button[aria-label="Edit queued input"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    const qEdit = compRoot.querySelector("input.queue-chip-edit") as HTMLInputElement;
+    qEdit.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    qEdit.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+    expect(queueUpdates.length).toBe(0);
+    expect(compRoot.querySelector("input.queue-chip-edit")).not.toBeNull();
+
+    // Clean up open portal dialogs from cases 1-4 before testing App inline rename
+    for (const fn of cleanupFns.splice(0)) fn();
+    document.body.innerHTML = "";
+
+    // 5. App inline session rename
+    const renameCalls: any[] = [];
+    class RenameWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-ren", session_epoch: "ep-r", name: "Original", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-ren", name: "Original", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "session.update") {
+          renameCalls.push(msg.params);
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s-ren", session_epoch: "ep-r", name: msg.params.name, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-r", seq: 1 } }));
+          return;
+        }
+        if (msg.method === "ui.attach") {
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { session_id: "s-ren", session_epoch: "ep-r", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } } }));
+          return;
+        }
+        queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+      close() {}
+    }
+
+    let rws!: RenameWs;
+    const rStore = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (rws = new RenameWs()) });
+    const appRoot = mount(() => <App store={rStore} />);
+    await Bun.sleep(0);
+    rws.open();
+    await Bun.sleep(50);
+    (appRoot.querySelector("button.session-title-btn") as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    const renInput = appRoot.querySelector('input[aria-label="Rename session"]') as HTMLInputElement;
+    renInput.value = "新名前";
+    renInput.dispatchEvent(new Event("input", { bubbles: true }));
+    renInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    renInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+    expect(renameCalls.length).toBe(0);
+    renInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await Bun.sleep(15);
+    expect(renameCalls.length).toBe(1);
+    expect(renameCalls[0].name).toBe("新名前");
+    rStore.stop();
+  });
+
+  test("Native Plugins, MCP Servers, and Settings views enforce capability gating, denial handling, and redacted secret safety", async () => {
+    const sent: any[] = [];
+    let denyPlugins = false;
+    let olderHostMethods = false;
+
+    class MgmtWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: olderHostMethods
+                    ? ["session.list", "events.subscribe", "commands.run"]
+                    : [
+                        "session.list",
+                        "events.subscribe",
+                        "plugins.list",
+                        "plugins.check",
+                        "plugins.install",
+                        "plugins.update",
+                        "plugins.uninstall",
+                        "mcp.list_servers",
+                        "mcp.list_tools",
+                        "mcp.list_resources",
+                        "mcp.read_resource",
+                        "mcp.list_prompts",
+                        "mcp.reconnect",
+                        "config.describe",
+                        "options.get",
+                        "options.set",
+                      ],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-mgmt", session_epoch: "ep-m", name: "Studio", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-mgmt", name: "Studio", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-m", seq: 1 } }));
+          return;
+        }
+        if (msg.method === "plugins.list") {
+          if (denyPlugins) {
+            queueMicrotask(() =>
+              this.emitMsg({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "plugins admin denied", data: { code: "denied" } } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  {
+                    name: "mare-git",
+                    scope: "user",
+                    display: "Git Helpers",
+                    url: "git:example/mare-git",
+                    dir: "/plugins/git",
+                    local: false,
+                    installed: true,
+                    disabled: false,
+                    commit: "abc1234deadbeef",
+                    dirty: false,
+                    manifest: { version: "0.4.2", description: "Git commands", provides: { commands: ["gst"] } },
+                  },
+                ],
+                dirs: [],
+                diagnostics: [],
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "plugins.check") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ name: "mare-git", status: "outdated", behind_count: 2, commits: [], breaking: false }] },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "plugins.install") {
+          queueMicrotask(() =>
+            this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { log: ["Installed pkg"] } }),
+          );
+          return;
+        }
+        if (msg.method === "mcp.list_servers") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [{ name: "linear", state: "connected", transport: "stdio", tools: 2 }],
+                errors: [],
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "mcp.list_tools") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ server: "linear", name: "list_issues", registered_name: "mcp__linear__list_issues", description: "List issues" }] },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "mcp.list_resources") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ server: "linear", uri: "linear://issues", name: "Issues" }], resource_templates: [] },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "mcp.read_resource") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { contents: [{ text: "Issue #101", mimeType: "text/plain" }] },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "mcp.reconnect") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { name: "linear", state: "connected", transport: "stdio", tools: 2 },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "config.describe") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                options: {
+                  "auth.api_key": { effective: "[REDACTED]", sensitive: true, redacted: true, description: "Secret key" },
+                  "ui.reduce_motion": { effective: false, type: "boolean", source: { layer: "default" }, description: "Disable animations" },
+                },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "options.get") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { "auth.api_key": "[REDACTED]", "ui.reduce_motion": false },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+      close() {}
+    }
+
+    let ws!: MgmtWs;
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new MgmtWs()) });
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(40);
+
+    // 1. Plugins view
+    const navButtons = Array.from(root.querySelectorAll(".sidebar-utility-footer button")) as HTMLButtonElement[];
+    navButtons[0]!.click();
+    await Bun.sleep(30);
+    const pluginsView = root.querySelector('[data-component="plugins-view"]') as HTMLElement;
+    expect(pluginsView).not.toBeNull();
+    expect(pluginsView.textContent).toContain("Git Helpers");
+
+    (Array.from(pluginsView.querySelectorAll("button")).find((b) => b.textContent?.includes("Check updates")) as HTMLButtonElement).click();
+    await Bun.sleep(20);
+    expect(pluginsView.textContent).toContain("2 behind");
+
+    // 2. Denied plugins inspection NEVER falls back to /plugins command
+    denyPlugins = true;
+    (pluginsView.querySelector('button[aria-label="Refresh Plugins"]') as HTMLButtonElement).click();
+    await Bun.sleep(20);
+    expect(pluginsView.querySelector('[data-component="plugins-denied"]')).not.toBeNull();
+    expect(sent.some((m) => m.method === "commands.run" && String(m.params?.line).includes("/plugins"))).toBe(false);
+    denyPlugins = false;
+
+    // 3. MCP Servers view
+    navButtons[1]!.click();
+    await Bun.sleep(30);
+    const mcpView = root.querySelector('[data-component="mcp-view"]') as HTMLElement;
+    expect(mcpView).not.toBeNull();
+    expect(mcpView.textContent).toContain("linear");
+    expect(mcpView.textContent).toContain("mcp__linear__list_issues");
+
+    // Read a resource
+    const resTab = Array.from(mcpView.querySelectorAll('[role="tab"], button.segmented-tab')).find((b) =>
+      b.textContent?.includes("Resources"),
+    ) as HTMLButtonElement;
+    resTab.click();
+    await Bun.sleep(10);
+    (Array.from(mcpView.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Read") as HTMLButtonElement).click();
+    await Bun.sleep(20);
+    expect(mcpView.textContent).toContain("Issue #101");
+
+    // Reconnect server
+    (Array.from(mcpView.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Reconnect") as HTMLButtonElement).click();
+    await Bun.sleep(20);
+    expect(sent.some((m) => m.method === "mcp.reconnect" && m.params?.server === "linear")).toBe(true);
+
+    // 4. Settings view & secrets write-back protection
+    navButtons[2]!.click();
+    await Bun.sleep(30);
+    const settingsView = root.querySelector('[data-component="settings-view"]') as HTMLElement;
+    expect(settingsView.querySelector('[data-component="redacted-option"]')?.textContent).toContain("Redacted (read-only)");
+    const toggleBtn = settingsView.querySelector('button[aria-label="Toggle ui.reduce_motion"]') as HTMLButtonElement;
+    toggleBtn.click();
+    await Bun.sleep(10);
+    (Array.from(settingsView.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    await Bun.sleep(25);
+    const optSetCall = sent.find((m) => m.method === "options.set");
+    expect(optSetCall).toBeDefined();
+    expect(optSetCall.params.values).toEqual({ "ui.reduce_motion": true });
+    expect("auth.api_key" in optSetCall.params.values).toBe(false);
+
+    // 5. Explicit capability check on older host shows /plugins fallback button
+    olderHostMethods = true;
+    ws.open();
+    await Bun.sleep(40);
+    navButtons[0]!.click();
+    await Bun.sleep(25);
+    expect(root.querySelector('[data-component="plugins-unsupported"]')).not.toBeNull();
+    expect(root.textContent).toContain("Open /plugins dialog");
+
+    store.stop();
+  });
+
+  test("Subagent UI: Sidebar child tree, inline SubagentRunCard Peek/Steer/Cancel, structured errors, and Inspector Agents detail", async () => {
+    const sent: any[] = [];
+    const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+    const OrigRO = globalThis.ResizeObserver;
+    (globalThis as any).ResizeObserver = class MockRO {
+      private rec: { cb: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: new Set() };
+        observers.push(this.rec);
+      }
+      observe(el: Element) {
+        this.rec.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.rec.targets.delete(el);
+      }
+      disconnect() {}
+    };
+
+    class SubagentUiWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-parent", session_epoch: "ep-p", name: "Parent thread", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-parent", name: "Parent thread", cwd: "/repo", loaded: true, updated_at_ms: Date.now() },
+                  { session_id: "sa-run-1", parent_session_id: "s-parent", name: "Researcher child", cwd: "/repo", loaded: false, status: "busy", updated_at_ms: Date.now() },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params.session_id;
+          if (sid === "s-parent") {
+            queueMicrotask(() => {
+              this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-p", seq: 2 } });
+              this.emitMsg({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: { session_id: "s-parent", session_epoch: "ep-p", seq: 2, baseline_id: "b-sa", retained: { state: "idle" }, parts: ["entries"] },
+              });
+            });
+          } else {
+            queueMicrotask(() =>
+              this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: `ep-${sid}`, seq: 1 } }),
+            );
+          }
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  {
+                    type: "message",
+                    entry_id: "m-sa-1",
+                    message: {
+                      role: "assistant",
+                      content: [
+                        { type: "text", text: "Running subagents" },
+                        { type: "tool_call", id: "tc-sa1", name: "subagent", arguments: { type: "explorer", label: "Scan AST" } },
+                        { type: "tool_call", id: "tc-sa2", name: "subagent", arguments: { type: "reviewer", label: "Check PR" } },
+                      ],
+                    },
+                  },
+                  {
+                    type: "message",
+                    entry_id: "m-sa-1-tr1",
+                    message: {
+                      role: "tool_result",
+                      tool_call_id: "tc-sa1",
+                      tool_name: "subagent",
+                      content: [{ type: "text", text: '{"subagent_id":"sa-run-1","status":"running"}' }],
+                      details: { subagent_id: "sa-run-1", status: "running" },
+                    },
+                  },
+                  {
+                    type: "message",
+                    entry_id: "m-sa-1-tr2",
+                    message: {
+                      role: "tool_result",
+                      tool_call_id: "tc-sa2",
+                      tool_name: "subagent",
+                      is_error: true,
+                      content: [{ type: "text", text: '{"subagent_id":"sa-fail-2","status":"failed"}' }],
+                      details: { subagent_id: "sa-fail-2", status: "failed", error: { code: "E_TIMEOUT", message: "Worker timed out" } },
+                    },
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "subagent.list") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  {
+                    subagent_id: "sa-run-1",
+                    parent_session_id: "s-parent",
+                    type: "explorer",
+                    label: "Scan AST",
+                    task: "Find entrypoints",
+                    status: "running",
+                    started_at_ms: Date.now() - 5000,
+                  },
+                  {
+                    subagent_id: "sa-fail-2",
+                    parent_session_id: "s-parent",
+                    type: "reviewer",
+                    label: "Check PR",
+                    task: "Verify edge cases",
+                    status: "failed",
+                    started_at_ms: Date.now() - 12000,
+                    ended_at_ms: Date.now() - 2000,
+                    error: { code: "E_TIMEOUT", message: "Worker timed out" },
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "subagent.get") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                subagent_id: msg.params.subagent_id,
+                parent_session_id: "s-parent",
+                type: "explorer",
+                label: "Scan AST",
+                task: "Find entrypoints",
+                status: "running",
+                started_at_ms: Date.now() - 5000,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "subagent.wait") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { subagent_id: msg.params.subagent_id, status: "running", timed_out: true, text: "Inspecting src/index.ts..." },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ item_id: "c1", type: "assistant_message", message: { role: "assistant", content: [{ type: "text", text: "Child transcript preview" }] } }], next_cursor: null },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+      close() {}
+    }
+
+    try {
+      let ws!: SubagentUiWs;
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new SubagentUiWs()) });
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(60);
+
+      const appScrollEl = root.querySelector(".timeline-scroll") as HTMLElement;
+      Object.defineProperty(appScrollEl, "clientWidth", { value: 800, configurable: true });
+      Object.defineProperty(appScrollEl, "clientHeight", { value: 600, configurable: true });
+      for (const obs of observers) {
+        if (obs.targets.has(appScrollEl)) {
+          obs.cb([{ target: appScrollEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+      await Bun.sleep(20);
+
+      // 1. Sidebar groups child tree cleanly under Parent thread
+      const tree = root.querySelector('[data-component="sidebar-child-tree"]') as HTMLElement;
+      expect(tree).not.toBeNull();
+      expect(tree.textContent).toContain("Scan AST");
+      expect(tree.textContent).toContain("Check PR");
+
+      // 2. Inline Timeline SubagentRunCard renders summary, pills, structured error (NO [object Object])
+      const card = root.querySelector('[data-component="subagent-run-card"]') as HTMLElement;
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain("1 running · 1 failed");
+      expect(card.textContent).toContain("E_TIMEOUT: Worker timed out");
+      expect(root.textContent).not.toContain("[object Object]");
+
+      // 3. Inline Steer on SubagentRunCard calls subagent.steer
+      (card.querySelector('button[aria-label="Steer subagent Scan AST"]') as HTMLButtonElement).click();
+      await Bun.sleep(10);
+      const steerInput = card.querySelector('input[aria-label="Steer prompt for Scan AST"]') as HTMLInputElement;
+      steerInput.value = "Focus on auth.ts";
+      steerInput.dispatchEvent(new Event("input", { bubbles: true }));
+      (Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Send") as HTMLButtonElement).click();
+      await Bun.sleep(20);
+      expect(sent.some((m) => m.method === "subagent.steer" && m.params?.subagent_id === "sa-run-1" && m.params?.text === "Focus on auth.ts")).toBe(true);
+
+      // 4. Peek child row from Sidebar opens Inspector Agents detail pane with transcript & Open thread
+      (tree.querySelector('button.sidebar-tree-child') as HTMLButtonElement).click();
+      await Bun.sleep(40);
+      const detail = root.querySelector('[data-component="inspector-agent-detail"]') as HTMLElement;
+      expect(detail).not.toBeNull();
+      expect(detail.textContent).toContain("Find entrypoints");
+      expect(detail.textContent).toContain("Child transcript preview");
+
+      // Cancel run inside Inspector calls subagent.cancel
+      (Array.from(detail.querySelectorAll("button")).find((b) => b.textContent?.includes("Cancel run")) as HTMLButtonElement).click();
+      await Bun.sleep(20);
+      expect(sent.some((m) => m.method === "subagent.cancel" && m.params?.subagent_id === "sa-run-1")).toBe(true);
+
+      // Open thread switches session to child thread
+      (Array.from(detail.querySelectorAll("button")).find((b) => b.textContent?.includes("Open thread")) as HTMLButtonElement).click();
+      await Bun.sleep(30);
+      expect(store.activeSession()?.session_id).toBe("sa-run-1");
+
+      store.stop();
+    } finally {
+      (globalThis as any).ResizeObserver = OrigRO;
+    }
   });
 });

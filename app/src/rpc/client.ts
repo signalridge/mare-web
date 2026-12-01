@@ -233,7 +233,12 @@ export class MareRpcClient {
         return true;
       } catch {
         if (this.running && gen === this.generation) {
-          this.reconnect();
+          if (!this.networkAvailable) {
+            this.setState("disconnected", "offline");
+            this.generationAbort?.abort();
+          } else {
+            this.reconnect();
+          }
         }
         return false;
       } finally {
@@ -436,6 +441,7 @@ export class MareRpcClient {
       }
 
       if (outcome.incompatible) {
+        this.running = false;
         this.setState(
           "incompatible",
           outcome.reason || "Unsupported mare RPC protocol version",

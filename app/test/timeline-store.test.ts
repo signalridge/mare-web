@@ -729,6 +729,12 @@ describe("createMareStore baseline + callbacks", () => {
         },
         {
           type: "custom",
+          entry_id: "c-engine-internal",
+          kind: "agent/request",
+          data: { attempt: 0, request_id: "req-internal" },
+        },
+        {
+          type: "custom",
           entry_id: "c-note",
           custom_type: "plugin/metrics",
           title: "Benchmark run",
@@ -1965,6 +1971,835 @@ describe("createMareStore baseline + callbacks", () => {
     expect(store.subagents()).toEqual([]);
 
     store.stop();
+  });
+
+  test("paginates session.list_items with stale_session retry, replays buffered events, and recovers live mode across pages", async () => {
+    class PagedWs {
+      static OPEN = 1;
+      readyState = 1;
+      sent: any[] = [];
+      listItemsCalls: Array<{ sid: string; cursor?: string; limit?: number }> = [];
+      private listeners: MockListenerMap = new Map();
+      private staleOnce = true;
+
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        if (!msg.method) return;
+
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "session.list_items", "session.load", "events.subscribe", "ui.attach"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-snap", session_epoch: "ep-s", name: "Snap", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-snap", name: "Snap", cwd: "/repo", loaded: true, updated_at_ms: 10 },
+                  { session_id: "s-live", name: "Live", cwd: "/repo", loaded: false, updated_at_ms: 20 },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params.session_id;
+          if (sid === "s-snap") {
+            queueMicrotask(() => {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-s", seq: 40 } });
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: { session_id: "s-snap", session_epoch: "ep-s", seq: 40, retained: { state: "idle" }, parts: [] },
+              });
+            });
+          } else {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-s-live", seq: 51 } }),
+            );
+          }
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params.session_id as string;
+          const cursor = msg.params.cursor as string | undefined;
+          const limit = msg.params.limit as number | undefined;
+          this.listItemsCalls.push({ sid, cursor, limit });
+
+          if (sid === "s-snap") {
+            if (cursor === "page-2" && this.staleOnce) {
+              this.staleOnce = false;
+              queueMicrotask(() =>
+                this.emit({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  error: { code: -32000, message: "session changed", data: { code: "stale_session" } },
+                }),
+              );
+              return;
+            }
+            if (!cursor) {
+              // Emit a post-cut event while snapshot fallback is mid-pagination
+              this.emit({
+                jsonrpc: "2.0",
+                method: "event",
+                params: { type: "host/notice", seq: 41, session_id: "s-snap", data: { level: "info", text: "Buffered snap notice" } },
+              });
+              const page1 = Array.from({ length: 22 }, (_, idx) => ({
+                item_id: `snap-u-${idx}`,
+                type: "user_message",
+                message: { role: "user", content: [{ type: "text", text: `Snap item ${idx}` }] },
+              }));
+              queueMicrotask(() =>
+                this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: page1, next_cursor: "page-2" } }),
+              );
+              return;
+            }
+            const page2 = Array.from({ length: 5 }, (_, idx) => ({
+              item_id: `snap-u-${22 + idx}`,
+              type: "user_message",
+              message: { role: "user", content: [{ type: "text", text: `Snap item ${22 + idx}` }] },
+            }));
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: page2, next_cursor: null } }),
+            );
+            return;
+          }
+
+          if (sid === "s-live") {
+            if (!cursor) {
+              // Post-cut notice emitted during live-mode list_items pagination (cutSeq = seq - 1 = 50)
+              this.emit({
+                jsonrpc: "2.0",
+                method: "event",
+                params: { type: "host/notice", seq: 51, session_id: "s-live", data: { level: "info", text: "Buffered live notice" } },
+              });
+              const p1 = Array.from({ length: 24 }, (_, idx) => ({
+                item_id: `live-u-${idx}`,
+                type: "user_message",
+                message: { role: "user", content: [{ type: "text", text: `Live item ${idx}` }] },
+              }));
+              queueMicrotask(() =>
+                this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: p1, next_cursor: "live-p2" } }),
+              );
+              return;
+            }
+            const p2 = [
+              {
+                item_id: "live-u-24",
+                type: "user_message",
+                message: { role: "user", content: [{ type: "text", text: "Live item 24" }] },
+              },
+            ];
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: p2, next_cursor: null } }),
+            );
+            return;
+          }
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: PagedWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new PagedWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(50);
+
+      // Recovered all 27 snapshot-fallback items (>20 default!) with explicit limit: 200 and stale_session retry
+      expect(store.timeline().length).toBe(27);
+      expect(store.timeline()[26]?.kind === "user" && store.timeline()[26].text).toBe("Snap item 26");
+      expect(ws.listItemsCalls[0]?.limit).toBe(200);
+      expect(ws.listItemsCalls.some((c) => c.cursor === "page-2")).toBe(true);
+      expect(store.toasts().some((t) => t.text === "Buffered snap notice")).toBe(true);
+
+      // Switch to live-mode session and verify full pagination (>20) + buffered event replay
+      await store.switchSession("s-live");
+      await Bun.sleep(40);
+      expect(store.timeline().length).toBe(25);
+      expect(store.timeline()[24]?.kind === "user" && store.timeline()[24].text).toBe("Live item 24");
+      expect(store.toasts().some((t) => t.text === "Buffered live notice")).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("rapid switchSession invalidates older session.load, baseline.read, llm.get_model, and usage.get results", async () => {
+    let releaseA: (() => void) | null = null;
+    let releaseABaseline: (() => void) | null = null;
+    let releaseAModel: (() => void) | null = null;
+
+    class RaceWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s0", session_epoch: "ep0", name: "S0", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s0", name: "S0", cwd: "/repo", loaded: true },
+                  { session_id: "sA", name: "SA", cwd: "/repo", loaded: false },
+                  { session_id: "sB", name: "SB", cwd: "/repo", loaded: false },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          if (sid === "sA") {
+            releaseA = () =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { session_id: "sA", session_epoch: "epA", name: "SA", cwd: "/repo", loaded: true },
+              });
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params.session_id;
+          if (sid === "s0") {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep0", seq: 1 } }),
+            );
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: { session_id: "s0", session_epoch: "ep0", seq: 1, baseline_id: "b0", retained: { state: "idle" }, parts: ["entries"] },
+              }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: `ep-${sid}`, seq: 10 } }),
+          );
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          if (msg.params.baseline_id === "b0") {
+            releaseABaseline = () =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [{ type: "message", entry_id: "stale-e", message: { role: "user", content: [{ type: "text", text: "Stale baseline A" }] } }],
+                },
+              });
+            return;
+          }
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data:
+                  sid === "sB"
+                    ? [{ item_id: "b-1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Session B text" }] } }]
+                    : [],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "llm.get_model") {
+          const sid = msg.params.session_id;
+          if (sid === "s0") {
+            releaseAModel = () =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { ref: "stale-model", provider: "x", model_id: "stale", available: true, ready: true, reasoning: false, efforts: [], images: false, defer_loading: false, parameters: [] },
+              });
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { ref: "model-b", provider: "x", model_id: "b", available: true, ready: true, reasoning: false, efforts: [], images: false, defer_loading: false, parameters: [] },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: RaceWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new RaceWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(20);
+
+      // Start switching to sA (stalls on session.load), then rapidly switch to sB
+      const pA = store.switchSession("sA");
+      const pB = store.switchSession("sB");
+      await pB;
+      await Bun.sleep(20);
+      expect(store.activeSession()?.session_id).toBe("sB");
+      expect(store.sessionLoading()).toBe(false);
+      expect(store.timeline().length).toBe(1);
+      expect(store.currentModel()?.ref).toBe("model-b");
+
+      // Release all stale A/0 async completions AFTER sB is live
+      releaseA?.();
+      releaseABaseline?.();
+      releaseAModel?.();
+      await pA;
+      await Bun.sleep(20);
+
+      expect(store.activeSession()?.session_id).toBe("sB");
+      expect(store.sessionLoading()).toBe(false);
+      expect(store.currentModel()?.ref).toBe("model-b");
+      expect(store.timeline().length).toBe(1);
+      expect(store.timeline()[0]?.kind === "user" && store.timeline()[0].text).toBe("Session B text");
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("reconnect prefers previous session over init.session, passes last_seq=0 when !canResume, recovers queue on live, and toasts only if prev fails", async () => {
+    let connCount = 0;
+    let failPrevLoad = false;
+    const sockets: any[] = [];
+
+    class ReconnectOwnerWs {
+      static OPEN = 1;
+      readyState = 1;
+      sent: any[] = [];
+      private listeners: MockListenerMap = new Map();
+      private idx: number;
+      constructor() {
+        this.idx = ++connCount;
+      }
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      drop(code = 1006) {
+        this.readyState = 3;
+        this.listeners.get("close")?.forEach((fn) => fn({ code, reason: "drop" }));
+      }
+      close() {
+        this.readyState = 3;
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        if (!msg.method) return;
+
+        if (msg.method === "initialize") {
+          const initSid = this.idx === 1 ? "s-mine" : "s-other";
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: initSid, session_epoch: `ep-${initSid}`, name: initSid, cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-mine", name: "Mine", cwd: "/repo", loaded: true },
+                  { session_id: "s-other", name: "Other", cwd: "/repo", loaded: true },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          if (sid === "s-mine" && failPrevLoad) {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "gone" } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}-${this.idx}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: `ep-${sid}-${this.idx}`, seq: 7 } }),
+          );
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [{ item_id: `${sid}-1`, type: "user_message", message: { role: "user", content: [{ type: "text", text: `Msg in ${sid}` }] } }],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 1, turn_id: "t1" } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ input_id: "q-rec", lane: "follow_up", text: "Recovered follow up" }] },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => {
+          const sock = new ReconnectOwnerWs();
+          sockets.push(sock);
+          return sock;
+        },
+        reconnect: { backoffBaseMs: 5, backoffMaxMs: 20 },
+      });
+      store.start();
+      await Bun.sleep(0);
+      sockets[0].open();
+      await Bun.sleep(40);
+      expect(store.activeSession()?.session_id).toBe("s-mine");
+      const firstSub = sockets[0].sent.find((m: any) => m.method === "events.subscribe" && m.params?.session_id);
+      expect(firstSub.params.last_seq).toBe(0);
+      expect(store.queue().map((q) => q.text)).toEqual(["Recovered follow up"]);
+
+      // Drop and reconnect when init.session reports s-other: MUST reclaim s-mine quietly via session.load("s-mine")
+      sockets[0].drop(1006);
+      await Bun.sleep(25);
+      expect(sockets.length).toBeGreaterThanOrEqual(2);
+      sockets[1].open();
+      await Bun.sleep(45);
+      expect(store.activeSession()?.session_id).toBe("s-mine");
+      expect(sockets[1].sent.some((m: any) => m.method === "session.load" && m.params?.session_id === "s-mine")).toBe(true);
+      const secondSub = sockets[1].sent.find((m: any) => m.method === "events.subscribe" && m.params?.session_id);
+      expect(secondSub.params.session_id).toBe("s-mine");
+      expect(secondSub.params.last_seq).toBe(0);
+      expect(store.toasts().some((t) => /Previous thread/i.test(t.text))).toBe(false);
+
+      // Drop again when s-mine disappears -> fallback to s-other WITH toast
+      failPrevLoad = true;
+      sockets[1].drop(1006);
+      await Bun.sleep(25);
+      sockets[sockets.length - 1].open();
+      await Bun.sleep(45);
+      expect(store.activeSession()?.session_id).toBe("s-other");
+      expect(store.toasts().some((t) => /Previous thread/i.test(t.text))).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("reuses prompt request_id across transport retry, invalidates on draft edit, and protects queued media in updateQueuedInput", async () => {
+    let failFirstPrompt = true;
+    const promptsSent: any[] = [];
+    const updatesSent: any[] = [];
+
+    class PromptQueueWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-pq", session_epoch: "ep-pq", name: "PQ", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-pq", name: "PQ", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-pq", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          promptsSent.push(msg.params);
+          if (failFirstPrompt) {
+            failFirstPrompt = false;
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "WebSocket closed" } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { queued: true, input_id: `q-${promptsSent.length}` },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          updatesSent.push(msg.params);
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { input_id: msg.params.input_id, lane: msg.params.lane ?? "follow_up", text: "Updated" },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: PromptQueueWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new PromptQueueWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      const att = [{ id: "att-1", kind: "image" as const, name: "pic.png", mime: "image/png", size: 120, data: "QUJD" }];
+      let threw = false;
+      try {
+        await store.sendPrompt("Retry me", "follow_up", att);
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+
+      // Immediate retry with identical content reuses request_id
+      await store.sendPrompt("Retry me", "follow_up", att);
+      expect(promptsSent.length).toBe(2);
+      expect(promptsSent[0].request_id).toBe(promptsSent[1].request_id);
+
+      // User edits draft -> invalidatePromptRetry forces a brand-new request_id
+      store.invalidatePromptRetry();
+      await store.sendPrompt("Retry me", "follow_up", att);
+      expect(promptsSent[2].request_id).not.toBe(promptsSent[1].request_id);
+
+      // Queue item with local attachments supports text editing while preserving image parts
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-pq",
+          data: { items: [{ input_id: "q-2", lane: "follow_up", text: "Retry me", images: [{ mime: "image/png" }] }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+      await store.updateQueuedInput("q-2", { text: "Edited text" });
+      expect(Array.isArray(updatesSent[0]?.input)).toBe(true);
+      expect(updatesSent[0].input).toEqual([
+        { type: "text", text: "Edited text" },
+        { type: "image", mime: "image/png", data: "QUJD" },
+      ]);
+
+      // Queue item from server after reload (images without bytes/path) blocks text overwrite while allowing lane promote
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 3,
+          session_id: "s-pq",
+          data: { items: [{ input_id: "q-srv", lane: "follow_up", text: "Server item", images: [{ mime: "image/png" }] }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await store.updateQueuedInput("q-srv", { lane: "steer" });
+      expect(updatesSent[1]).toEqual({ session_id: "s-pq", input_id: "q-srv", lane: "steer" });
+
+      let blockedTextEdit = false;
+      try {
+        await store.updateQueuedInput("q-srv", { text: "Should reject" });
+      } catch {
+        blockedTextEdit = true;
+      }
+      expect(blockedTextEdit).toBe(true);
+      expect(updatesSent.length).toBe(2);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("bounds repeated baseline.stale recovery retries to MAX_RECOVERY_RETRIES instead of looping forever", async () => {
+    let subscribeCalls = 0;
+
+    class StaleLoopWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-stale", session_epoch: "ep-s", name: "Stale", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-stale", name: "Stale", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe" && msg.params?.session_id === "s-stale") {
+          subscribeCalls += 1;
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-s", seq: 1 } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s-stale",
+                session_epoch: "ep-s",
+                seq: 1,
+                baseline_id: `b-${subscribeCalls}`,
+                retained: { state: "idle" },
+                parts: ["entries"],
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32000, message: "baseline stale", data: { code: "baseline.stale" } },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: StaleLoopWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new StaleLoopWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(100);
+
+      // Initial subscribe (1) + MAX_RECOVERY_RETRIES (3) = 4 total session subscribes, then halts cleanly
+      expect(subscribeCalls).toBe(4);
+      expect(store.syncState()).toBe("error");
+      expect(store.toasts().some((t) => /repeated retries/i.test(t.text))).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
   });
 });
 

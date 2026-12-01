@@ -9,9 +9,15 @@ import {
   Terminal,
   X,
 } from "lucide-solid";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
+import { isComposingKeyEvent } from "../lib/utils";
 import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
-import type { ComposerAttachment, ModelTargetScope } from "../state/store";
+import type { ComposerAttachment } from "../state/store";
+
+export interface ComposerToolbarControls {
+  attachButton: JSX.Element;
+  sendControls: JSX.Element;
+}
 
 export interface ComposerProps {
   sessionId?: string;
@@ -20,15 +26,16 @@ export interface ComposerProps {
   queue: QueuedInput[];
   commands: CommandInfo[];
   workspaceFiles?: string[];
-  modelScope?: ModelTargetScope;
-  onChangeModelScope?: (scope: ModelTargetScope) => void;
   onListFiles?: (dirPath?: string) => Promise<string[]>;
   editorConfig?: UiEditorConfigParams | null;
   editorHint?: string | null;
+  renderToolbar?: (controls: ComposerToolbarControls) => JSX.Element;
   onSend: (text: string, mode: "prompt" | "steer", attachments?: ComposerAttachment[]) => Promise<void>;
   onCancel: () => void;
   onDeleteQueued: (inputId: string) => void;
   onUpdateQueued?: (inputId: string, opts: { text?: string; lane?: "steer" | "follow_up" }) => Promise<void>;
+  canEditQueuedItem?: (item: QueuedInput) => boolean;
+  onInvalidatePromptRetry?: () => void;
   onValidationError?: (message: string) => void;
   onOpenHelp?: () => void;
   onDraftChange?: (text: string) => void;
@@ -97,8 +104,6 @@ function findActiveMention(value: string, caret: number): MentionToken | null {
 export function Composer(props: ComposerProps) {
   let textareaRef!: HTMLTextAreaElement;
   let fileInputRef!: HTMLInputElement;
-  let globalRadioRef!: HTMLSpanElement;
-  let sessionRadioRef!: HTMLSpanElement;
   const [text, setText] = createSignal("");
   const [caretPos, setCaretPos] = createSignal(0);
   const [sending, setSending] = createSignal(false);
@@ -235,6 +240,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const applySlashCommand = (cmd: CommandInfo) => {
+    props.onInvalidatePromptRetry?.();
     const next = cmd.args ? `/${cmd.name} ` : `/${cmd.name}`;
     updateDraftText(next);
     setCaretPos(next.length);
@@ -249,6 +255,7 @@ export function Composer(props: ComposerProps) {
   const applyMention = (path: string) => {
     const m = activeMention();
     if (!m) return;
+    props.onInvalidatePromptRetry?.();
     const val = text();
     const insertion = path.endsWith("/") ? `@${path}` : `@${path} `;
     const next = val.slice(0, m.start) + insertion + val.slice(m.end);
@@ -315,6 +322,7 @@ export function Composer(props: ComposerProps) {
     }
     if (gen !== sessionGeneration) return;
     if (added.length > 0) {
+      props.onInvalidatePromptRetry?.();
       setAttachments((prev) => [...prev, ...added]);
     }
     if (rejected.length > 0) {
@@ -323,6 +331,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const removeAttachment = (id: string) => {
+    props.onInvalidatePromptRetry?.();
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
@@ -473,6 +482,7 @@ export function Composer(props: ComposerProps) {
         if (nextIdx !== cur || cur === -1) {
           ev.preventDefault();
           const recalled = hist[nextIdx]!;
+          props.onInvalidatePromptRetry?.();
           setHistoryCursor(nextIdx);
           updateDraftText(recalled);
           setCaretPos(recalled.length);
@@ -490,6 +500,7 @@ export function Composer(props: ComposerProps) {
         const nextIdx = historyCursor() - 1;
         setHistoryCursor(nextIdx);
         const restored = nextIdx >= 0 ? hist[nextIdx]! : draftBeforeHistory();
+        props.onInvalidatePromptRetry?.();
         updateDraftText(restored);
         setCaretPos(restored.length);
         queueMicrotask(() => {
@@ -557,6 +568,58 @@ export function Composer(props: ComposerProps) {
 
   const canSend = () => !props.disabled && !sending() && (Boolean(text().trim()) || attachments().length > 0);
 
+  const attachButton = (
+    <button
+      type="button"
+      class="composer-icon-btn"
+      disabled={props.disabled}
+      title="Attach image or file"
+      aria-label="Attach image or file"
+      onClick={() => fileInputRef?.click()}
+    >
+      <Paperclip size={15} />
+    </button>
+  );
+
+  const sendControls = (
+    <Show
+      when={props.busy}
+      fallback={
+        <button
+          type="button"
+          class="composer-send-btn btn-primary"
+          disabled={!canSend()}
+          aria-label="Send"
+          title="Send (Enter)"
+          onClick={() => void submit("prompt")}
+        >
+          <ArrowUp size={16} />
+        </button>
+      }
+    >
+      <Show when={canSend()}>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          title="Steer running turn (Ctrl+S)"
+          onClick={() => void submit("steer")}
+        >
+          <CornerDownRight size={13} />
+          <span>Steer</span>
+        </button>
+      </Show>
+      <button
+        type="button"
+        class="composer-stop-btn"
+        aria-label="Stop"
+        title="Stop (Esc)"
+        onClick={props.onCancel}
+      >
+        <Square size={12} fill="currentColor" />
+      </button>
+    </Show>
+  );
+
   return (
     <div class="composer-inner" data-component="composer">
       <Show when={props.queue.length > 0}>
@@ -565,6 +628,16 @@ export function Composer(props: ComposerProps) {
             {(item) => {
               const queueId = () => item.input_id ?? item.id ?? "";
               const isEditing = () => editingQueueId() === queueId();
+              const editable = () => (props.canEditQueuedItem ? props.canEditQueuedItem(item) : true);
+              const mediaStats = () => {
+                const blocks = item.content ?? [];
+                const imgs = Math.max(
+                  item.images?.length ?? 0,
+                  blocks.filter((b) => b.type === "image").length,
+                );
+                const files = blocks.filter((b) => b.type === "file" || b.type === "mention").length;
+                return { imgs, files };
+              };
               return (
                 <div class="queue-chip">
                   <span class="queue-chip-lane">{item.lane === "follow_up" ? "queued" : "steer"}</span>
@@ -578,6 +651,7 @@ export function Composer(props: ComposerProps) {
                         value={editingQueueText()}
                         onInput={(e) => setEditingQueueText(e.currentTarget.value)}
                         onKeyDown={(e) => {
+                          if (isComposingKeyEvent(e)) return;
                           if (e.key === "Enter") {
                             e.preventDefault();
                             e.stopPropagation();
@@ -592,8 +666,18 @@ export function Composer(props: ComposerProps) {
                     }
                   >
                     <span class="queue-chip-text" title={item.text}>
-                      {item.text}
+                      {item.text || (mediaStats().imgs > 0 ? "[image]" : "[attachment]")}
                     </span>
+                    <Show when={mediaStats().imgs > 0}>
+                      <span class="queue-chip-media" title="Includes image attachment">
+                        {mediaStats().imgs} img
+                      </span>
+                    </Show>
+                    <Show when={mediaStats().files > 0}>
+                      <span class="queue-chip-media" title="Includes file attachment">
+                        {mediaStats().files} file
+                      </span>
+                    </Show>
                   </Show>
                   <Show when={isEditing()} fallback={
                     <>
@@ -616,11 +700,17 @@ export function Composer(props: ComposerProps) {
                           type="button"
                           class="btn btn-ghost btn-sm"
                           style={{ padding: "0 4px" }}
+                          disabled={!editable()}
                           onClick={() => {
+                            if (!editable()) return;
                             setEditingQueueId(queueId());
                             setEditingQueueText(item.text);
                           }}
-                          title="Edit queued input"
+                          title={
+                            editable()
+                              ? "Edit queued input"
+                              : "Text edit unavailable after reload because media bytes are held on host; promote to steer or remove."
+                          }
                           aria-label="Edit queued input"
                         >
                           <Pencil size={12} />
@@ -731,7 +821,7 @@ export function Composer(props: ComposerProps) {
                 <div class="composer-attachment-chip">
                   <Show
                     when={att.kind === "image" && att.data}
-                    fallback={<FileText size={14} class="text-primary shrink-0" />}
+                    fallback={<FileText size={14} class="text-muted-foreground shrink-0" />}
                   >
                     <img
                       src={`data:${att.mime};base64,${att.data}`}
@@ -773,13 +863,13 @@ export function Composer(props: ComposerProps) {
             props.disabled
               ? "Connect to mare to send messages…"
               : props.busy
-                ? props.editorConfig?.busy_placeholder || "Type to queue follow-up or steer… (Esc to stop)"
-                : props.editorConfig?.placeholder ||
-                  "Message mare… (/ commands, @ files, ! shell, paste or drop images)"
+                ? props.editorConfig?.busy_placeholder || "Type to queue follow-up or steer…"
+                : props.editorConfig?.placeholder || "Message mare…"
           }
           disabled={props.disabled}
           value={text()}
           onInput={(e) => {
+            props.onInvalidatePromptRetry?.();
             updateDraftText(e.currentTarget.value);
             setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
             setHistoryCursor(-1);
@@ -792,6 +882,14 @@ export function Composer(props: ComposerProps) {
           onPaste={handlePaste}
           onKeyDown={onKeyDown}
         />
+
+        <Show when={props.editorHint}>
+          {(hint) => (
+            <div class="composer-editor-hint" data-component="editor-hint">
+              {hint()}
+            </div>
+          )}
+        </Show>
 
         <input
           ref={fileInputRef}
@@ -807,109 +905,14 @@ export function Composer(props: ComposerProps) {
           }}
         />
 
-        <div class="composer-toolbar">
-          <div class="composer-toolbar-left">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              disabled={props.disabled}
-              title="Attach image or file"
-              aria-label="Attach image or file"
-              onClick={() => fileInputRef?.click()}
-            >
-              <Paperclip size={14} />
-              <span>Attach</span>
-            </button>
-            <Show when={props.onChangeModelScope}>
-              <div
-                class="segmented-tabs"
-                role="radiogroup"
-                aria-label="Model target scope"
-                title="Target scope for model and effort changes"
-              >
-                <span
-                  ref={globalRadioRef}
-                  role="radio"
-                  tabIndex={(props.modelScope ?? "global") === "global" ? 0 : -1}
-                  aria-checked={(props.modelScope ?? "global") === "global"}
-                  class="segmented-tab"
-                  onClick={() => props.onChangeModelScope?.("global")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      props.onChangeModelScope?.("global");
-                    } else if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowUp") {
-                      e.preventDefault();
-                      props.onChangeModelScope?.("session");
-                      sessionRadioRef?.focus();
-                    }
-                  }}
-                >
-                  Global
-                </span>
-                <span
-                  ref={sessionRadioRef}
-                  role="radio"
-                  tabIndex={props.modelScope === "session" ? 0 : -1}
-                  aria-checked={props.modelScope === "session"}
-                  class="segmented-tab"
-                  onClick={() => props.onChangeModelScope?.("session")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      props.onChangeModelScope?.("session");
-                    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "ArrowRight" || e.key === "ArrowDown") {
-                      e.preventDefault();
-                      props.onChangeModelScope?.("global");
-                      globalRadioRef?.focus();
-                    }
-                  }}
-                >
-                  Session
-                </span>
-              </div>
-            </Show>
-            <span class="composer-shortcut-hint text-[13px] text-dim-foreground tabular-nums">
-              <Show
-                when={props.editorHint}
-                fallback={
-                  <>
-                    <code>/</code> commands · <code>@</code> files · <code>!</code> shell
-                  </>
-                }
-              >
-                {(hint) => <span data-component="editor-hint">{hint()}</span>}
-              </Show>
-            </span>
+        {props.renderToolbar ? (
+          props.renderToolbar({ attachButton, sendControls })
+        ) : (
+          <div class="composer-toolbar">
+            <div class="composer-toolbar-left">{attachButton}</div>
+            <div class="composer-toolbar-right">{sendControls}</div>
           </div>
-
-          <div class="composer-toolbar-right">
-            <Show when={props.busy}>
-              <button type="button" class="btn btn-danger btn-sm" onClick={props.onCancel}>
-                <Square size={12} />
-                <span>Stop</span>
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                disabled={!canSend()}
-                onClick={() => void submit("steer")}
-              >
-                <CornerDownRight size={13} />
-                <span>Steer</span>
-              </button>
-            </Show>
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              disabled={!canSend()}
-              onClick={() => void submit("prompt")}
-            >
-              <ArrowUp size={14} />
-              <span>{props.busy ? "Queue" : "Send"}</span>
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

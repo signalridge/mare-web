@@ -1,6 +1,8 @@
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
   Bot,
   CheckCircle2,
   ChevronDown,
@@ -12,27 +14,33 @@ import {
   GitCommitHorizontal,
   Layers,
   ListTodo,
+  RefreshCw,
+  Send,
+  Square,
   X,
 } from "lucide-solid";
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import {
-  countDiffLines,
-  formatCompactNum,
-  formatWindowLabel,
-  splitMultiFileDiff,
-} from "../lib/utils";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { formatCompactNum, formatErrorText, formatWindowLabel } from "../lib/utils";
 import type {
   LiveSession,
   ModelInfo,
   ServerInfo,
+  SessionItem,
+  SessionSummary,
   StatusSnapshot,
   SubagentSummary,
+  SubagentWaitResult,
   UsageSnapshot,
 } from "../rpc/types";
 import type { ModelTargetScope, PermissionState } from "../state/store";
-import type { TimelineEntry, ToolCallView } from "../state/timeline";
-import { DiffView, type DiffViewProps } from "./DiffView";
-import { resolveToolPresenter } from "./tool-registry";
+import type { TimelineEntry } from "../state/timeline";
+import { DiffView } from "./DiffView";
+import {
+  type AggregatedFileChange,
+  aggregateTimelineFileChanges,
+  collectTimelineToolCalls,
+  parseToolDetailsRecord,
+} from "./tool-registry";
 import { Button } from "./ui/button";
 
 export type InspectorTab = "changes" | "tasks" | "runtime";
@@ -42,6 +50,18 @@ export interface InspectorPaneProps {
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   onClose: () => void;
+  focusFilePath?: { path: string; seq: number };
+  focusedSubagentId?: string | null;
+  onFocusSubagent?: (subagentId: string | null) => void;
+  sessions?: SessionSummary[];
+  onSwitchSession?: (sessionId: string) => void;
+  onFetchSubagentDetail?: (subagentId: string) => Promise<{
+    summary: SubagentSummary | null;
+    wait: SubagentWaitResult | null;
+    items: SessionItem[];
+  }>;
+  onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
+  onCancelSubagent?: (subagentId: string) => Promise<void>;
   entries: TimelineEntry[];
   subagents: SubagentSummary[];
   pendingApprovalsCount: number;
@@ -56,15 +76,6 @@ export interface InspectorPaneProps {
   hostStatus: StatusSnapshot | null;
   serverInfo: ServerInfo | null;
   protocolVersion: string | null;
-}
-
-interface AggregatedFileChange {
-  path: string;
-  ops: number;
-  lastTool: string;
-  adds: number;
-  dels: number;
-  diffs: DiffViewProps[];
 }
 
 interface ExtractedTodoItem {
@@ -85,12 +96,35 @@ interface ExtractedGoal {
 interface ExtractedAgentRow {
   id: string;
   label: string;
+  type?: string;
   detail?: string;
+  error?: string;
   status: string;
+  startedAtMs?: number;
+  endedAtMs?: number;
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+const formatSubagentError = formatErrorText;
+
+function formatSessionItemPreview(item: SessionItem): { role: string; text: string } {
+  const msg = item.message;
+  const role = item.type === "user_message" ? "user" : item.type === "tool_call" ? item.name || "tool" : "assistant";
+  if (msg && Array.isArray(msg.content)) {
+    const parts = msg.content
+      .map((blk) => {
+        if (blk.type === "text" && typeof blk.text === "string") return blk.text;
+        if (blk.type === "tool_call" && typeof blk.name === "string") return `[${blk.name}]`;
+        return "";
+      })
+      .filter(Boolean);
+    if (parts.length > 0) return { role, text: parts.join("\n") };
+  }
+  const fallback = item.summary || item.snippet || item.title || item.name || item.type;
+  return { role, text: String(fallback ?? "") };
 }
 
 function formatResetCountdown(rawEpoch: number | undefined): string | null {
@@ -105,93 +139,36 @@ function formatResetCountdown(rawEpoch: number | undefined): string | null {
   return `resets in ${days}d`;
 }
 
-function collectToolCalls(entries: TimelineEntry[]): ToolCallView[] {
-  const out: ToolCallView[] = [];
-  for (const entry of entries) {
-    if (entry.kind === "tool_call") {
-      out.push(entry.tool);
-    } else if (entry.kind === "assistant") {
-      for (const blk of entry.blocks) {
-        if (blk.type === "tool_call") out.push(blk);
-      }
-    }
-  }
-  return out;
-}
-
-function parseDetailsOrResult(tool: ToolCallView): Record<string, unknown> | null {
-  if (tool.details && typeof tool.details === "object") return tool.details;
-  const raw = (tool.resultText ?? tool.output ?? "").trim();
-  if (!raw || raw[0] !== "{") return null;
-  try {
-    return asRecord(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-
 export function InspectorPane(props: InspectorPaneProps) {
   const [expandedFiles, setExpandedFiles] = createSignal<Record<string, boolean>>({});
+  const [detailData, setDetailData] = createSignal<{
+    id: string;
+    summary: SubagentSummary | null;
+    wait: SubagentWaitResult | null;
+    items: SessionItem[];
+  } | null>(null);
+  const [detailLoading, setDetailLoading] = createSignal(false);
+  const [detailSteerText, setDetailSteerText] = createSignal("");
+  const [detailActionBusy, setDetailActionBusy] = createSignal(false);
   const tabRefs: Partial<Record<InspectorTab, HTMLSpanElement>> = {};
-  const allTools = createMemo(() => collectToolCalls(props.entries));
+  const allTools = createMemo(() => collectTimelineToolCalls(props.entries));
 
-  const fileChanges = createMemo<AggregatedFileChange[]>(() => {
-    const byPath = new Map<string, AggregatedFileChange>();
-    const addEntry = (path: string, toolName: string, diff: DiffViewProps) => {
-      const existing = byPath.get(path) ?? {
-        path,
-        ops: 0,
-        lastTool: toolName,
-        adds: 0,
-        dels: 0,
-        diffs: [],
-      };
-      const st = countDiffLines(diff);
-      existing.ops += 1;
-      existing.lastTool = toolName;
-      existing.adds += st.adds;
-      existing.dels += st.dels;
-      existing.diffs.push(diff);
-      byPath.set(path, existing);
-    };
-
-    for (const tool of allTools()) {
-      if (tool.name !== "edit" && tool.name !== "write" && tool.name !== "apply_patch") continue;
-      if (tool.status !== "completed" || tool.isError) continue;
-      const presenter = resolveToolPresenter(tool.name);
-      const diff = presenter.extractDiff?.(tool) ?? null;
-      const details = parseDetailsOrResult(tool);
-      const argPath =
-        (typeof details?.path === "string" ? details.path : undefined) ??
-        (typeof tool.arguments?.path === "string" ? tool.arguments.path : undefined);
-
-      if (diff?.unified && (tool.name === "apply_patch" || diff.path === "apply_patch" || !argPath)) {
-        const split = splitMultiFileDiff(diff.unified, argPath ?? "workspace patch");
-        for (const chunk of split) {
-          addEntry(chunk.path, tool.name, { path: chunk.path, unified: chunk.unified });
-        }
-        continue;
-      }
-
-      const path = diff?.path ?? argPath ?? "workspace patch";
-      if (diff) {
-        addEntry(path, tool.name, { ...diff, path });
-      } else if (tool.name === "write" && typeof tool.arguments?.content === "string") {
-        addEntry(path, tool.name, {
-          path,
-          oldText: "",
-          newText: tool.arguments.content,
-        });
-      }
+  createEffect(() => {
+    const target = props.focusFilePath;
+    if (target && target.seq > 0 && target.path) {
+      setExpandedFiles((prev) => ({ ...prev, [target.path]: true }));
     }
-    return Array.from(byPath.values());
   });
+
+  const fileChanges = createMemo<AggregatedFileChange[]>(() =>
+    aggregateTimelineFileChanges(props.entries),
+  );
 
   const latestTodos = createMemo<{ items: ExtractedTodoItem[]; explanation?: string }>(() => {
     for (let i = allTools().length - 1; i >= 0; i--) {
       const tool = allTools()[i]!;
       if (tool.name !== "todo_write") continue;
-      const details = parseDetailsOrResult(tool);
+      const details = parseToolDetailsRecord(tool);
       const raw =
         (Array.isArray(tool.arguments?.todos) ? tool.arguments?.todos : null) ??
         (Array.isArray(details?.todos) ? details?.todos : null);
@@ -221,7 +198,7 @@ export function InspectorPane(props: InspectorPaneProps) {
       if (tool.name !== "create_goal" && tool.name !== "update_goal" && tool.name !== "get_goal") {
         continue;
       }
-      const details = parseDetailsOrResult(tool);
+      const details = parseToolDetailsRecord(tool);
       const goal = asRecord(details?.goal) ?? (typeof details?.objective === "string" ? details : null);
       const objective =
         (typeof goal?.objective === "string" ? goal.objective : undefined) ??
@@ -247,16 +224,21 @@ export function InspectorPane(props: InspectorPaneProps) {
   const agentRows = createMemo<ExtractedAgentRow[]>(() => {
     const map = new Map<string, ExtractedAgentRow>();
     for (const sa of props.subagents) {
+      const errText = formatSubagentError(sa.error);
       map.set(sa.subagent_id, {
         id: sa.subagent_id,
-        label: sa.name || sa.label || sa.subagent_id.slice(0, 10),
-        detail: sa.task || sa.error,
-        status: sa.status === "running" ? "working" : sa.status,
+        label: sa.label || sa.name || sa.subagent_id.slice(0, 10),
+        type: sa.type,
+        detail: sa.task || errText,
+        error: errText,
+        status: sa.status,
+        startedAtMs: sa.started_at_ms,
+        endedAtMs: sa.ended_at_ms,
       });
     }
     for (const tool of allTools()) {
       if (!tool.name.startsWith("subagent")) continue;
-      const details = parseDetailsOrResult(tool);
+      const details = parseToolDetailsRecord(tool);
       const list = Array.isArray(details?.agents) ? details.agents : null;
       if (list) {
         for (const raw of list) {
@@ -264,11 +246,16 @@ export function InspectorPane(props: InspectorPaneProps) {
           if (!rec) continue;
           const id = String(rec.subagent_id ?? rec.id ?? rec.name ?? "");
           if (!id) continue;
+          const existing = map.get(id);
           map.set(id, {
             id,
-            label: String(rec.name ?? rec.type ?? id.slice(0, 10)),
-            detail: typeof rec.model === "string" ? rec.model : undefined,
-            status: String(rec.status ?? "unknown"),
+            label: existing?.label ?? String(rec.label ?? rec.name ?? rec.type ?? id.slice(0, 10)),
+            type: existing?.type ?? (typeof rec.type === "string" ? rec.type : undefined),
+            detail: existing?.detail ?? (typeof rec.model === "string" ? rec.model : undefined),
+            error: existing?.error,
+            status: existing?.status ?? String(rec.status ?? "unknown"),
+            startedAtMs: existing?.startedAtMs,
+            endedAtMs: existing?.endedAtMs,
           });
         }
         continue;
@@ -278,29 +265,115 @@ export function InspectorPane(props: InspectorPaneProps) {
         (typeof details?.id === "string" ? details.id : undefined) ??
         (typeof tool.arguments?.subagent_id === "string" ? tool.arguments.subagent_id : undefined) ??
         tool.toolCallId;
+      const existing = map.get(sid);
       const role =
+        existing?.label ??
+        (typeof details?.label === "string" ? details.label : undefined) ??
+        (typeof tool.arguments?.label === "string" ? tool.arguments.label : undefined) ??
         (typeof tool.arguments?.role === "string" ? tool.arguments.role : undefined) ??
         (typeof tool.arguments?.type === "string" ? tool.arguments.type : undefined) ??
         tool.name;
       const status =
-        typeof details?.status === "string"
+        existing?.status ??
+        (typeof details?.status === "string"
           ? details.status
           : tool.status === "running"
-            ? "working"
-            : tool.status;
+            ? "running"
+            : tool.status);
       map.set(sid, {
         id: sid,
         label: role,
+        type:
+          existing?.type ??
+          (typeof tool.arguments?.type === "string" ? tool.arguments.type : undefined),
         detail:
-          typeof tool.arguments?.prompt === "string"
-            ? tool.arguments.prompt
-            : typeof details?.summary === "string"
-              ? details.summary
-              : undefined,
+          existing?.detail ??
+          (typeof tool.arguments?.task === "string"
+            ? tool.arguments.task
+            : typeof tool.arguments?.prompt === "string"
+              ? tool.arguments.prompt
+              : typeof details?.summary === "string"
+                ? details.summary
+                : undefined),
+        error: existing?.error,
         status,
+        startedAtMs: existing?.startedAtMs,
+        endedAtMs: existing?.endedAtMs,
       });
     }
     return Array.from(map.values());
+  });
+
+  let detailFetchSeq = 0;
+  const loadFocusedAgentDetail = async (id: string) => {
+    if (!props.onFetchSubagentDetail) return;
+    const seq = ++detailFetchSeq;
+    setDetailLoading(true);
+    try {
+      const res = await props.onFetchSubagentDetail(id);
+      if (seq !== detailFetchSeq || props.focusedSubagentId !== id) return;
+      setDetailData({ id, ...res });
+    } catch {
+      // Non-fatal
+    } finally {
+      if (seq === detailFetchSeq) setDetailLoading(false);
+    }
+  };
+
+  const focusedAgentFetchKey = createMemo(() => {
+    const id = props.focusedSubagentId;
+    if (!id || !props.open || props.activeTab !== "tasks") return "";
+    const liveMatch = props.subagents.find((s) => s.subagent_id === id);
+    return `${id}\0${liveMatch?.status ?? ""}\0${liveMatch?.ended_at_ms ?? ""}`;
+  });
+
+  createEffect(() => {
+    const key = focusedAgentFetchKey();
+    if (!key) {
+      if (!props.focusedSubagentId) setDetailData(null);
+      return;
+    }
+    const id = key.split("\0", 1)[0]!;
+    setDetailSteerText("");
+    void loadFocusedAgentDetail(id);
+  });
+
+  const focusedAgentInfo = createMemo(() => {
+    const id = props.focusedSubagentId;
+    if (!id) return null;
+    const row = agentRows().find((a) => a.id === id);
+    const live = props.subagents.find((s) => s.subagent_id === id);
+    const childSession = (props.sessions ?? []).find(
+      (s) => s.session_id === id || (live && (live as SubagentSummary & { child_session_id?: string }).child_session_id === s.session_id),
+    );
+    const fetched = detailData()?.id === id ? detailData()! : null;
+    const summary = fetched?.summary ?? live ?? null;
+    const wait = fetched?.wait ?? null;
+    const errText =
+      formatSubagentError(wait?.error) ??
+      formatSubagentError(summary?.error) ??
+      row?.error;
+    const status = wait?.status ?? summary?.status ?? row?.status ?? (childSession?.status === "busy" ? "running" : "idle");
+    const label =
+      summary?.label ??
+      summary?.name ??
+      row?.label ??
+      childSession?.name ??
+      id.slice(0, 12);
+    const task = summary?.task ?? row?.detail;
+    const type = summary?.type ?? row?.type;
+    const switchableSessionId = childSession?.session_id;
+    return {
+      id,
+      label,
+      type,
+      task,
+      error: errText,
+      status,
+      wait,
+      items: fetched?.items ?? [],
+      switchableSessionId,
+    };
   });
 
   const todoDoneCount = createMemo(
@@ -423,7 +496,7 @@ export function InspectorPane(props: InspectorPaneProps) {
             <section class="inspector-section" data-inspector-panel="changes">
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
-                  <FileDiff size={15} class="text-primary" />
+                  <FileDiff size={14} class="text-muted-foreground" />
                   <span>Modified files</span>
                 </span>
                 <Show when={fileChanges().length > 0}>
@@ -517,7 +590,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                 <section class="inspector-section" data-inspector-panel="goal">
                   <div class="inspector-section-title">
                     <span class="inline-flex items-center gap-2">
-                      <Layers size={15} class="text-primary" />
+                      <Layers size={14} class="text-muted-foreground" />
                       <span>Active goal</span>
                     </span>
                     <span class="tool-meta-inline">{goal().status}</span>
@@ -544,7 +617,7 @@ export function InspectorPane(props: InspectorPaneProps) {
             <section class="inspector-section" data-inspector-panel="todos">
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
-                  <ListTodo size={15} class="text-primary" />
+                  <ListTodo size={14} class="text-muted-foreground" />
                   <span>Tasks</span>
                 </span>
                 <Show when={todoTotalCount() > 0}>
@@ -600,48 +673,271 @@ export function InspectorPane(props: InspectorPaneProps) {
             <section class="inspector-section" data-inspector-panel="agents">
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
-                  <Bot size={15} class="text-primary" />
-                  <span>Subagents & workflows</span>
+                  <Show
+                    when={focusedAgentInfo()}
+                    fallback={
+                      <>
+                        <Bot size={14} class="text-muted-foreground" />
+                        <span>Subagents & workflows</span>
+                      </>
+                    }
+                  >
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      style={{ padding: "2px 6px" }}
+                      aria-label="Back to all subagents"
+                      onClick={() => props.onFocusSubagent?.(null)}
+                    >
+                      <ArrowLeft size={13} />
+                      <span>All agents</span>
+                    </button>
+                  </Show>
                 </span>
-                <Show when={agentRows().length > 0}>
+                <Show when={!focusedAgentInfo() && agentRows().length > 0}>
                   <span class="tool-meta-inline">{agentRows().length}</span>
+                </Show>
+                <Show when={focusedAgentInfo()}>
+                  {(info) => (
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      disabled={detailLoading()}
+                      aria-label="Refresh subagent detail"
+                      onClick={() => void loadFocusedAgentDetail(info().id)}
+                    >
+                      <RefreshCw size={12} />
+                    </button>
+                  )}
                 </Show>
               </div>
               <Show
-                when={agentRows().length > 0}
+                when={focusedAgentInfo()}
                 fallback={
-                  <p class="m-0 text-[13px] text-dim-foreground">
-                    Spawned subagents and background workflows appear here with live state.
-                  </p>
+                  <Show
+                    when={agentRows().length > 0}
+                    fallback={
+                      <p class="m-0 text-[13px] text-dim-foreground">
+                        Spawned subagents and background workflows appear here with live state.
+                      </p>
+                    }
+                  >
+                    <div class="inspector-list">
+                      <For each={agentRows()}>
+                        {(ag) => {
+                          const dotClass = () =>
+                            ag.status === "running" || ag.status === "working"
+                              ? "dot-running"
+                              : ag.status === "completed"
+                                ? "dot-completed"
+                                : ag.status === "failed" || ag.status === "error"
+                                  ? "dot-error"
+                                  : "dot-denied";
+                          return (
+                            <button
+                              type="button"
+                              class="inspector-row inspector-agent-row-btn"
+                              onClick={() => props.onFocusSubagent?.(ag.id)}
+                            >
+                              <div class="flex items-center justify-between gap-2 w-full">
+                                <span class="inline-flex items-center gap-2 min-w-0">
+                                  <span class={`status-dot ${dotClass()}`} />
+                                  <span class="font-mono text-[13px] font-medium text-foreground truncate">
+                                    {ag.label}
+                                  </span>
+                                  <Show when={ag.type}>
+                                    {(t) => <span class="subagent-type-pill">{t()}</span>}
+                                  </Show>
+                                </span>
+                                <span
+                                  class={`tool-meta-inline shrink-0 ${
+                                    ag.status === "working" || ag.status === "running"
+                                      ? "text-warning"
+                                      : ag.status === "error" || ag.status === "failed"
+                                        ? "text-destructive"
+                                        : "text-success"
+                                  }`}
+                                >
+                                  {ag.status}
+                                </span>
+                              </div>
+                              <Show when={ag.detail}>
+                                <div class="text-[13px] text-muted-foreground truncate w-full text-left">
+                                  {ag.detail}
+                                </div>
+                              </Show>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
                 }
               >
-                <div class="inspector-list">
-                  <For each={agentRows()}>
-                    {(ag) => (
-                      <div class="inspector-row">
-                        <div class="flex items-center justify-between gap-2">
-                          <span class="font-mono text-[13px] font-medium text-foreground truncate">
-                            {ag.label}
+                {(info) => {
+                  const isRunning = () => info().status === "running" || info().status === "working";
+                  const dotClass = () =>
+                    isRunning()
+                      ? "dot-running"
+                      : info().status === "completed"
+                        ? "dot-completed"
+                        : info().status === "failed" || info().status === "error"
+                          ? "dot-error"
+                          : "dot-denied";
+                  return (
+                    <div class="inspector-agent-detail" data-component="inspector-agent-detail">
+                      <div class="inspector-agent-header">
+                        <div class="inline-flex items-center gap-2 min-w-0">
+                          <span class={`status-dot ${dotClass()}`} />
+                          <span class="font-mono text-[13px] font-semibold text-foreground truncate">
+                            {info().label}
                           </span>
-                          <span
-                            class={`tool-meta-inline ${
-                              ag.status === "working" || ag.status === "running"
-                                ? "text-warning"
-                                : ag.status === "error" || ag.status === "failed"
-                                  ? "text-destructive"
-                                  : "text-success"
-                            }`}
-                          >
-                            {ag.status}
-                          </span>
+                          <Show when={info().type}>
+                            {(t) => <span class="subagent-type-pill">{t()}</span>}
+                          </Show>
                         </div>
-                        <Show when={ag.detail}>
-                          <div class="text-[13px] text-muted-foreground truncate">{ag.detail}</div>
+                        <span class="tool-meta-inline shrink-0">{info().status}</span>
+                      </div>
+
+                      <Show when={info().task}>
+                        <div class="inspector-agent-task">{info().task}</div>
+                      </Show>
+
+                      <Show when={info().error}>
+                        <div class="notice-card error">{info().error}</div>
+                      </Show>
+
+                      <div class="flex flex-wrap items-center gap-2">
+                        <Show when={info().switchableSessionId && props.onSwitchSession}>
+                          <Button
+                            size="sm"
+                            onClick={() => props.onSwitchSession?.(info().switchableSessionId!)}
+                          >
+                            <ArrowUpRight size={13} />
+                            <span>Open thread</span>
+                          </Button>
+                        </Show>
+                        <Show when={isRunning() && props.onCancelSubagent}>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={detailActionBusy()}
+                            onClick={() => {
+                              setDetailActionBusy(true);
+                              void props.onCancelSubagent?.(info().id).finally(() =>
+                                setDetailActionBusy(false),
+                              );
+                            }}
+                          >
+                            <Square size={12} />
+                            <span>Cancel run</span>
+                          </Button>
                         </Show>
                       </div>
-                    )}
-                  </For>
-                </div>
+
+                      <Show when={isRunning() && props.onSteerSubagent}>
+                        <form
+                          class="subagent-steer-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const text = detailSteerText().trim();
+                            if (!text) return;
+                            setDetailActionBusy(true);
+                            void props.onSteerSubagent?.(info().id, text)
+                              .then(() => setDetailSteerText(""))
+                              .catch(() => {})
+                              .finally(() => setDetailActionBusy(false));
+                          }}
+                        >
+                          <input
+                            type="text"
+                            class="input input-sm"
+                            aria-label="Steer subagent"
+                            placeholder="Send steering instruction…"
+                            value={detailSteerText()}
+                            onInput={(e) => setDetailSteerText(e.currentTarget.value)}
+                          />
+                          <Button
+                            size="sm"
+                            type="submit"
+                            disabled={!detailSteerText().trim() || detailActionBusy()}
+                          >
+                            <Send size={12} />
+                            <span>Steer</span>
+                          </Button>
+                        </form>
+                      </Show>
+
+                      <div class="inspector-agent-transcript">
+                        <div class="tool-section-label">
+                          {detailLoading() ? "Loading transcript…" : "Recent output & transcript"}
+                        </div>
+                        <Show
+                          when={info().items.length > 0}
+                          fallback={
+                            <Show
+                              when={info().wait?.text}
+                              fallback={
+                                <Show
+                                  when={info().wait?.messages && info().wait!.messages!.length > 0}
+                                  fallback={
+                                    <p class="m-0 text-[12px] text-dim-foreground">
+                                      {isRunning()
+                                        ? "Run in progress; output appears when available."
+                                        : "No transcript output captured."}
+                                    </p>
+                                  }
+                                >
+                                  <div class="inspector-agent-messages">
+                                    <For each={info().wait!.messages!.slice(-8)}>
+                                      {(msg) => {
+                                        const text = () =>
+                                          (msg.content ?? [])
+                                            .map((b) =>
+                                              b.type === "text" && typeof b.text === "string"
+                                                ? b.text
+                                                : b.type === "tool_call" && typeof b.name === "string"
+                                                  ? `[${b.name}]`
+                                                  : "",
+                                            )
+                                            .filter(Boolean)
+                                            .join("\n");
+                                        return (
+                                          <Show when={text()}>
+                                            <div class="inspector-agent-msg">
+                                              <span class="inspector-agent-role">{msg.role}</span>
+                                              <span class="inspector-agent-msg-text">{text()}</span>
+                                            </div>
+                                          </Show>
+                                        );
+                                      }}
+                                    </For>
+                                  </div>
+                                </Show>
+                              }
+                            >
+                              {(text) => <pre class="tool-pre">{text()}</pre>}
+                            </Show>
+                          }
+                        >
+                          <div class="inspector-agent-messages">
+                            <For each={info().items.slice(-10)}>
+                              {(item) => {
+                                const preview = () => formatSessionItemPreview(item);
+                                return (
+                                  <div class="inspector-agent-msg">
+                                    <span class="inspector-agent-role">{preview().role}</span>
+                                    <span class="inspector-agent-msg-text">{preview().text}</span>
+                                  </div>
+                                );
+                              }}
+                            </For>
+                          </div>
+                        </Show>
+                      </div>
+                    </div>
+                  );
+                }}
               </Show>
             </section>
           </Match>
@@ -650,7 +946,7 @@ export function InspectorPane(props: InspectorPaneProps) {
             <section class="inspector-section" data-inspector-panel="usage">
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
-                  <Gauge size={15} class="text-primary" />
+                  <Gauge size={14} class="text-muted-foreground" />
                   <span>Context & usage</span>
                 </span>
                 <Show when={contextPct() !== null}>
@@ -706,7 +1002,7 @@ export function InspectorPane(props: InspectorPaneProps) {
             <section class="inspector-section" data-inspector-panel="rate-limits">
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
-                  <Activity size={15} class="text-primary" />
+                  <Activity size={14} class="text-muted-foreground" />
                   <span>Rate limits</span>
                 </span>
               </div>
@@ -791,7 +1087,7 @@ export function InspectorPane(props: InspectorPaneProps) {
             <section class="inspector-section" data-inspector-panel="provenance">
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
-                  <GitCommitHorizontal size={15} class="text-primary" />
+                  <GitCommitHorizontal size={14} class="text-muted-foreground" />
                   <span>Runtime & provenance</span>
                 </span>
               </div>

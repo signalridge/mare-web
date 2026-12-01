@@ -211,7 +211,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
     <div class="code-block mermaid-card" data-component="mermaid-diagram">
       <div class="code-block-header">
         <span class="inline-flex items-center gap-1.5 font-medium text-foreground">
-          <Workflow size={13} class="text-primary" />
+          <Workflow size={13} class="text-muted-foreground" />
           <span>mermaid</span>
         </span>
         <div class="flex items-center gap-2">

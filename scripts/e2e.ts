@@ -99,7 +99,9 @@ try {
   await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
   await page.waitForSelector('[data-component="mare-app"]');
   await page.waitForFunction(
-    () => document.body.innerText.includes("Connected") && document.body.innerText.includes("READ"),
+    () =>
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" && document.body.innerText.includes("READ"),
     null,
     { timeout: 10_000 },
   );
@@ -126,7 +128,7 @@ try {
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Done! Created") &&
-      document.body.innerText.includes("idle"),
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
     { timeout: 10_000 },
   );

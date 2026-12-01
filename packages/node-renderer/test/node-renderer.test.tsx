@@ -229,4 +229,25 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(partialCss).toContain("--text-dim: color-mix(in oklch,");
     expect(partialCss).not.toMatch(/--text-dim:[^;]*transparent/);
   });
+
+  test("parseUnifiedDiff treats header prefixes as file headers only before @@ hunks", async () => {
+    const { countDiffLines } = await import("../src/DiffView");
+    const hrPatch = [
+      "--- a/notes.md",
+      "+++ b/notes.md",
+      "@@ -1,3 +1,3 @@",
+      "--- removed",
+      "+++ added",
+      "-- also removed",
+      "++ also added",
+      " ctx",
+    ].join("\n");
+    expect(countDiffLines({ unified: hrPatch })).toEqual({ adds: 2, dels: 2 });
+
+    const rendered = mountNode({ type: "diff", path: "notes.md", unified: hrPatch });
+    const added = Array.from(rendered.querySelectorAll(".diff-line.add"));
+    const deleted = Array.from(rendered.querySelectorAll(".diff-line.del"));
+    expect(added.length).toBe(2);
+    expect(deleted.length).toBe(2);
+  });
 });

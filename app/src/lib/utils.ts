@@ -127,3 +127,28 @@ export function splitMultiFileDiff(
   }
   return [{ path: detectedPath, unified: trimmed }];
 }
+
+/** True during IME composition (`isComposing` or keyCode 229). */
+export function isComposingKeyEvent(ev: KeyboardEvent): boolean {
+  return ev.isComposing || ev.keyCode === 229;
+}
+
+/** Extract a concise human-readable error message from a string or structured RPC error object. */
+export function formatErrorText(err: unknown): string | undefined {
+  if (!err) return undefined;
+  if (typeof err === "string") return err;
+  if (typeof err === "object") {
+    const rec = err as Record<string, unknown>;
+    const msg = typeof rec.message === "string" ? rec.message.trim() : "";
+    const code = typeof rec.code === "string" ? rec.code.trim() : "";
+    if (msg && code) return `${code}: ${msg}`;
+    if (msg) return msg;
+    if (code) return code;
+    try {
+      return JSON.stringify(rec);
+    } catch {
+      return undefined;
+    }
+  }
+  return String(err);
+}

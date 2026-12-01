@@ -352,6 +352,26 @@ describe("MareRpcClient", () => {
     expect(sockets.length).toBe(1);
     expect(states).toContain("incompatible");
     expect(detailMsg).toContain("Server requires protocol 4.0");
+
+    // Manual Retry via reconnect() after incompatible must open a fresh socket
+    client.reconnect();
+    await Bun.sleep(10);
+    expect(sockets.length).toBe(2);
+    const ws2 = sockets[1]!;
+    ws2.emitOpen();
+    await Bun.sleep(0);
+    const initReq2 = JSON.parse(ws2.sent[0]!);
+    ws2.emitMessage({
+      jsonrpc: "2.0",
+      id: initReq2.id,
+      result: {
+        protocol_version: "3.1",
+        server: { name: "mare", version: "1.0.0" },
+        capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+      },
+    });
+    await Bun.sleep(15);
+    expect(client.getState()).toBe("connected");
     client.stop();
   });
 

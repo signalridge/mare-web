@@ -414,6 +414,15 @@ function customEntryToTimelineEntry(
 ): TimelineEntry | null {
   if (raw.display === false) return null;
   const customType = typeof raw.custom_type === "string" ? raw.custom_type : undefined;
+  const hasVisibleCopy =
+    typeof raw.title === "string" ||
+    typeof raw.snippet === "string" ||
+    typeof raw.text === "string" ||
+    typeof raw.summary === "string";
+  // Internal journal records use `kind` without `custom_type`, `display: true`, or summary copy.
+  if (raw.display !== true && !customType && typeof raw.kind === "string" && !hasVisibleCopy) {
+    return null;
+  }
   const data = raw.data;
   const dataRec =
     data && typeof data === "object" && !Array.isArray(data)

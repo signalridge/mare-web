@@ -1,6 +1,6 @@
-import { Activity, Cpu, Gauge, Shield, X } from "lucide-solid";
+import { Activity, ChevronDown, Gauge, Shield, X } from "lucide-solid";
 import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, type JSX } from "solid-js";
 import { formatCompactNum, formatWindowDuration } from "../lib/utils";
 import type {
   ModelInfo,
@@ -41,6 +41,9 @@ const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
 ];
 
 export interface StatusBarProps {
+  variant?: "standalone" | "integrated";
+  leadingControl?: JSX.Element;
+  trailingControl?: JSX.Element;
   model: ModelInfo | null;
   models: ModelInfo[];
   effort: string | null;
@@ -72,6 +75,7 @@ export function StatusBar(props: StatusBarProps) {
   let globalRadioRef: HTMLSpanElement | undefined;
   let sessionRadioRef: HTMLSpanElement | undefined;
 
+  const isIntegrated = () => props.variant === "integrated";
   const activeScope = () => props.modelScope ?? localScope();
   const updateScope = (next: ModelTargetScope, moveFocus = false) => {
     setLocalScope(next);
@@ -101,7 +105,11 @@ export function StatusBar(props: StatusBarProps) {
     ),
   );
   const extraRightSegments = createMemo(() =>
-    (props.statusSegments ?? []).filter((s) => s.align !== "left" && !isEmptyNode(s.node)),
+    (props.statusSegments ?? []).filter((s) => {
+      if (s.align === "left" || isEmptyNode(s.node)) return false;
+      if (isIntegrated() && (s.id ?? s.status_id) === "right") return false;
+      return true;
+    }),
   );
 
   const modelRefOf = (m: ModelInfo): string => {
@@ -170,15 +178,12 @@ export function StatusBar(props: StatusBarProps) {
     return top;
   });
 
-  const permBadge = createMemo(() => {
-    const p = props.permission.preset;
-    const like = props.permission.like || p;
-    const label = props.permission.label || p;
-    if (like === "read-only") return { label, color: "var(--accent)" };
-    if (like === "full-access") return { label, color: "var(--danger)" };
-    if (like === "auto") return { label, color: "var(--success)" };
-    return { label, color: "var(--warning)" };
+  const isRateLimited = createMemo(() => {
+    const rl = rateLimitSummary();
+    return Boolean(rl && (rl.pct >= 85 || rl.reached));
   });
+
+  const permLabel = createMemo(() => props.permission.label || props.permission.preset);
 
   const presetOptions = createMemo(() =>
     props.permissionPresets && props.permissionPresets.length > 0
@@ -191,23 +196,48 @@ export function StatusBar(props: StatusBarProps) {
     return m?.ref ?? m?.label ?? m?.id ?? "No model";
   };
 
+  const hostStateText = () =>
+    props.workingLabel
+      ? props.workingDetail
+        ? `${props.workingLabel} · ${props.workingDetail}`
+        : props.workingLabel
+      : props.busy
+        ? "working"
+        : props.hostStatus?.state ?? "idle";
+
+  const contextTooltip = createMemo(() => {
+    const parts: string[] = [];
+    const u = props.usage;
+    if (u) {
+      const win = props.model?.context_window;
+      parts.push(
+        win
+          ? `ctx ${formatCompactNum(u.context_tokens)} / ${formatCompactNum(win)}`
+          : `ctx ${formatCompactNum(u.context_tokens)}`,
+      );
+    }
+    const cost = costLabel();
+    if (cost) parts.push(cost);
+    const rl = rateLimitSummary();
+    if (rl) parts.push(`${rl.label} ${rl.pct}%`);
+    parts.push(hostStateText());
+    return parts.join(" · ");
+  });
+
+  const ringCircumference = 2 * Math.PI * 5;
+  const ringOffset = () => {
+    const pct = contextPct() ?? 0;
+    return ringCircumference * (1 - pct / 100);
+  };
+
   return (
     <>
-      <div class="statusbar" data-component="statusbar">
-        <div class="statusbar-group">
-          <button
-            type="button"
-            class="status-trigger-btn"
-            onClick={() => setPermOpen(true)}
-            title="Switch permission preset"
-          >
-            <span class="status-dot" style={{ background: permBadge().color }} />
-            <Shield size={13} class="opacity-80" />
-            <span>{permBadge().label}</span>
-            <Show when={props.permission.partial}>
-              <span class="text-warning">partial</span>
-            </Show>
-          </button>
+      <div
+        class={isIntegrated() ? "composer-toolbar" : "statusbar"}
+        data-component="statusbar"
+      >
+        <div class={isIntegrated() ? "composer-toolbar-left" : "statusbar-group"}>
+          {props.leadingControl}
 
           <button
             type="button"
@@ -215,18 +245,32 @@ export function StatusBar(props: StatusBarProps) {
             onClick={() => setModelOpen(true)}
             title="Select model and reasoning effort"
           >
-            <Cpu size={13} class="opacity-75" />
-            <span>{modelLabel()}</span>
+            <span class="truncate max-w-[200px]">{modelLabel()}</span>
             <Show when={props.effort}>
               <span class="text-dim-foreground">· {props.effort}</span>
             </Show>
             <Show when={props.modelScope === "session" || props.effortScope === "session"}>
-              <span class="text-primary">· session</span>
+              <span class="text-muted-foreground">· session</span>
             </Show>
+            <ChevronDown size={12} class="opacity-60 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            class="status-trigger-btn"
+            onClick={() => setPermOpen(true)}
+            title="Switch permission preset"
+          >
+            <Shield size={13} class="text-muted-foreground shrink-0 opacity-80" />
+            <span>{permLabel()}</span>
+            <Show when={props.permission.partial}>
+              <span class="text-warning">· partial</span>
+            </Show>
+            <ChevronDown size={12} class="opacity-60 shrink-0" />
           </button>
 
           <Show when={!props.canAnswerApprovals}>
-            <span class="status-telemetry-item text-warning">Read-only responder</span>
+            <span class="status-telemetry-item text-warning">Read-only</span>
           </Show>
 
           <For each={extraLeftSegments()}>
@@ -236,9 +280,16 @@ export function StatusBar(props: StatusBarProps) {
               </span>
             )}
           </For>
+
+          <Show when={isIntegrated() && props.workingLabel}>
+            <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
+              <span class="status-dot dot-running" />
+              <span>{hostStateText()}</span>
+            </span>
+          </Show>
         </div>
 
-        <div class="statusbar-group">
+        <div class={isIntegrated() ? "composer-toolbar-right" : "statusbar-group"}>
           <For each={extraRightSegments()}>
             {(seg) => (
               <span class="status-telemetry-item plugin-status-seg" data-status-id={seg.id ?? seg.status_id}>
@@ -247,57 +298,108 @@ export function StatusBar(props: StatusBarProps) {
             )}
           </For>
 
-          <Show when={rateLimitSummary()}>
-            {(rl) => (
+          <Show
+            when={
+              rateLimitSummary() &&
+              (!isIntegrated() || isRateLimited() || contextPct() === null)
+            }
+          >
+            {(() => {
+              const rl = () => rateLimitSummary()!;
+              return (
+                <button
+                  type="button"
+                  class="status-trigger-btn"
+                  data-component="statusbar-rate-limit"
+                  title={contextTooltip() || "View rate limit details in Runtime inspector"}
+                  onClick={() => props.onOpenRuntime?.()}
+                >
+                  <Activity size={13} class={rl().pct >= 85 ? "text-destructive" : "opacity-75"} />
+                  <span>{rl().label}</span>
+                  <span class={rl().pct >= 85 ? "text-destructive" : "text-muted-foreground"}>
+                    {rl().pct}%
+                  </span>
+                </button>
+              );
+            })()}
+          </Show>
+
+          <Show when={isIntegrated()} fallback={
+            <>
+              <Show when={props.usage}>
+                {(u) => (
+                  <span class="status-telemetry-item" title={contextTooltip()}>
+                    <Gauge size={13} class="opacity-75" />
+                    <span>ctx {formatCompactNum(u().context_tokens)}</span>
+                    <Show when={props.model?.context_window}>
+                      <span>/ {formatCompactNum(props.model!.context_window!)}</span>
+                    </Show>
+                    <Show when={contextPct() !== null}>
+                      <span class="context-meter">
+                        <span class="context-meter-fill" style={{ width: `${contextPct()}%` }} />
+                      </span>
+                      <span>{contextPct()}%</span>
+                    </Show>
+                    <Show when={costLabel()}>
+                      <span>· {costLabel()}</span>
+                    </Show>
+                  </span>
+                )}
+              </Show>
+
+              <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
+                <span class={`status-dot ${props.busy || props.workingLabel ? "dot-running" : "dot-completed"}`} />
+                <span>{hostStateText()}</span>
+              </span>
+            </>
+          }>
+            <Show when={contextPct() !== null}>
               <button
                 type="button"
-                class="status-trigger-btn"
-                data-component="statusbar-rate-limit"
-                title="View rate limit details in Runtime inspector"
-                onClick={() => props.onOpenRuntime?.()}
+                class="context-meter-btn"
+                title={contextTooltip()}
+                aria-label={`Context usage ${contextPct()}%`}
+                onClick={() => {
+                  if (isRateLimited() || props.onOpenRuntime) {
+                    props.onOpenRuntime?.();
+                  }
+                }}
               >
-                <Activity size={13} class={rl().pct >= 85 ? "text-destructive" : "opacity-75"} />
-                <span>{rl().label}</span>
-                <span class={rl().pct >= 85 ? "text-destructive" : "text-muted-foreground"}>
-                  {rl().pct}%
-                </span>
+                <svg class="context-ring" viewBox="0 0 14 14" aria-hidden="true">
+                  <circle
+                    cx="7"
+                    cy="7"
+                    r="5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-opacity="0.22"
+                  />
+                  <circle
+                    cx="7"
+                    cy="7"
+                    r="5"
+                    fill="none"
+                    stroke={
+                      contextPct()! >= 85
+                        ? "var(--danger)"
+                        : contextPct()! >= 70
+                          ? "var(--warning)"
+                          : "var(--accent)"
+                    }
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-dasharray={String(ringCircumference)}
+                    stroke-dashoffset={String(ringOffset())}
+                    transform="rotate(-90 7 7)"
+                  />
+                </svg>
+                <span>{contextPct()}%</span>
               </button>
-            )}
+            </Show>
           </Show>
 
-          <Show when={props.usage}>
-            {(u) => (
-              <span class="status-telemetry-item" title="Context and token usage">
-                <Gauge size={13} class="opacity-75" />
-                <span>ctx {formatCompactNum(u().context_tokens)}</span>
-                <Show when={props.model?.context_window}>
-                  <span>/ {formatCompactNum(props.model!.context_window!)}</span>
-                </Show>
-                <Show when={contextPct() !== null}>
-                  <span class="context-meter">
-                    <span class="context-meter-fill" style={{ width: `${contextPct()}%` }} />
-                  </span>
-                  <span>{contextPct()}%</span>
-                </Show>
-                <Show when={costLabel()}>
-                  <span>· {costLabel()}</span>
-                </Show>
-              </span>
-            )}
-          </Show>
-
-          <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
-            <span class={`status-dot ${props.busy || props.workingLabel ? "dot-running" : "dot-completed"}`} />
-            <span>
-              {props.workingLabel
-                ? props.workingDetail
-                  ? `${props.workingLabel} · ${props.workingDetail}`
-                  : props.workingLabel
-                : props.busy
-                  ? "working"
-                  : props.hostStatus?.state ?? "idle"}
-            </span>
-          </span>
+          {props.trailingControl}
         </div>
       </div>
 

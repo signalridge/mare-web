@@ -82,7 +82,9 @@ async function runResilienceTest(
   await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
   await page.waitForSelector('[data-component="mare-app"]');
   await page.waitForFunction(
-    () => document.body.innerText.includes("Connected") && document.body.innerText.includes("READ"),
+    () =>
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" && document.body.innerText.includes("READ"),
     null,
     { timeout: 10_000 },
   );
@@ -97,7 +99,7 @@ async function runResilienceTest(
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Done! Turn 1 completed cleanly.") &&
-      document.body.innerText.includes("idle"),
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
     { timeout: 10_000 },
   );
@@ -124,8 +126,8 @@ async function runResilienceTest(
   await harness.restartServer();
   await page.waitForFunction(
     () =>
-      document.body.innerText.includes("Connected") ||
-      document.body.innerText.includes("Login required"),
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" || document.body.innerText.includes("Login required"),
     null,
     { timeout: 15_000 },
   );
@@ -134,9 +136,15 @@ async function runResilienceTest(
     await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
     await page.waitForSelector('[data-component="mare-app"]');
   }
-  await page.waitForFunction(() => document.body.innerText.includes("Connected"), null, {
-    timeout: 15_000,
-  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+      "connected",
+    null,
+    {
+      timeout: 15_000,
+    },
+  );
   // On process restart, mare may open a fresh boot session while keeping Turn 1's session persisted on disk;
   // switch back to the persisted session if Turn 1 is not already displayed in the active session.
   const hasTurn1Already = await page.evaluate(() =>
@@ -147,8 +155,8 @@ async function runResilienceTest(
   }
   await page.waitForFunction(
     () =>
-      document.body.innerText.includes("Connected") &&
-      document.body.innerText.includes("Done! Turn 1 completed cleanly."),
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" && document.body.innerText.includes("Done! Turn 1 completed cleanly."),
     null,
     { timeout: 15_000 },
   );
@@ -172,8 +180,8 @@ async function runResilienceTest(
   // Wait for browser offline/online automatic reconnect to keep the active persisted session
   await page.waitForFunction(
     () =>
-      document.body.innerText.includes("Connected") &&
-      document.body.innerText.includes("Done! Turn 1 completed cleanly."),
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" && document.body.innerText.includes("Done! Turn 1 completed cleanly."),
     null,
     { timeout: 15_000 },
   );
@@ -297,7 +305,8 @@ async function runResilienceTest(
   await streamPage.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
   await streamPage.waitForFunction(
     () =>
-      document.body.innerText.includes("Connected") &&
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" &&
       document.body.innerText.includes("First half before drop. Second half after reconnect."),
     null,
     { timeout: 15_000 },
@@ -606,7 +615,9 @@ async function runDesktopKeyboardAriaTest(
   await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
   await page.waitForSelector('[data-component="mare-app"]');
   await page.waitForFunction(
-    () => document.body.innerText.includes("Connected") && document.body.innerText.includes("READ"),
+    () =>
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" && document.body.innerText.includes("READ"),
     null,
     { timeout: 10_000 },
   );
@@ -709,8 +720,9 @@ async function runMobileTouchTest(
   await page.waitForSelector('[data-component="mare-app"]');
   await page.waitForFunction(
     () =>
-      document.body.innerText.includes("Connected") &&
-      document.body.innerText.includes("idle") &&
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" &&
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false" &&
       document.querySelectorAll(".session-item").length >= 1,
     null,
     { timeout: 10_000 },

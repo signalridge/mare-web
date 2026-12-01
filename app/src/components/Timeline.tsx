@@ -1,33 +1,49 @@
 import {
   ArrowDown,
-  Brain,
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Command,
   Copy,
-  FileDiff,
+  Eye,
+  FolderGit2,
   GitFork,
   Layers,
-  ListTodo,
   Search,
-  Terminal as TerminalIcon,
-  User,
-  Workflow,
+  Send,
+  Square,
   X,
 } from "lucide-solid";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import { copyCodeToClipboard } from "@mare-web/node-renderer/clipboard";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
-import type { MarkdownPresentationSnapshot } from "../rpc/types";
-import type { AssistantBlock, TimelineEntry } from "../state/timeline";
+import { formatErrorText, isComposingKeyEvent } from "../lib/utils";
+import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
+import type { AssistantBlock, TimelineEntry, ToolCallView } from "../state/timeline";
 import { MareLogoMark } from "./MareLogoMark";
 import { Markdown } from "./Markdown";
+import { aggregateEntryFileChanges, parseToolDetailsRecord } from "./tool-registry";
 import { ToolCard } from "./ToolCard";
 import { Button } from "./ui/button";
 import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
+
+function workspaceBasename(cwd?: string): string | undefined {
+  if (!cwd) return undefined;
+  const parts = cwd.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || cwd;
+}
+
+function splitFileLabel(path: string): { basename: string; ext?: string } {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  const basename = parts[parts.length - 1] || path;
+  const dotIdx = basename.lastIndexOf(".");
+  if (dotIdx > 0 && dotIdx < basename.length - 1) {
+    return { basename, ext: basename.slice(dotIdx + 1).toUpperCase().slice(0, 6) };
+  }
+  return { basename };
+}
 
 export function ReasoningBlock(props: {
   text: string;
@@ -58,19 +74,19 @@ export function ReasoningBlock(props: {
       open={open()}
       onOpenChange={setOpen}
       useViewTransition={true}
+      variant="inline"
       dataComponent="reasoning-block"
     >
-      <AppCollapsibleTrigger class="collapsible-trigger" aria-expanded={open()}>
-        <span class="collapsible-trigger-left">
-          <span class={`status-dot ${props.streaming ? "dot-running" : "dot-completed"}`} />
-          <Brain size={13} class="text-primary shrink-0 opacity-80" />
-          <span class="collapsible-title">{titleText()}</span>
-        </span>
+      <AppCollapsibleTrigger class="collapsible-trigger reasoning-trigger" aria-expanded={open()}>
+        <Show when={props.streaming}>
+          <span class="status-dot dot-running" />
+        </Show>
+        <span>{titleText()}</span>
         <span class="inline-flex items-center text-dim-foreground shrink-0">
-          {open() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          {open() ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </span>
       </AppCollapsibleTrigger>
-      <AppCollapsibleContent class="collapsible-body">
+      <AppCollapsibleContent class="reasoning-body-wrap">
         <div class="reasoning-body">{props.text}</div>
       </AppCollapsibleContent>
     </AppCollapsible>
@@ -202,6 +218,7 @@ function entryMatchesQuery(entry: TimelineEntry, q: string): boolean {
 function TurnActions(props: {
   entry: TimelineEntry;
   onForkEntry?: (itemId: string) => void;
+  modelId?: string;
 }) {
   const [copied, setCopied] = createSignal(false);
   const canCopy = () => props.entry.kind === "user" || props.entry.kind === "assistant";
@@ -240,8 +257,319 @@ function TurnActions(props: {
             </button>
           )}
         </Show>
+        <Show when={props.modelId}>
+          <span class="msg-model-meta">{props.modelId}</span>
+        </Show>
       </div>
     </Show>
+  );
+}
+
+function formatSubagentElapsed(startedMs?: number, endedMs?: number): string | null {
+  if (!startedMs || startedMs <= 0) return null;
+  const end = endedMs && endedMs >= startedMs ? endedMs : Date.now();
+  const secs = Math.max(0, Math.round((end - startedMs) / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}m${rem > 0 ? ` ${rem}s` : ""}`;
+}
+
+function normalizeSubagentToolStatus(raw: unknown, fallbackToolStatus: ToolCallView["status"]): string {
+  if (typeof raw === "string" && raw) return raw;
+  if (fallbackToolStatus === "error") return "failed";
+  if (fallbackToolStatus === "completed") return "completed";
+  if (fallbackToolStatus === "denied") return "cancelled";
+  return "running";
+}
+
+function collectTurnSubagents(
+  blocks: readonly AssistantBlock[],
+  liveSubagents: readonly SubagentSummary[],
+): SubagentSummary[] {
+  const byLiveId = new Map<string, SubagentSummary>();
+  for (const s of liveSubagents) {
+    byLiveId.set(s.subagent_id, s);
+  }
+  const seen = new Map<string, SubagentSummary>();
+
+  for (const blk of blocks) {
+    if (blk.type !== "tool_call") continue;
+    if (!blk.name.startsWith("subagent")) continue;
+    const rec = parseToolDetailsRecord(blk);
+    const args = blk.arguments;
+
+    const listCandidate = Array.isArray(rec?.data)
+      ? rec.data
+      : Array.isArray(rec?.subagents)
+        ? rec.subagents
+        : null;
+    if (listCandidate && blk.name === "subagent_list") {
+      for (const raw of listCandidate) {
+        if (!raw || typeof raw !== "object") continue;
+        const item = raw as Record<string, unknown>;
+        const sid = typeof item.subagent_id === "string" ? item.subagent_id : undefined;
+        if (!sid) continue;
+        const live = byLiveId.get(sid);
+        seen.set(sid, {
+          subagent_id: sid,
+          parent_session_id: live?.parent_session_id,
+          run_id: live?.run_id ?? (typeof item.run_id === "string" ? item.run_id : undefined),
+          seq: live?.seq,
+          type: live?.type ?? (typeof item.type === "string" ? item.type : undefined),
+          name: live?.name ?? (typeof item.name === "string" ? item.name : undefined),
+          label: live?.label ?? (typeof item.label === "string" ? item.label : undefined),
+          task: live?.task ?? (typeof item.task === "string" ? item.task : undefined),
+          status: live?.status ?? normalizeSubagentToolStatus(item.status, blk.status),
+          started_at_ms:
+            live?.started_at_ms ?? (typeof item.started_at_ms === "number" ? item.started_at_ms : 0),
+          ended_at_ms:
+            live?.ended_at_ms ?? (typeof item.ended_at_ms === "number" ? item.ended_at_ms : undefined),
+          error: live?.error ?? formatErrorText(item.error),
+        });
+      }
+      continue;
+    }
+
+    const explicitId =
+      (typeof rec?.subagent_id === "string" ? rec.subagent_id : undefined) ??
+      (typeof args?.subagent_id === "string" ? args.subagent_id : undefined);
+
+    if (explicitId) {
+      const live = byLiveId.get(explicitId);
+      const existing = seen.get(explicitId);
+      seen.set(explicitId, {
+        subagent_id: explicitId,
+        parent_session_id: live?.parent_session_id ?? existing?.parent_session_id,
+        run_id: live?.run_id ?? existing?.run_id,
+        seq: live?.seq ?? existing?.seq,
+        type:
+          live?.type ??
+          existing?.type ??
+          (typeof rec?.type === "string" ? rec.type : undefined) ??
+          (typeof args?.type === "string" ? args.type : undefined),
+        name:
+          live?.name ??
+          existing?.name ??
+          (typeof rec?.name === "string" ? rec.name : undefined) ??
+          (typeof args?.name === "string" ? args.name : undefined),
+        label:
+          live?.label ??
+          existing?.label ??
+          (typeof rec?.label === "string" ? rec.label : undefined) ??
+          (typeof args?.label === "string" ? args.label : undefined),
+        task:
+          live?.task ??
+          existing?.task ??
+          (typeof rec?.task === "string" ? rec.task : undefined) ??
+          (typeof args?.task === "string" ? args.task : undefined),
+        status: live?.status ?? normalizeSubagentToolStatus(rec?.status, blk.status),
+        started_at_ms:
+          live?.started_at_ms ??
+          existing?.started_at_ms ??
+          (typeof rec?.started_at_ms === "number" ? rec.started_at_ms : 0),
+        ended_at_ms:
+          live?.ended_at_ms ??
+          existing?.ended_at_ms ??
+          (typeof rec?.ended_at_ms === "number" ? rec.ended_at_ms : undefined),
+        error:
+          live?.error ??
+          existing?.error ??
+          formatErrorText(rec?.error),
+      });
+      continue;
+    }
+
+    if (blk.name === "subagent" && blk.status === "running") {
+      const label = typeof args?.label === "string" ? args.label : undefined;
+      const name = typeof args?.name === "string" ? args.name : undefined;
+      const task = typeof args?.task === "string" ? args.task : undefined;
+      const matchedLive = liveSubagents.find(
+        (s) =>
+          !seen.has(s.subagent_id) &&
+          ((label && s.label === label) || (name && s.name === name) || (task && s.task === task)),
+      );
+      if (matchedLive) {
+        seen.set(matchedLive.subagent_id, matchedLive);
+      }
+    }
+  }
+
+  return Array.from(seen.values());
+}
+
+function SubagentRunCard(props: {
+  subagents: SubagentSummary[];
+  onPeekSubagent?: (subagentId: string) => void;
+  onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
+  onCancelSubagent?: (subagentId: string) => Promise<void>;
+}) {
+  const [steeringId, setSteeringId] = createSignal<string | null>(null);
+  const [steerText, setSteerText] = createSignal("");
+  const [busyId, setBusyId] = createSignal<string | null>(null);
+
+  const summaryText = createMemo(() => {
+    let running = 0;
+    let completed = 0;
+    let failed = 0;
+    let cancelled = 0;
+    for (const s of props.subagents) {
+      if (s.status === "running") running += 1;
+      else if (s.status === "completed") completed += 1;
+      else if (s.status === "failed") failed += 1;
+      else cancelled += 1;
+    }
+    const parts: string[] = [];
+    if (running > 0) parts.push(`${running} running`);
+    if (completed > 0) parts.push(`${completed} completed`);
+    if (failed > 0) parts.push(`${failed} failed`);
+    if (cancelled > 0) parts.push(`${cancelled} cancelled`);
+    return parts.join(" · ");
+  });
+
+  const submitSteer = async (subagentId: string) => {
+    const text = steerText().trim();
+    if (!text || !props.onSteerSubagent) return;
+    setBusyId(subagentId);
+    try {
+      await props.onSteerSubagent(subagentId, text);
+      setSteeringId(null);
+      setSteerText("");
+    } catch {
+      // Error surfaced via toast in store.
+    } finally {
+      setBusyId((cur) => (cur === subagentId ? null : cur));
+    }
+  };
+
+  return (
+    <div class="subagent-run-card" data-component="subagent-run-card">
+      <div class="subagent-run-header">
+        <span class="subagent-run-title">
+          <Bot size={13} class="text-dim-foreground shrink-0" />
+          <span>Subagents</span>
+        </span>
+        <span class="subagent-run-summary tabular-nums">{summaryText()}</span>
+      </div>
+      <div class="subagent-run-list">
+        <For each={props.subagents}>
+          {(sub) => {
+            const title = () => sub.label || sub.name || sub.task || sub.subagent_id.slice(0, 12);
+            const errorMsg = () => formatErrorText(sub.error);
+            const elapsed = () => formatSubagentElapsed(sub.started_at_ms, sub.ended_at_ms);
+            const dotClass = () =>
+              sub.status === "running"
+                ? "dot-running"
+                : sub.status === "completed"
+                  ? "dot-completed"
+                  : sub.status === "failed"
+                    ? "dot-error"
+                    : "dot-denied";
+            return (
+              <div class="subagent-run-row-wrap" data-subagent-id={sub.subagent_id}>
+                <div class="subagent-run-row">
+                  <div class="subagent-run-main">
+                    <span class={`status-dot ${dotClass()}`} />
+                    <span class="subagent-run-label" title={sub.task || title()}>
+                      {title()}
+                    </span>
+                    <Show when={sub.type}>
+                      {(t) => <span class="subagent-type-pill">{t()}</span>}
+                    </Show>
+                    <Show when={elapsed()}>
+                      {(el) => <span class="subagent-run-meta tabular-nums">{el()}</span>}
+                    </Show>
+                  </div>
+                  <div class="subagent-run-actions">
+                    <Show when={props.onPeekSubagent}>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        aria-label={`Peek subagent ${title()}`}
+                        onClick={() => props.onPeekSubagent?.(sub.subagent_id)}
+                      >
+                        <Eye size={12} />
+                        <span>Peek</span>
+                      </button>
+                    </Show>
+                    <Show when={sub.status === "running" && props.onSteerSubagent}>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        aria-label={`Steer subagent ${title()}`}
+                        onClick={() => {
+                          if (steeringId() === sub.subagent_id) {
+                            setSteeringId(null);
+                          } else {
+                            setSteeringId(sub.subagent_id);
+                            setSteerText("");
+                          }
+                        }}
+                      >
+                        <Send size={12} />
+                        <span>Steer</span>
+                      </button>
+                    </Show>
+                    <Show when={sub.status === "running" && props.onCancelSubagent}>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm text-destructive"
+                        disabled={busyId() === sub.subagent_id}
+                        aria-label={`Cancel subagent ${title()}`}
+                        onClick={() => {
+                          setBusyId(sub.subagent_id);
+                          void props.onCancelSubagent?.(sub.subagent_id).finally(() => {
+                            setBusyId((cur) => (cur === sub.subagent_id ? null : cur));
+                          });
+                        }}
+                      >
+                        <Square size={11} />
+                        <span>Cancel</span>
+                      </button>
+                    </Show>
+                  </div>
+                </div>
+                <Show when={errorMsg()}>
+                  {(err) => (
+                    <div class="text-[12px] text-destructive px-1 truncate" title={err()}>
+                      {err()}
+                    </div>
+                  )}
+                </Show>
+                <Show when={steeringId() === sub.subagent_id}>
+                  <form
+                    class="subagent-steer-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void submitSteer(sub.subagent_id);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      class="input input-sm"
+                      aria-label={`Steer prompt for ${title()}`}
+                      placeholder="Send steering instruction…"
+                      value={steerText()}
+                      onInput={(e) => setSteerText(e.currentTarget.value)}
+                    />
+                    <Button
+                      size="sm"
+                      type="submit"
+                      disabled={!steerText().trim() || busyId() === sub.subagent_id}
+                    >
+                      Send
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setSteeringId(null)}>
+                      Close
+                    </Button>
+                  </form>
+                </Show>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+    </div>
   );
 }
 
@@ -252,24 +580,19 @@ function AssistantEntry(props: {
   onRequestPresentation?: (documentId: string, source: string) => void;
   expandSignal?: { seq: number; expanded: boolean };
   onForkEntry?: (itemId: string) => void;
+  onInspectChanges?: (filePath?: string) => void;
+  subagents?: SubagentSummary[];
+  onPeekSubagent?: (subagentId: string) => void;
+  onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
+  onCancelSubagent?: (subagentId: string) => Promise<void>;
 }) {
+  const turnFileChanges = createMemo(() => aggregateEntryFileChanges(props.entry));
+  const turnSubagents = createMemo(() =>
+    collectTurnSubagents(props.entry.blocks, props.subagents ?? []),
+  );
+
   return (
     <div class="msg-assistant entry-turn-wrap" data-entry-kind="assistant">
-      <div class="msg-assistant-header">
-        <div class="msg-assistant-identity">
-          <span class="assistant-brand-dot" aria-hidden="true">
-            <MareLogoMark size={13} />
-          </span>
-          <strong class="text-foreground font-semibold">mare</strong>
-          <Show when={props.entry.modelId}>
-            <span class="font-mono text-[13px] text-dim-foreground">{props.entry.modelId}</span>
-          </Show>
-          <Show when={props.entry.streaming}>
-            <span style={{ color: "var(--warning)" }}>streaming…</span>
-          </Show>
-        </div>
-        <TurnActions entry={props.entry} onForkEntry={props.onForkEntry} />
-      </div>
       <Index each={props.entry.blocks}>
         {(blk, idx) => {
           const docId = () => `${props.entry.id}:text:${idx}`;
@@ -306,6 +629,61 @@ function AssistantEntry(props: {
       <Show when={props.entry.error}>
         <div class="notice-card error">{props.entry.error}</div>
       </Show>
+      <Show when={turnSubagents().length > 0}>
+        <SubagentRunCard
+          subagents={turnSubagents()}
+          onPeekSubagent={props.onPeekSubagent}
+          onSteerSubagent={props.onSteerSubagent}
+          onCancelSubagent={props.onCancelSubagent}
+        />
+      </Show>
+      <Show when={turnFileChanges().length > 0}>
+        <div class="turn-file-chips" data-component="turn-file-chips">
+          <For each={turnFileChanges()}>
+            {(file) => {
+              const label = () => splitFileLabel(file.path);
+              return (
+                <button
+                  type="button"
+                  class="turn-file-chip"
+                  title={`Inspect changes in ${file.path}`}
+                  aria-label={`Inspect changes in ${file.path}`}
+                  onClick={() => props.onInspectChanges?.(file.path)}
+                >
+                  <Show when={label().ext}>
+                    {(ext) => <span class="turn-file-ext">{ext()}</span>}
+                  </Show>
+                  <span class="turn-file-name">{label().basename}</span>
+                  <span class="turn-file-stats">
+                    <Show when={file.adds > 0}>
+                      <span class="file-stat-add">+{file.adds}</span>
+                    </Show>
+                    <Show when={file.dels > 0}>
+                      <span class="file-stat-del">-{file.dels}</span>
+                    </Show>
+                    <Show when={file.adds === 0 && file.dels === 0}>
+                      <span class="text-dim-foreground">+0</span>
+                    </Show>
+                  </span>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+      <div class="msg-assistant-footer">
+        <TurnActions
+          entry={props.entry}
+          onForkEntry={props.onForkEntry}
+          modelId={props.entry.modelId}
+        />
+        <Show when={props.entry.streaming}>
+          <span class="msg-streaming-pill">
+            <span class="status-dot dot-running" />
+            <span>streaming…</span>
+          </span>
+        </Show>
+      </div>
     </div>
   );
 }
@@ -317,6 +695,11 @@ export function TimelineEntryView(props: {
   onRequestPresentation?: (documentId: string, source: string) => void;
   expandSignal?: { seq: number; expanded: boolean };
   onForkEntry?: (itemId: string) => void;
+  onInspectChanges?: (filePath?: string) => void;
+  subagents?: SubagentSummary[];
+  onPeekSubagent?: (subagentId: string) => void;
+  onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
+  onCancelSubagent?: (subagentId: string) => Promise<void>;
 }) {
   const userEntry = () => props.entry as Extract<TimelineEntry, { kind: "user" }>;
   const compactionEntry = () => props.entry as Extract<TimelineEntry, { kind: "compaction" }>;
@@ -326,32 +709,28 @@ export function TimelineEntryView(props: {
   return (
     <Switch>
       <Match when={props.entry.kind === "user"}>
-        <div class="msg-user entry-turn-wrap" data-entry-kind="user">
-          <div class="msg-user-header">
-            <div class="msg-user-label">
-              <User size={13} />
-              <span>You</span>
-            </div>
-            <TurnActions entry={userEntry()} onForkEntry={props.onForkEntry} />
+        <div class="msg-user-turn entry-turn-wrap" data-entry-kind="user">
+          <div class="msg-user">
+            <Show when={userEntry().text}>
+              <Markdown text={userEntry().text} />
+            </Show>
+            <Show when={userEntry().images.length > 0}>
+              <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap", "margin-top": "6px" }}>
+                <For each={userEntry().images}>
+                  {(img) => (
+                    <Show when={img.data}>
+                      <img
+                        src={`data:${img.mime};base64,${img.data}`}
+                        alt={img.path ?? "attachment"}
+                        style={{ "max-height": "160px", "border-radius": "6px" }}
+                      />
+                    </Show>
+                  )}
+                </For>
+              </div>
+            </Show>
           </div>
-          <Show when={userEntry().text}>
-            <Markdown text={userEntry().text} />
-          </Show>
-          <Show when={userEntry().images.length > 0}>
-            <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap", "margin-top": "6px" }}>
-              <For each={userEntry().images}>
-                {(img) => (
-                  <Show when={img.data}>
-                    <img
-                      src={`data:${img.mime};base64,${img.data}`}
-                      alt={img.path ?? "attachment"}
-                      style={{ "max-height": "160px", "border-radius": "6px" }}
-                    />
-                  </Show>
-                )}
-              </For>
-            </div>
-          </Show>
+          <TurnActions entry={userEntry()} onForkEntry={props.onForkEntry} />
         </div>
       </Match>
       <Match when={props.entry.kind === "assistant"}>
@@ -362,6 +741,11 @@ export function TimelineEntryView(props: {
           onRequestPresentation={props.onRequestPresentation}
           expandSignal={props.expandSignal}
           onForkEntry={props.onForkEntry}
+          onInspectChanges={props.onInspectChanges}
+          subagents={props.subagents}
+          onPeekSubagent={props.onPeekSubagent}
+          onSteerSubagent={props.onSteerSubagent}
+          onCancelSubagent={props.onCancelSubagent}
         />
       </Match>
       <Match when={props.entry.kind === "tool_call"}>
@@ -373,7 +757,7 @@ export function TimelineEntryView(props: {
       <Match when={props.entry.kind === "compaction"}>
         <div class="notice-card">
           <div class="flex items-center gap-2">
-            <Layers size={14} class="text-primary shrink-0" />
+            <Layers size={14} class="text-muted-foreground shrink-0" />
             <strong>Context compacted</strong>
           </div>
           <Show
@@ -417,7 +801,7 @@ export function TimelineEntryView(props: {
 }
 
 function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom" }> }) {
-  const [open, setOpen] = createSignal(!props.entry.text && props.entry.data !== undefined);
+  const [open, setOpen] = createSignal(false);
   const dataJson = () => {
     if (props.entry.data === undefined) return "";
     try {
@@ -460,12 +844,17 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
 export function Timeline(props: {
   entries: TimelineEntry[];
   loading?: boolean;
+  workspaceCwd?: string;
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
-  onStarterPrompt?: (prompt: string) => void;
-  onOpenPalette?: () => void;
   onForkEntry?: (itemId: string) => void;
+  onInspectChanges?: (filePath?: string) => void;
+  subagents?: SubagentSummary[];
+  onPeekSubagent?: (subagentId: string) => void;
+  onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
+  onCancelSubagent?: (subagentId: string) => Promise<void>;
+  hasPendingApproval?: boolean;
   searchOpen?: boolean;
   searchFocusSeq?: number;
   onCloseSearch?: () => void;
@@ -477,32 +866,7 @@ export function Timeline(props: {
   const [searchQuery, setSearchQuery] = createSignal("");
   const [matchCursor, setMatchCursor] = createSignal(0);
 
-  const starters = [
-    {
-      title: "Review workspace changes",
-      desc: "Inspect git status, staged diff, and potential risks.",
-      prompt: "Inspect the current workspace changes and summarize risks.",
-      Icon: FileDiff,
-    },
-    {
-      title: "Architecture diagram",
-      desc: "Generate a Mermaid diagram of the active codebase.",
-      prompt: "Map the project architecture as a concise Mermaid diagram.",
-      Icon: Workflow,
-    },
-    {
-      title: "Run project checks",
-      desc: "Execute typecheck and tests and report any failures.",
-      prompt: "Run the typecheck and unit test suite cleanly.",
-      Icon: TerminalIcon,
-    },
-    {
-      title: "Track tasks with /todos",
-      desc: "Browse slash commands and active plugin surfaces.",
-      prompt: "/todos",
-      Icon: ListTodo,
-    },
-  ];
+  const workspaceLabel = createMemo(() => workspaceBasename(props.workspaceCwd));
 
   const matchingIndices = createMemo<number[]>(() => {
     const q = props.searchOpen ? searchQuery().trim() : "";
@@ -537,6 +901,7 @@ export function Timeline(props: {
     get count() {
       return props.entries.length;
     },
+    getItemKey: (index) => props.entries[index]?.id ?? index,
     getScrollElement: () => scrollRef,
     estimateSize: () => 140,
     measureElement: (el, entry) => {
@@ -567,18 +932,12 @@ export function Timeline(props: {
     }
   });
 
-  const rowObserver =
-    typeof ResizeObserver !== "undefined"
-      ? new ResizeObserver((entries) => {
-          for (const entry of entries) {
-            virtualizer.measureElement(entry.target as HTMLElement);
-          }
-          if (stickBottom() && scrollRef) {
-            scrollRef.scrollTop = scrollRef.scrollHeight;
-          }
-        })
-      : null;
-  onCleanup(() => rowObserver?.disconnect());
+  createEffect(() => {
+    void virtualizer.getTotalSize();
+    if (stickBottom() && scrollRef && props.entries.length > 0) {
+      scrollRef.scrollTop = scrollRef.scrollHeight;
+    }
+  });
 
   const handleScroll = () => {
     if (!scrollRef) return;
@@ -636,6 +995,7 @@ export function Timeline(props: {
               setMatchCursor(0);
             }}
             onKeyDown={(e) => {
+              if (isComposingKeyEvent(e)) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
@@ -694,52 +1054,17 @@ export function Timeline(props: {
           when={props.entries.length > 0}
           fallback={
             <div class="timeline-empty-hero" data-component="empty-hero">
-              <div class="hero-header-row">
-                <div class="hero-badge" aria-hidden="true">
-                  <MareLogoMark size={20} />
-                </div>
-                <h2 class="hero-title">{props.loading ? "Loading session…" : "mare workspace"}</h2>
+              <div class="empty-brand-mark" aria-hidden="true">
+                <MareLogoMark size={24} />
               </div>
-              <p class="hero-subtitle">
-                Start a conversation, inspect diffs, run tools, or launch slash commands directly from the composer.
-              </p>
-              <Show when={!props.loading}>
-                <div class="hero-starter-grid">
-                  <For each={starters}>
-                    {(item) => {
-                      const StarterIcon = item.Icon;
-                      return (
-                        <button
-                          type="button"
-                          class="hero-starter-card"
-                          onClick={() => props.onStarterPrompt?.(item.prompt)}
-                        >
-                          <StarterIcon size={16} class="hero-starter-icon" />
-                          <div class="flex flex-col gap-0.5 min-w-0">
-                            <span class="text-[14px] font-medium text-foreground">{item.title}</span>
-                            <span class="text-[13px] text-muted-foreground leading-snug">
-                              {item.desc}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    }}
-                  </For>
-                </div>
-                <div class="hero-shortcut-bar">
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    onClick={() => props.onOpenPalette?.()}
-                  >
-                    <Command size={13} />
-                    <span>K palette</span>
-                  </button>
-                  <span><kbd class="overlay-kbd">/</kbd> commands</span>
-                  <span><kbd class="overlay-kbd">@</kbd> files</span>
-                  <span><kbd class="overlay-kbd">Ctrl+F</kbd> search</span>
-                  <span><kbd class="overlay-kbd">Ctrl+I</kbd> inspector</span>
-                </div>
+              <h2 class="hero-title">{props.loading ? "Loading thread…" : "What are we building?"}</h2>
+              <Show when={!props.loading && workspaceLabel()}>
+                {(label) => (
+                  <span class="empty-workspace-meta" title={props.workspaceCwd}>
+                    <FolderGit2 size={13} />
+                    <span>{label()}</span>
+                  </span>
+                )}
               </Show>
             </div>
           }
@@ -760,10 +1085,6 @@ export function Timeline(props: {
                       queueMicrotask(() => {
                         if (el.isConnected) virtualizer.measureElement(el);
                       });
-                      if (rowObserver) {
-                        rowObserver.observe(el);
-                        onCleanup(() => rowObserver.unobserve(el));
-                      }
                     }}
                     class={`entry-row ${isCurrentMatch() ? "entry-search-current" : isMatch() ? "entry-search-match" : ""}`}
                     style={{
@@ -783,6 +1104,11 @@ export function Timeline(props: {
                           onRequestPresentation={props.onRequestPresentation}
                           expandSignal={props.expandSignal}
                           onForkEntry={props.onForkEntry}
+                          onInspectChanges={props.onInspectChanges}
+                          subagents={props.subagents}
+                          onPeekSubagent={props.onPeekSubagent}
+                          onSteerSubagent={props.onSteerSubagent}
+                          onCancelSubagent={props.onCancelSubagent}
                         />
                       )}
                     </Show>
@@ -793,11 +1119,16 @@ export function Timeline(props: {
           </div>
         </Show>
       </div>
-      <Show when={!stickBottom() && props.entries.length > 0}>
-        <Button size="sm" class="jump-bottom-btn" onClick={scrollToBottom}>
-          <ArrowDown size={13} />
-          <span>Jump to latest</span>
-        </Button>
+      <Show when={!stickBottom() && props.entries.length > 0 && !props.hasPendingApproval}>
+        <button
+          type="button"
+          class="jump-bottom-btn"
+          aria-label="Jump to latest"
+          title="Jump to latest"
+          onClick={scrollToBottom}
+        >
+          <ArrowDown size={15} />
+        </button>
       </Show>
     </div>
   );

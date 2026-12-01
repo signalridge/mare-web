@@ -1,6 +1,19 @@
-import { GitFork, Plus, Search, Trash2, X } from "lucide-solid";
+import {
+  Blocks,
+  ChevronDown,
+  ChevronRight,
+  GitFork,
+  PanelLeft,
+  Search,
+  Server,
+  SlidersHorizontal,
+  SquarePen,
+  Trash2,
+  X,
+} from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { SessionSummary } from "../rpc/types";
+import type { SessionSummary, SubagentSummary } from "../rpc/types";
+import type { DiffStatTotals } from "./tool-registry";
 import { MareLogoMark } from "./MareLogoMark";
 import { Button } from "./ui/button";
 import {
@@ -11,6 +24,8 @@ import {
   AppDialogHeader,
   AppDialogTitle,
 } from "./ui/dialog";
+
+export type StudioView = "thread" | "plugins" | "mcp" | "settings";
 
 function formatShortCwd(cwd: string): string {
   const parts = cwd.split(/[\\/]+/).filter(Boolean);
@@ -46,23 +61,48 @@ function getTimeBucket(tsMs?: number): "Today" | "Yesterday" | "Previous 7 days"
   return "Older";
 }
 
+function formatShortDuration(startedMs?: number, endedMs?: number): string {
+  if (!startedMs || !Number.isFinite(startedMs) || startedMs <= 0) return "";
+  const end = endedMs && endedMs >= startedMs ? endedMs : Date.now();
+  const diffSec = Math.max(0, Math.round((end - startedMs) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  const mins = Math.floor(diffSec / 60);
+  return `${mins}m`;
+}
+
+export interface SidebarChildNode {
+  id: string;
+  label: string;
+  status: string;
+  metaText: string;
+  tooltip: string;
+}
+
 export interface SidebarProps {
   open: boolean;
   sessions: SessionSummary[];
+  subagents?: SubagentSummary[];
   activeSessionId?: string;
+  activeThreadDiffStats?: DiffStatTotals;
+  focusedSubagentId?: string | null;
+  activeView?: StudioView;
+  onNavigateView?: (view: StudioView) => void;
   hasMore?: boolean;
   loadingMore?: boolean;
   onSelect: (sessionId: string) => void;
+  onPeekSubagent?: (subagentId: string) => void;
   onCreate: () => void;
   onFork: (sessionId: string) => void;
   onDelete: (sessionId: string) => void;
   onLoadMore?: () => void;
+  onToggleCollapse?: () => void;
   onClose?: () => void;
   onDialogOpenChange?: (open: boolean) => void;
 }
 
 export function Sidebar(props: SidebarProps) {
   const [query, setQuery] = createSignal("");
+  const [expandedParents, setExpandedParents] = createSignal<Record<string, boolean>>({});
   const [confirmDelete, setConfirmDelete] = createSignal<{ sessionId: string; title: string } | null>(null);
   let restoreSelectEl: HTMLButtonElement | null = null;
   let wasConfirmOpen = false;
@@ -84,15 +124,91 @@ export function Sidebar(props: SidebarProps) {
     wasConfirmOpen = isOpen;
   });
 
-  const filtered = createMemo(() => {
-    const q = query().trim().toLowerCase();
-    if (!q) return props.sessions;
-    return props.sessions.filter(
-      (s) =>
-        (s.name ?? "").toLowerCase().includes(q) ||
-        s.session_id.toLowerCase().includes(q) ||
-        s.cwd.toLowerCase().includes(q),
+  const sessionById = createMemo(() => {
+    const map = new Map<string, SessionSummary>();
+    for (const s of props.sessions) map.set(s.session_id, s);
+    return map;
+  });
+
+  const childrenByParent = createMemo(() => {
+    const byParent = new Map<string, SidebarChildNode[]>();
+    const map = sessionById();
+    const seenChildIds = new Map<string, Map<string, number>>();
+
+    const addChild = (parentId: string, node: SidebarChildNode) => {
+      let idxMap = seenChildIds.get(parentId);
+      if (!idxMap) {
+        idxMap = new Map();
+        seenChildIds.set(parentId, idxMap);
+      }
+      const list = byParent.get(parentId) ?? [];
+      const existingIdx = idxMap.get(node.id);
+      if (existingIdx !== undefined) {
+        list[existingIdx] = {
+          ...list[existingIdx]!,
+          label: node.label || list[existingIdx]!.label,
+          status: node.status,
+          metaText: node.metaText || list[existingIdx]!.metaText,
+          tooltip: node.tooltip || list[existingIdx]!.tooltip,
+        };
+      } else {
+        idxMap.set(node.id, list.length);
+        list.push(node);
+        byParent.set(parentId, list);
+      }
+    };
+
+    for (const s of props.sessions) {
+      if (s.parent_session_id && map.has(s.parent_session_id)) {
+        const label = s.name || s.session_id.slice(0, 10);
+        const status = s.status === "busy" ? "running" : "idle";
+        addChild(s.parent_session_id, {
+          id: s.session_id,
+          label,
+          status,
+          metaText: formatRelativeTime(sessionTimestampMs(s)) || status,
+          tooltip: `${label}\n${s.session_id}`,
+        });
+      }
+    }
+
+    for (const sa of props.subagents ?? []) {
+      const parentId = sa.parent_session_id ?? props.activeSessionId;
+      if (!parentId || !map.has(parentId)) continue;
+      const label = sa.label || sa.name || sa.task || sa.subagent_id.slice(0, 10);
+      const elapsed = formatShortDuration(sa.started_at_ms, sa.ended_at_ms);
+      addChild(parentId, {
+        id: sa.subagent_id,
+        label,
+        status: sa.status,
+        metaText: elapsed || sa.status,
+        tooltip: [label, sa.type ? `[${sa.type}]` : "", sa.status, sa.task || ""].filter(Boolean).join(" · "),
+      });
+    }
+
+    return byParent;
+  });
+
+  const sessionMatchesQuery = (s: SessionSummary, q: string) =>
+    (s.name ?? "").toLowerCase().includes(q) ||
+    s.session_id.toLowerCase().includes(q) ||
+    s.cwd.toLowerCase().includes(q);
+
+  const filteredRoots = createMemo(() => {
+    const map = sessionById();
+    const roots = props.sessions.filter(
+      (s) => !(s.parent_session_id && map.has(s.parent_session_id)),
     );
+    const q = query().trim().toLowerCase();
+    if (!q) return roots;
+    const childMap = childrenByParent();
+    return roots.filter((root) => {
+      if (sessionMatchesQuery(root, q)) return true;
+      const kids = childMap.get(root.session_id) ?? [];
+      return kids.some(
+        (k) => k.label.toLowerCase().includes(q) || k.id.toLowerCase().includes(q),
+      );
+    });
   });
 
   const grouped = createMemo(() => {
@@ -103,7 +219,7 @@ export function Sidebar(props: SidebarProps) {
       "Older",
     ];
     const buckets = new Map<string, SessionSummary[]>();
-    for (const s of filtered()) {
+    for (const s of filteredRoots()) {
       const label = getTimeBucket(sessionTimestampMs(s));
       const list = buckets.get(label) ?? [];
       list.push(s);
@@ -113,6 +229,10 @@ export function Sidebar(props: SidebarProps) {
       .filter((label) => (buckets.get(label)?.length ?? 0) > 0)
       .map((label) => ({ label, items: buckets.get(label)! }));
   });
+
+  const toggleParentTree = (parentId: string, currentlyExpanded: boolean) => {
+    setExpandedParents((prev) => ({ ...prev, [parentId]: !currentlyExpanded }));
+  };
 
   return (
     <aside
@@ -125,41 +245,52 @@ export function Sidebar(props: SidebarProps) {
       <div class="sidebar-header">
         <div class="sidebar-brand">
           <div class="sidebar-brand-mark">
-            <span class="sidebar-brand-icon" aria-hidden="true">
-              <MareLogoMark size={15} />
-            </span>
-            <div class="flex flex-col leading-tight min-w-0">
-              <span class="sidebar-brand-title">mare</span>
-              <span class="sidebar-brand-sub">Sessions</span>
-            </div>
+            <MareLogoMark size={17} />
+            <span class="sidebar-brand-title">mare</span>
           </div>
-          <div class="flex items-center gap-1.5">
-            <Button variant="primary" size="sm" aria-label="+ New" onClick={props.onCreate}>
-              <Plus size={14} />
-              <span>New</span>
-            </Button>
+          <div class="flex items-center gap-1">
+            <Show when={props.onToggleCollapse}>
+              <button
+                type="button"
+                class="icon-btn sidebar-collapse-btn"
+                aria-label="Collapse sessions sidebar"
+                title="Collapse sidebar (Ctrl+B)"
+                onClick={() => props.onToggleCollapse?.()}
+              >
+                <PanelLeft size={15} />
+              </button>
+            </Show>
             <Show when={props.onClose}>
-              <Button
-                variant="ghost"
-                size="sm"
-                class="sidebar-close-btn"
+              <button
+                type="button"
+                class="icon-btn sidebar-close-btn"
                 aria-label="Close sessions sidebar"
                 onClick={() => props.onClose?.()}
               >
-                <X size={14} />
-              </Button>
+                <X size={15} />
+              </button>
             </Show>
           </div>
         </div>
+        <button
+          type="button"
+          class="sidebar-new-btn"
+          aria-label="+ New"
+          title="New thread (Ctrl+Shift+O)"
+          onClick={props.onCreate}
+        >
+          <SquarePen size={14} />
+          <span>New thread</span>
+        </button>
         <div class="sidebar-search-wrap">
           <span class="sidebar-search-icon" aria-hidden="true">
-            <Search size={14} />
+            <Search size={13} />
           </span>
           <input
             type="text"
             class="sidebar-search"
             aria-label="Search sessions"
-            placeholder="Search sessions…"
+            placeholder="Filter threads…"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
           />
@@ -168,7 +299,7 @@ export function Sidebar(props: SidebarProps) {
 
       <div class="session-list">
         <Show
-          when={filtered().length > 0}
+          when={filteredRoots().length > 0}
           fallback={
             <div style={{ padding: "16px 10px", color: "var(--text-dim)", "font-size": "13px" }}>
               No sessions
@@ -181,55 +312,168 @@ export function Sidebar(props: SidebarProps) {
                 <div class="sidebar-group-label">{group.label}</div>
                 <For each={group.items}>
                   {(session) => {
-                    const isActive = () => session.session_id === props.activeSessionId;
-                    const title = () => session.name || session.session_id.slice(0, 8);
+                    const isActive = () =>
+                      session.session_id === props.activeSessionId &&
+                      (props.activeView ?? "thread") === "thread";
+                    const title = () => session.name || "New thread";
+                    const relTime = () => formatRelativeTime(sessionTimestampMs(session));
+                    const activeDiffStats = () => {
+                      if (
+                        session.session_id !== props.activeSessionId ||
+                        !props.activeThreadDiffStats
+                      ) {
+                        return null;
+                      }
+                      const { adds, dels } = props.activeThreadDiffStats;
+                      return adds > 0 || dels > 0 ? { adds, dels } : null;
+                    };
+                    const shortCwd = () => formatShortCwd(session.cwd);
+                    const rowTooltip = () =>
+                      [
+                        `${title()} (${session.session_id.slice(0, 8)})`,
+                        `${shortCwd()} · ${session.cwd}`,
+                        relTime(),
+                      ]
+                        .filter(Boolean)
+                        .join("\n");
+                    const allChildren = () => childrenByParent().get(session.session_id) ?? [];
+                    const visibleChildren = () => {
+                      const q = query().trim().toLowerCase();
+                      const list = allChildren();
+                      if (!q || sessionMatchesQuery(session, q)) return list;
+                      return list.filter(
+                        (c) => c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q),
+                      );
+                    };
+                    const hasRunningChild = () =>
+                      allChildren().some((c) => c.status === "running");
+                    const isTreeExpanded = () => {
+                      if (allChildren().length === 0) return false;
+                      if (query().trim() && visibleChildren().length > 0 && !sessionMatchesQuery(session, query().trim().toLowerCase())) {
+                        return true;
+                      }
+                      const manual = expandedParents()[session.session_id];
+                      return manual !== undefined ? manual : hasRunningChild();
+                    };
                     return (
-                      <div class={`session-item session-row ${isActive() ? "active" : ""}`}>
-                        <button
-                          type="button"
-                          class="session-item-select"
-                          aria-current={isActive() ? "true" : undefined}
-                          onClick={() => props.onSelect(session.session_id)}
-                        >
-                          <div class="session-item-title-row">
+                      <div class="sidebar-tree-group">
+                        <div class={`session-item session-row ${isActive() ? "active" : ""}`}>
+                          <Show when={allChildren().length > 0}>
+                            <button
+                              type="button"
+                              class="sidebar-tree-chevron"
+                              aria-label={isTreeExpanded() ? `Collapse subagents for ${title()}` : `Expand subagents for ${title()}`}
+                              aria-expanded={isTreeExpanded()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleParentTree(session.session_id, isTreeExpanded());
+                              }}
+                            >
+                              {isTreeExpanded() ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class="session-item-select"
+                            aria-current={isActive() ? "true" : undefined}
+                            title={rowTooltip()}
+                            onClick={() => props.onSelect(session.session_id)}
+                          >
                             <span class="session-item-title">
                               <Show when={session.status === "busy"}>
-                                <span class="status-dot dot-running" style={{ "margin-right": "6px" }} />
+                                <span class="status-dot dot-running" />
                               </Show>
-                              {title()}
+                              <span class="truncate">{title()}</span>
                             </span>
-                          </div>
-                          <div class="session-item-meta">
-                            <span>{formatShortCwd(session.cwd)}</span>
-                            <span>{formatRelativeTime(sessionTimestampMs(session))}</span>
-                          </div>
-                        </button>
-                        <div class="session-item-actions">
-                          <button
-                            type="button"
-                            class="btn btn-ghost btn-sm"
-                            title="Fork session"
-                            aria-label={`Fork session ${title()}`}
-                            onClick={() => props.onFork(session.session_id)}
-                          >
-                            <GitFork size={13} />
+                            <Show
+                              when={activeDiffStats()}
+                              fallback={
+                                <Show when={relTime()}>
+                                  <span class="session-item-time">{relTime()}</span>
+                                </Show>
+                              }
+                            >
+                              {(stats) => (
+                                <span
+                                  class="session-item-time session-item-diff"
+                                  data-component="session-diff-counter"
+                                >
+                                  <Show when={stats().adds > 0}>
+                                    <span class="file-stat-add">+{stats().adds}</span>
+                                  </Show>
+                                  <Show when={stats().dels > 0}>
+                                    <span class="file-stat-del">-{stats().dels}</span>
+                                  </Show>
+                                </span>
+                              )}
+                            </Show>
                           </button>
-                          <button
-                            type="button"
-                            class="btn btn-ghost btn-sm"
-                            title="Delete session"
-                            aria-label={`Delete session ${title()}`}
-                            onClick={(e) => {
-                              restoreSelectEl =
-                                (e.currentTarget
-                                  .closest(".session-item")
-                                  ?.querySelector("button.session-item-select") as HTMLButtonElement | null) ?? null;
-                              setConfirmDelete({ sessionId: session.session_id, title: title() });
-                            }}
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          <div class="session-item-actions">
+                            <button
+                              type="button"
+                              class="icon-btn session-action-btn"
+                              title="Fork session"
+                              aria-label={`Fork session ${title()}`}
+                              onClick={() => props.onFork(session.session_id)}
+                            >
+                              <GitFork size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              class="icon-btn session-action-btn"
+                              title="Delete session"
+                              aria-label={`Delete session ${title()}`}
+                              onClick={(e) => {
+                                restoreSelectEl =
+                                  (e.currentTarget
+                                    .closest(".session-item")
+                                    ?.querySelector("button.session-item-select") as HTMLButtonElement | null) ?? null;
+                                setConfirmDelete({ sessionId: session.session_id, title: title() });
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
                         </div>
+                        <Show when={isTreeExpanded() && visibleChildren().length > 0}>
+                          <div class="sidebar-tree-children" data-component="sidebar-child-tree">
+                            <For each={visibleChildren()}>
+                              {(child) => {
+                                const childDot = () =>
+                                  child.status === "running"
+                                    ? "dot-running"
+                                    : child.status === "completed"
+                                      ? "dot-completed"
+                                      : child.status === "failed" || child.status === "error"
+                                        ? "dot-error"
+                                        : "dot-denied";
+                                const isFocused = () => props.focusedSubagentId === child.id;
+                                return (
+                                  <button
+                                    type="button"
+                                    class={`sidebar-tree-child ${isFocused() ? "active" : ""}`}
+                                    title={child.tooltip}
+                                    aria-label={`Peek child ${child.label}`}
+                                    onClick={() => {
+                                      if (props.onPeekSubagent) {
+                                        if (session.session_id !== props.activeSessionId) {
+                                          props.onSelect(session.session_id);
+                                        }
+                                        props.onPeekSubagent(child.id);
+                                      } else {
+                                        props.onSelect(child.id);
+                                      }
+                                    }}
+                                  >
+                                    <span class={`status-dot ${childDot()}`} />
+                                    <span class="sidebar-tree-child-label">{child.label}</span>
+                                    <span class="sidebar-tree-child-meta tabular-nums">{child.metaText}</span>
+                                  </button>
+                                );
+                              }}
+                            </For>
+                          </div>
+                        </Show>
                       </div>
                     );
                   }}
@@ -242,6 +486,7 @@ export function Sidebar(props: SidebarProps) {
           <div class="pt-2 px-1 pb-1">
             <Button
               size="sm"
+              variant="ghost"
               class="w-full justify-center"
               disabled={Boolean(props.loadingMore)}
               data-action="load-more-sessions"
@@ -252,6 +497,38 @@ export function Sidebar(props: SidebarProps) {
           </div>
         </Show>
       </div>
+
+      <Show when={props.onNavigateView}>
+        <nav class="sidebar-utility-footer" aria-label="Workspace tools">
+          <button
+            type="button"
+            class={`sidebar-utility-btn ${props.activeView === "plugins" ? "active" : ""}`}
+            aria-current={props.activeView === "plugins" ? "page" : undefined}
+            onClick={() => props.onNavigateView?.("plugins")}
+          >
+            <Blocks size={14} />
+            <span>Plugins</span>
+          </button>
+          <button
+            type="button"
+            class={`sidebar-utility-btn ${props.activeView === "mcp" ? "active" : ""}`}
+            aria-current={props.activeView === "mcp" ? "page" : undefined}
+            onClick={() => props.onNavigateView?.("mcp")}
+          >
+            <Server size={14} />
+            <span>MCP Servers</span>
+          </button>
+          <button
+            type="button"
+            class={`sidebar-utility-btn ${props.activeView === "settings" ? "active" : ""}`}
+            aria-current={props.activeView === "settings" ? "page" : undefined}
+            onClick={() => props.onNavigateView?.("settings")}
+          >
+            <SlidersHorizontal size={14} />
+            <span>Settings</span>
+          </button>
+        </nav>
+      </Show>
 
       <AppDialog
         open={Boolean(confirmDelete())}

@@ -21,11 +21,19 @@ function parseUnifiedDiff(unified: string): DiffLine[] {
   if (!normalized) return [];
   const lines = normalized.split("\n");
   const out: DiffLine[] = [];
+  let seenHunk = false;
   for (const line of lines) {
-    if (line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("Index:") || line.startsWith("===")) {
+    if (
+      !seenHunk &&
+      (line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("Index:") || line.startsWith("==="))
+    ) {
       continue;
     }
+    if (line.startsWith("diff --git ")) {
+      seenHunk = false;
+    }
     if (line.startsWith("@@")) {
+      seenHunk = true;
       const text = line.replace(/^@@\s*/, "").replace(/\s*@@$/, "");
       out.push({ kind: "hunk", gutter: "@@", text });
     } else if (line.startsWith("+")) {
@@ -33,6 +41,7 @@ function parseUnifiedDiff(unified: string): DiffLine[] {
     } else if (line.startsWith("-")) {
       out.push({ kind: "del", gutter: "-", text: line.slice(1) });
     } else if (line.startsWith("*** ")) {
+      seenHunk = false;
       out.push({ kind: "hunk", gutter: "*", text: line.slice(4) });
     } else {
       out.push({ kind: "ctx", gutter: " ", text: line.startsWith(" ") ? line.slice(1) : line });

@@ -23,6 +23,10 @@ function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
+export function parseToolDetailsRecord(tool: ToolCallView): Record<string, unknown> | null {
+  return asRecord(parseToolPayload(tool));
+}
+
 function stripAnsi(input: string): string {
   // Remove CSI and OSC ANSI sequences so PTY logs render crisply in monospace panels.
   return input
@@ -254,7 +258,7 @@ export function AskUserQuestionView(props: { tool: ToolCallView }): JSX.Element 
                 </Show>
               </div>
               <Show when={formatted}>
-                <div class="text-[13px] text-primary">Answer: {formatted}</div>
+                <div class="text-[13px] text-foreground font-medium">Answer: {formatted}</div>
               </Show>
             </div>
           );
@@ -319,7 +323,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
             <For each={rows}>
               {(r) => (
                 <li class="rich-list-row">
-                  <code class="font-mono text-[13px] text-primary">
+                  <code class="font-mono text-[13px] text-foreground font-medium">
                     {String(r.name ?? r.session_id ?? r.job_id ?? "session")}
                   </code>
                   <span class="text-[13px] text-muted-foreground truncate flex-1">
@@ -362,8 +366,8 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
     <div class="rich-terminal-frame" data-rich-tool="terminal">
       <div class="rich-terminal-bar">
         <div class="flex items-center gap-2 min-w-0">
-          <Terminal size={13} class="text-primary shrink-0" />
-          <span class="font-mono text-primary font-semibold">$</span>
+          <Terminal size={13} class="text-muted-foreground shrink-0" />
+          <span class="font-mono text-dim-foreground font-semibold">$</span>
           <span class="font-mono text-[13px] truncate">
             {cmd || props.tool.name}
           </span>
@@ -429,7 +433,7 @@ export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | n
         <For each={list}>
           {(a) => (
             <div class="rich-list-row">
-              <code class="font-mono text-[13px] text-primary">
+              <code class="font-mono text-[13px] text-foreground font-medium">
                 {String(a.name ?? a.type ?? a.subagent_id ?? "agent")}
               </code>
               <span class="text-[13px] text-muted-foreground flex-1 truncate">
@@ -458,7 +462,7 @@ export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | n
       <div class="rich-tool-header">
         <div class="flex items-center gap-2">
           <Show when={role}>
-            <span class="tool-meta-inline text-primary">{role}</span>
+            <span class="tool-meta-inline text-foreground font-medium">{role}</span>
           </Show>
           <Show when={typeof payload?.subagent_id === "string"}>
             <span class="font-mono text-[13px] text-dim-foreground">
@@ -587,7 +591,7 @@ export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Elemen
             {(h) => (
               <li class="rich-qa-row">
                 <div class="flex items-center justify-between gap-2 text-[13px] tabular-nums">
-                  <code class="font-mono text-primary">
+                  <code class="font-mono text-foreground font-medium">
                     {String(h.session_id ?? "").slice(0, 10)}
                     {h.seq !== undefined ? ` #${String(h.seq)}` : ""}
                   </code>
@@ -629,7 +633,7 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
           <For each={worktrees!.map((w) => asRecord(w)).filter((w): w is Record<string, unknown> => Boolean(w))}>
             {(w) => (
               <li class="rich-list-row">
-                <code class="font-mono text-[13px] text-primary">
+                <code class="font-mono text-[13px] text-foreground font-medium">
                   {String(w.branch ?? w.head ?? "detached")}
                 </code>
                 <span class="font-mono text-[13px] text-muted-foreground truncate flex-1">
@@ -665,7 +669,7 @@ export function PeersToolView(props: { tool: ToolCallView }): JSX.Element | null
           <For each={peers!.map((p) => asRecord(p)).filter((p): p is Record<string, unknown> => Boolean(p))}>
             {(p) => (
               <li class="rich-list-row">
-                <code class="font-mono text-[13px] text-primary">
+                <code class="font-mono text-[13px] text-foreground font-medium">
                   {String(p.name ?? p.session_id ?? "peer")}
                 </code>
                 <span class="text-[13px] text-muted-foreground truncate flex-1">
@@ -779,7 +783,7 @@ export function FileToolView(props: {
       <div class="file-card-bar">
         <div class="flex items-center gap-2 min-w-0">
           <span class="file-path-chip" title={path}>
-            <Icon size={13} class="text-primary shrink-0" />
+            <Icon size={13} class="text-muted-foreground shrink-0" />
             <span class="truncate">{compactDisplayPath(path)}</span>
           </span>
           <Show when={lang !== "text"}>
@@ -831,7 +835,7 @@ export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null
   return (
     <div class="rich-tool-panel" data-rich-tool="tool-spill">
       <div class="rich-tool-header">
-        <code class="font-mono text-[13px] text-primary">{handle || "spill"}</code>
+        <code class="font-mono text-[13px] text-foreground font-medium">{handle || "spill"}</code>
         <Show when={props.tool.arguments?.offset !== undefined}>
           <span class="tool-meta-inline tabular-nums">
             offset {String(props.tool.arguments!.offset)} · limit {String(props.tool.arguments!.limit ?? "")}

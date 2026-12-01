@@ -89,13 +89,29 @@ export interface SubagentSummary {
   subagent_id: string;
   parent_session_id?: string;
   run_id?: string;
+  seq?: number;
+  type?: string;
   name?: string;
   label?: string;
   task?: string;
-  status: "running" | "completed" | "failed" | "cancelled" | string;
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted" | string;
   started_at_ms: number;
   ended_at_ms?: number;
-  error?: string;
+  error?: string | { code?: string; message?: string; data?: unknown };
+  error_kind?: string;
+}
+
+export interface SubagentWaitResult {
+  subagent_id: string;
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted" | string;
+  timed_out: boolean;
+  text?: string;
+  messages?: WireMessage[];
+  usage?: UsageTotals;
+  error?: string | { code?: string; message?: string; data?: unknown };
+  error_kind?: string;
+  truncated?: boolean;
+  stop_reason?: string;
 }
 
 export interface FsListEntry {
@@ -170,10 +186,12 @@ export interface SessionItem {
 export interface QueuedInput {
   input_id?: string;
   id?: string;
+  client_id?: string;
   lane: "steer" | "follow_up";
   text: string;
   images?: Array<{ data?: string; mime: string; path?: string; size?: number }>;
   content?: ContentBlock[];
+  input_context?: unknown;
 }
 
 export interface BaselineActiveBlock {
@@ -665,4 +683,149 @@ export interface PermissionStateSnapshot {
   rules?: Array<Record<string, unknown>>;
   grants?: PermissionProfile;
   policy_revision?: number;
+}
+
+export interface PluginPackageProvides {
+  tools?: string[];
+  commands?: string[];
+  hooks?: string[];
+  skills?: string[];
+  prompts?: string[];
+  themes?: string[];
+  services?: string[];
+  flags?: string[];
+  mcp?: string[];
+}
+
+export interface PluginPackageManifest {
+  name?: string;
+  description?: string;
+  version?: string;
+  requires?: string;
+  provides?: PluginPackageProvides;
+  category?: string;
+  plugins?: string[];
+}
+
+export interface PluginPackageStatus {
+  name: string;
+  scope: "user" | "project" | "init.lua" | string;
+  display: string;
+  url: string;
+  dir: string;
+  local: boolean;
+  installed: boolean;
+  disabled: boolean;
+  commit?: string;
+  locked?: string;
+  dirty: boolean;
+  problem?: string;
+  constraint?: string;
+  branch?: string;
+  manifest?: PluginPackageManifest;
+}
+
+export interface PluginDirEntry {
+  name: string;
+  dir: string;
+}
+
+export interface PluginDiagnostic {
+  plugin: string;
+  path: string;
+  constraint?: string;
+  message: string;
+}
+
+export interface PluginsListResult {
+  data: PluginPackageStatus[];
+  dirs: PluginDirEntry[];
+  diagnostics: PluginDiagnostic[];
+}
+
+export interface PluginUpdateCheck {
+  name: string;
+  status: "up_to_date" | "outdated" | "pinned" | "local" | "unreachable" | string;
+  behind_count: number;
+  commits: string[];
+  breaking: boolean;
+  current_commit?: string;
+  target_commit?: string;
+  auto_update?: boolean;
+  error?: string;
+}
+
+export interface PluginsActionResult {
+  log: string[];
+  reload?: {
+    added: string[];
+    removed: string[];
+    replaced: string[];
+    reloaded: string[];
+    notices: string[];
+  };
+}
+
+export interface McpServerStatus {
+  name: string;
+  state: string;
+  source?: string;
+  tier?: string;
+  transport?: string;
+  target?: string;
+  tools: number;
+  error?: string;
+  missing?: string[];
+}
+
+export interface McpListServersResult {
+  data: McpServerStatus[];
+  errors: string[];
+}
+
+export interface McpToolInfo {
+  server: string;
+  name?: string;
+  registered_name?: string;
+  description?: string;
+  tier?: string;
+  schema_error?: string;
+}
+
+export interface McpResourceInfo {
+  server?: string;
+  uri?: string;
+  uriTemplate?: string;
+  name?: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpPromptInfo {
+  server?: string;
+  name?: string;
+  title?: string;
+  description?: string;
+  arguments?: Array<{ name?: string; title?: string; description?: string; required?: boolean }>;
+}
+
+export interface OptionSource {
+  layer: string;
+  where?: string;
+}
+
+export interface OptionDescriptor {
+  effective: unknown;
+  default?: unknown;
+  source?: OptionSource;
+  description?: string;
+  type?: string;
+  sensitive?: boolean;
+  redacted?: boolean;
+}
+
+export interface ConfigDescribeResult {
+  options: Record<string, OptionDescriptor>;
+  warnings?: string[];
 }

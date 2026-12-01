@@ -1,0 +1,1119 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Blocks,
+  CheckCircle2,
+  Eye,
+  Lock,
+  RefreshCw,
+  Search,
+  Server,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { RpcCallError } from "../rpc/client";
+import type {
+  ConfigDescribeResult,
+  McpPromptInfo,
+  McpResourceInfo,
+  McpServerStatus,
+  McpToolInfo,
+  OptionDescriptor,
+  PluginsActionResult,
+  PluginsListResult,
+  PluginUpdateCheck,
+} from "../rpc/types";
+import type { MareStore } from "../state/store";
+import { Button } from "./ui/button";
+
+function classifyRpcFailure(err: unknown): { kind: "denied" | "missing" | "error"; message: string } {
+  const message = err instanceof Error ? err.message : String(err);
+  if (err instanceof RpcCallError) {
+    const codeStr = err.rpcCode;
+    if (codeStr === "denied" || /denied|permission|unauthorized|requires primary/i.test(message)) {
+      return { kind: "denied", message };
+    }
+    if (
+      err.code === -32601 ||
+      codeStr === "method_not_found" ||
+      /method not found/i.test(message)
+    ) {
+      return { kind: "missing", message };
+    }
+  } else {
+    if (/denied|requires primary/i.test(message)) return { kind: "denied", message };
+    if (/method not found/i.test(message)) return { kind: "missing", message };
+  }
+  return { kind: "error", message };
+}
+
+function ManagementHeader(props: {
+  title: string;
+  subtitle: string;
+  onBack: () => void;
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  actions?: any;
+  testId: string;
+}) {
+  return (
+    <header class="mgmt-header" data-component={props.testId}>
+      <div class="mgmt-header-main">
+        <Button size="sm" variant="ghost" onClick={props.onBack} aria-label="Back to thread">
+          <ArrowLeft size={14} />
+          <span>Back to thread</span>
+        </Button>
+        <div class="mgmt-header-title-group">
+          <h1 class="mgmt-title">{props.title}</h1>
+          <p class="mgmt-subtitle">{props.subtitle}</p>
+        </div>
+      </div>
+      <div class="mgmt-header-actions">
+        {props.actions}
+        <Show when={props.onRefresh}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={props.refreshing}
+            onClick={props.onRefresh}
+            aria-label={`Refresh ${props.title}`}
+          >
+            <RefreshCw size={13} />
+            <span>Refresh</span>
+          </Button>
+        </Show>
+      </div>
+    </header>
+  );
+}
+
+// ============================================================================
+// Plugins Management View
+// ============================================================================
+
+export function PluginsView(props: {
+  store: MareStore;
+  onBack: () => void;
+  onOpenSlashPlugins: () => void;
+}) {
+  const [data, setData] = createSignal<PluginsListResult | null>(null);
+  const [checks, setChecks] = createSignal<Record<string, PluginUpdateCheck>>({});
+  const [loading, setLoading] = createSignal(false);
+  const [checking, setChecking] = createSignal(false);
+  const [actionBusy, setActionBusy] = createSignal<string | null>(null);
+  const [failure, setFailure] = createSignal<{ kind: "denied" | "missing" | "error"; message: string } | null>(null);
+  const [actionBanner, setActionBanner] = createSignal<string | null>(null);
+  const [installSpec, setInstallSpec] = createSignal("");
+  const [confirmUninstall, setConfirmUninstall] = createSignal<string | null>(null);
+
+  const hostLacksList = () => props.store.methodExplicitlyMissing("plugins.list");
+  const canCheck = () => props.store.hasMethod("plugins.check");
+  const canInstall = () => props.store.hasMethod("plugins.install");
+  const canUpdate = () => props.store.hasMethod("plugins.update");
+  const canUninstall = () => props.store.hasMethod("plugins.uninstall");
+
+  const load = async () => {
+    if (props.store.connectionState() !== "connected") return;
+    if (hostLacksList()) {
+      setFailure({
+        kind: "missing",
+        message: "This host does not expose plugins.list over RPC.",
+      });
+      return;
+    }
+    setLoading(true);
+    setFailure(null);
+    try {
+      const res = await props.store.listPlugins();
+      setData(res);
+    } catch (err) {
+      setFailure(classifyRpcFailure(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  createEffect(() => {
+    if (props.store.connectionState() === "connected") {
+      void load();
+    }
+  });
+
+  const handleCheckUpdates = async () => {
+    setChecking(true);
+    setActionBanner(null);
+    try {
+      const res = await props.store.checkPluginUpdates();
+      const map: Record<string, PluginUpdateCheck> = {};
+      for (const item of res?.data ?? []) {
+        map[item.name] = item;
+      }
+      setChecks(map);
+    } catch (err) {
+      const classified = classifyRpcFailure(err);
+      setActionBanner(
+        classified.kind === "denied"
+          ? `Permission denied: ${classified.message}`
+          : classified.message,
+      );
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const summarizeActionResult = (verb: string, res: PluginsActionResult): string => {
+    const logLines = res.log?.filter(Boolean) ?? [];
+    if (res.reload?.notices?.length) {
+      return `${verb}: ${res.reload.notices.join(" · ")}`;
+    }
+    return logLines[0] ? `${verb}: ${logLines[logLines.length - 1]}` : `${verb} complete.`;
+  };
+
+  const runAction = async (key: string, verb: string, fn: () => Promise<PluginsActionResult>) => {
+    setActionBusy(key);
+    setActionBanner(null);
+    setConfirmUninstall(null);
+    try {
+      const res = await fn();
+      setActionBanner(summarizeActionResult(verb, res));
+      await load();
+    } catch (err) {
+      const classified = classifyRpcFailure(err);
+      setActionBanner(
+        classified.kind === "denied"
+          ? `Permission denied: ${classified.message}`
+          : classified.message,
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  return (
+    <div class="mgmt-view" data-component="plugins-view">
+      <ManagementHeader
+        title="Plugins"
+        subtitle="Manage installed packages, check upstream revisions, and inspect plugin diagnostics."
+        onBack={props.onBack}
+        onRefresh={() => void load()}
+        refreshing={loading()}
+        testId="plugins-header"
+        actions={
+          <Show when={!failure() || failure()!.kind !== "missing"}>
+            <div class="flex items-center gap-1.5">
+              <Show when={canCheck()}>
+                <Button
+                  size="sm"
+                  disabled={checking() || loading()}
+                  onClick={() => void handleCheckUpdates()}
+                >
+                  {checking() ? "Checking…" : "Check updates"}
+                </Button>
+              </Show>
+              <Show when={canUpdate()}>
+                <Button
+                  size="sm"
+                  disabled={Boolean(actionBusy()) || loading()}
+                  onClick={() => void runAction("update-all", "Update all", () => props.store.updatePlugin())}
+                >
+                  Update all
+                </Button>
+              </Show>
+            </div>
+          </Show>
+        }
+      />
+
+      <Show when={actionBanner()}>
+        {(msg) => (
+          <div class="mgmt-banner" data-component="plugins-action-banner">
+            {msg()}
+          </div>
+        )}
+      </Show>
+
+      <Switch>
+        <Match when={failure()?.kind === "denied"}>
+          <div class="mgmt-notice error" data-component="plugins-denied">
+            <AlertTriangle size={15} class="shrink-0" />
+            <div>
+              <strong>Plugin inspection denied by host policy</strong>
+              <p class="m-0 mt-1 text-[13px] opacity-90">{failure()!.message}</p>
+            </div>
+          </div>
+        </Match>
+        <Match when={failure()?.kind === "missing"}>
+          <div class="mgmt-notice" data-component="plugins-unsupported">
+            <Blocks size={15} class="shrink-0 text-muted-foreground" />
+            <div class="flex flex-col gap-2">
+              <div>
+                <strong>Native plugin listing unavailable</strong>
+                <p class="m-0 mt-1 text-[13px] text-muted-foreground">
+                  {failure()!.message} You can open the host slash dialog instead.
+                </p>
+              </div>
+              <div>
+                <Button size="sm" onClick={props.onOpenSlashPlugins}>
+                  Open /plugins dialog
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Match>
+        <Match when={failure()?.kind === "error"}>
+          <div class="mgmt-notice error">
+            <AlertTriangle size={15} class="shrink-0" />
+            <span>{failure()!.message}</span>
+          </div>
+        </Match>
+        <Match when={true}>
+          <Show when={canInstall()}>
+            <form
+              class="mgmt-install-bar"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const spec = installSpec().trim();
+                if (!spec) return;
+                void runAction("install", `Install ${spec}`, async () => {
+                  const res = await props.store.installPlugin(spec, true);
+                  setInstallSpec("");
+                  return res;
+                });
+              }}
+            >
+              <input
+                type="text"
+                class="input"
+                aria-label="Plugin package specification"
+                placeholder="Install plugin (e.g. git:github.com/org/plugin or local path)…"
+                value={installSpec()}
+                onInput={(e) => setInstallSpec(e.currentTarget.value)}
+              />
+              <Button
+                type="submit"
+                disabled={!installSpec().trim() || Boolean(actionBusy())}
+              >
+                {actionBusy() === "install" ? "Installing…" : "Install"}
+              </Button>
+            </form>
+          </Show>
+
+          <Show when={(data()?.diagnostics?.length ?? 0) > 0}>
+            <div class="mgmt-notice error" data-component="plugins-diagnostics">
+              <AlertTriangle size={15} class="shrink-0" />
+              <div class="flex flex-col gap-1">
+                <strong>Plugin diagnostics ({data()!.diagnostics.length})</strong>
+                <For each={data()!.diagnostics}>
+                  {(diag) => (
+                    <div class="text-[12px]">
+                      <span class="font-mono font-medium">{diag.plugin}</span>: {diag.message}
+                    </div>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+
+          <Show
+            when={(data()?.data?.length ?? 0) > 0}
+            fallback={
+              <div class="mgmt-empty">
+                {loading() ? "Loading installed plugins…" : "No external plugin packages installed."}
+              </div>
+            }
+          >
+            <div class="mgmt-card-list">
+              <For each={data()!.data}>
+                {(pkg) => {
+                  const upd = () => checks()[pkg.name];
+                  const providesSummary = () => {
+                    const p = pkg.manifest?.provides;
+                    if (!p) return [];
+                    const parts: string[] = [];
+                    if (p.tools?.length) parts.push(`${p.tools.length} tools`);
+                    if (p.commands?.length) parts.push(`${p.commands.length} commands`);
+                    if (p.skills?.length) parts.push(`${p.skills.length} skills`);
+                    if (p.hooks?.length) parts.push(`${p.hooks.length} hooks`);
+                    if (p.themes?.length) parts.push(`${p.themes.length} themes`);
+                    if (p.mcp?.length) parts.push(`${p.mcp.length} mcp`);
+                    return parts;
+                  };
+                  return (
+                    <div class="mgmt-card" data-plugin-name={pkg.name}>
+                      <div class="mgmt-card-top">
+                        <div class="mgmt-card-title-row">
+                          <span
+                            class={`status-dot ${
+                              pkg.problem
+                                ? "dot-error"
+                                : pkg.disabled
+                                  ? "dot-denied"
+                                  : "dot-completed"
+                            }`}
+                          />
+                          <span class="mgmt-card-title">{pkg.display || pkg.name}</span>
+                          <span class="mgmt-pill">{pkg.scope}</span>
+                          <Show when={pkg.manifest?.version}>
+                            {(ver) => <span class="mgmt-mono-meta">v{ver()}</span>}
+                          </Show>
+                          <Show when={pkg.commit}>
+                            {(sha) => <span class="mgmt-mono-meta">{sha().slice(0, 7)}</span>}
+                          </Show>
+                          <Show when={pkg.dirty}>
+                            <span class="mgmt-pill warn">dirty</span>
+                          </Show>
+                        </div>
+                        <div class="mgmt-card-actions">
+                          <Show when={upd()}>
+                            {(u) => (
+                              <span class={`mgmt-pill ${u().status === "outdated" ? "warn" : ""}`}>
+                                {u().status === "outdated"
+                                  ? `${u().behind_count} behind`
+                                  : u().status.replace(/_/g, " ")}
+                              </span>
+                            )}
+                          </Show>
+                          <Show when={canUpdate() && !pkg.local}>
+                            <Button
+                              size="sm"
+                              disabled={Boolean(actionBusy())}
+                              onClick={() =>
+                                void runAction(`upd:${pkg.name}`, `Update ${pkg.name}`, () =>
+                                  props.store.updatePlugin(pkg.name, true),
+                                )
+                              }
+                            >
+                              Update
+                            </Button>
+                          </Show>
+                          <Show when={canUninstall() && pkg.scope !== "init.lua"}>
+                            <Show
+                              when={confirmUninstall() === pkg.name}
+                              fallback={
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={Boolean(actionBusy())}
+                                  aria-label={`Uninstall plugin ${pkg.name}`}
+                                  onClick={() => setConfirmUninstall(pkg.name)}
+                                >
+                                  <Trash2 size={12} />
+                                  <span>Uninstall</span>
+                                </Button>
+                              }
+                            >
+                              <div class="flex items-center gap-1">
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  disabled={Boolean(actionBusy())}
+                                  onClick={() =>
+                                    void runAction(`del:${pkg.name}`, `Uninstall ${pkg.name}`, () =>
+                                      props.store.uninstallPlugin(pkg.name, true),
+                                    )
+                                  }
+                                >
+                                  Confirm
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setConfirmUninstall(null)}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            </Show>
+                          </Show>
+                        </div>
+                      </div>
+                      <Show when={pkg.manifest?.description}>
+                        {(desc) => <p class="mgmt-card-desc">{desc()}</p>}
+                      </Show>
+                      <Show when={pkg.problem}>
+                        {(prob) => <div class="text-[12px] text-destructive mt-1">{prob()}</div>}
+                      </Show>
+                      <Show when={providesSummary().length > 0}>
+                        <div class="mgmt-card-meta-row">
+                          <For each={providesSummary()}>
+                            {(item) => <span class="mgmt-mono-meta">{item}</span>}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </Match>
+      </Switch>
+    </div>
+  );
+}
+
+// ============================================================================
+// MCP Servers Management View
+// ============================================================================
+
+export function McpView(props: { store: MareStore; onBack: () => void }) {
+  const [servers, setServers] = createSignal<McpServerStatus[]>([]);
+  const [errors, setErrors] = createSignal<string[]>([]);
+  const [loading, setLoading] = createSignal(false);
+  const [failure, setFailure] = createSignal<{ kind: "denied" | "missing" | "error"; message: string } | null>(null);
+  const [selectedServer, setSelectedServer] = createSignal<string | null>(null);
+  const [detailTab, setDetailTab] = createSignal<"tools" | "resources" | "prompts">("tools");
+  const [tools, setTools] = createSignal<McpToolInfo[]>([]);
+  const [resources, setResources] = createSignal<McpResourceInfo[]>([]);
+  const [templates, setTemplates] = createSignal<McpResourceInfo[]>([]);
+  const [prompts, setPrompts] = createSignal<McpPromptInfo[]>([]);
+  const [detailLoading, setDetailLoading] = createSignal(false);
+  const [previewOutput, setPreviewOutput] = createSignal<{ title: string; body: string } | null>(null);
+  const [actionBusy, setActionBusy] = createSignal<string | null>(null);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+
+  const canConnect = () => props.store.hasMethod("mcp.connect");
+  const canReconnect = () => props.store.hasMethod("mcp.reconnect");
+
+  const loadServers = async () => {
+    if (props.store.connectionState() !== "connected") return;
+    if (props.store.methodExplicitlyMissing("mcp.list_servers")) {
+      setFailure({ kind: "missing", message: "Host does not expose mcp.list_servers." });
+      return;
+    }
+    setLoading(true);
+    setFailure(null);
+    try {
+      const res = await props.store.listMcpServers();
+      const list = Array.isArray(res?.data) ? res.data : [];
+      setServers(list);
+      setErrors(Array.isArray(res?.errors) ? res.errors : []);
+      if (!selectedServer() && list.length > 0) {
+        setSelectedServer(list[0]!.name);
+      }
+    } catch (err) {
+      setFailure(classifyRpcFailure(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadServerDetail = async (serverName: string) => {
+    setDetailLoading(true);
+    setPreviewOutput(null);
+    setActionError(null);
+    try {
+      const [tRes, rRes, pRes] = await Promise.allSettled([
+        props.store.listMcpTools(serverName),
+        props.store.listMcpResources(serverName),
+        props.store.listMcpPrompts(serverName),
+      ]);
+      if (selectedServer() !== serverName) return;
+      setTools(tRes.status === "fulfilled" ? tRes.value : []);
+      setResources(rRes.status === "fulfilled" ? rRes.value.data : []);
+      setTemplates(rRes.status === "fulfilled" ? rRes.value.resource_templates : []);
+      setPrompts(pRes.status === "fulfilled" ? pRes.value : []);
+    } finally {
+      if (selectedServer() === serverName) setDetailLoading(false);
+    }
+  };
+
+  createEffect(() => {
+    if (props.store.connectionState() === "connected") {
+      void loadServers();
+    }
+  });
+
+  createEffect(() => {
+    const srv = selectedServer();
+    if (srv && props.store.connectionState() === "connected") {
+      void loadServerDetail(srv);
+    }
+  });
+
+  const handleServerConnect = async (srv: McpServerStatus, mode: "connect" | "reconnect") => {
+    setActionBusy(srv.name);
+    setActionError(null);
+    try {
+      const next =
+        mode === "reconnect"
+          ? await props.store.reconnectMcpServer(srv.name)
+          : await props.store.connectMcpServer(srv.name);
+      setServers((prev) => prev.map((s) => (s.name === srv.name ? next : s)));
+      if (selectedServer() === srv.name) {
+        await loadServerDetail(srv.name);
+      }
+    } catch (err) {
+      const classified = classifyRpcFailure(err);
+      setActionError(
+        classified.kind === "denied"
+          ? `Permission denied: ${classified.message}`
+          : classified.message,
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  return (
+    <div class="mgmt-view" data-component="mcp-view">
+      <ManagementHeader
+        title="MCP Servers"
+        subtitle="Runtime status, connection control, and live tool/resource/prompt inspection."
+        onBack={props.onBack}
+        onRefresh={() => void loadServers()}
+        refreshing={loading()}
+        testId="mcp-header"
+      />
+
+      <div class="mgmt-banner">
+        Runtime status only. Permanent MCP server entries remain configured in your host files.
+      </div>
+
+      <Show when={actionError()}>
+        {(err) => <div class="mgmt-notice error">{err()}</div>}
+      </Show>
+
+      <Show when={errors().length > 0}>
+        <div class="mgmt-notice error">
+          <AlertTriangle size={15} class="shrink-0" />
+          <div class="flex flex-col gap-1">
+            <For each={errors()}>{(e) => <div class="text-[12px]">{e}</div>}</For>
+          </div>
+        </div>
+      </Show>
+
+      <Show
+        when={!failure()}
+        fallback={
+          <div class={`mgmt-notice ${failure()!.kind === "missing" ? "" : "error"}`}>
+            {failure()!.message}
+          </div>
+        }
+      >
+        <Show
+          when={servers().length > 0}
+          fallback={
+            <div class="mgmt-empty">
+              {loading() ? "Loading MCP servers…" : "No MCP servers configured."}
+            </div>
+          }
+        >
+          <div class="mgmt-card-list">
+            <For each={servers()}>
+              {(srv) => {
+                const isSelected = () => selectedServer() === srv.name;
+                const isConnected = () => srv.state === "connected" || srv.state === "ready";
+                const dotClass = () =>
+                  isConnected()
+                    ? "dot-completed"
+                    : srv.state === "connecting" || srv.state === "starting"
+                      ? "dot-running"
+                      : srv.state === "error" || srv.state === "failed"
+                        ? "dot-error"
+                        : "dot-denied";
+                return (
+                  <div
+                    class={`mgmt-card ${isSelected() ? "active" : ""}`}
+                    data-mcp-server={srv.name}
+                  >
+                    <div class="mgmt-card-top">
+                      <div class="mgmt-card-title-row">
+                        <span class={`status-dot ${dotClass()}`} />
+                        <Server size={13} class="text-muted-foreground shrink-0" />
+                        <span class="mgmt-card-title">{srv.name}</span>
+                        <span class="mgmt-pill">{srv.state}</span>
+                        <Show when={srv.transport}>
+                          {(tr) => <span class="mgmt-mono-meta">{tr()}</span>}
+                        </Show>
+                        <span class="mgmt-mono-meta tabular-nums">{srv.tools} tools</span>
+                      </div>
+                      <div class="mgmt-card-actions">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setSelectedServer(srv.name)}
+                        >
+                          <Eye size={12} />
+                          <span>Inspect</span>
+                        </Button>
+                        <Show when={!isConnected() && canConnect()}>
+                          <Button
+                            size="sm"
+                            disabled={actionBusy() === srv.name}
+                            onClick={() => void handleServerConnect(srv, "connect")}
+                          >
+                            Connect
+                          </Button>
+                        </Show>
+                        <Show when={isConnected() && canReconnect()}>
+                          <Button
+                            size="sm"
+                            disabled={actionBusy() === srv.name}
+                            onClick={() => void handleServerConnect(srv, "reconnect")}
+                          >
+                            Reconnect
+                          </Button>
+                        </Show>
+                      </div>
+                    </div>
+                    <Show when={srv.target}>
+                      {(t) => <div class="mgmt-mono-meta truncate mt-1">{t()}</div>}
+                    </Show>
+                    <Show when={srv.error}>
+                      {(err) => <div class="text-[12px] text-destructive mt-1">{err()}</div>}
+                    </Show>
+                    <Show when={srv.missing && srv.missing.length > 0}>
+                      <div class="text-[12px] text-warning mt-1">
+                        Missing configuration: {srv.missing!.join(", ")}
+                      </div>
+                    </Show>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+
+          <Show when={selectedServer()}>
+            {(srvName) => (
+              <section class="mgmt-detail-panel" data-component="mcp-server-detail">
+                <div class="mgmt-detail-header">
+                  <span class="font-mono text-[13px] font-medium">{srvName()}</span>
+                  <div class="segmented-tabs">
+                    <button
+                      type="button"
+                      class={`segmented-tab ${detailTab() === "tools" ? "active" : ""}`}
+                      aria-selected={detailTab() === "tools"}
+                      onClick={() => setDetailTab("tools")}
+                    >
+                      Tools ({tools().length})
+                    </button>
+                    <button
+                      type="button"
+                      class={`segmented-tab ${detailTab() === "resources" ? "active" : ""}`}
+                      aria-selected={detailTab() === "resources"}
+                      onClick={() => setDetailTab("resources")}
+                    >
+                      Resources ({resources().length + templates().length})
+                    </button>
+                    <button
+                      type="button"
+                      class={`segmented-tab ${detailTab() === "prompts" ? "active" : ""}`}
+                      aria-selected={detailTab() === "prompts"}
+                      onClick={() => setDetailTab("prompts")}
+                    >
+                      Prompts ({prompts().length})
+                    </button>
+                  </div>
+                </div>
+
+                <Show when={!detailLoading()} fallback={<div class="mgmt-empty">Inspecting {srvName()}…</div>}>
+                  <Switch>
+                    <Match when={detailTab() === "tools"}>
+                      <Show when={tools().length > 0} fallback={<div class="mgmt-empty">No tools exposed.</div>}>
+                        <div class="mgmt-kv-list">
+                          <For each={tools()}>
+                            {(tool) => (
+                              <div class="mgmt-kv-item">
+                                <div class="flex items-center justify-between gap-2">
+                                  <span class="font-mono text-[13px]">
+                                    {tool.registered_name || tool.name}
+                                  </span>
+                                  <Show when={tool.tier}>
+                                    <span class="mgmt-pill">{tool.tier}</span>
+                                  </Show>
+                                </div>
+                                <Show when={tool.description}>
+                                  <div class="text-[12px] text-muted-foreground">{tool.description}</div>
+                                </Show>
+                                <Show when={tool.schema_error}>
+                                  <div class="text-[12px] text-destructive">{tool.schema_error}</div>
+                                </Show>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </Match>
+
+                    <Match when={detailTab() === "resources"}>
+                      <Show
+                        when={resources().length + templates().length > 0}
+                        fallback={<div class="mgmt-empty">No resources exposed.</div>}
+                      >
+                        <div class="mgmt-kv-list">
+                          <For each={resources()}>
+                            {(res) => (
+                              <div class="mgmt-kv-item">
+                                <div class="flex items-center justify-between gap-2">
+                                  <span class="font-mono text-[13px] truncate">
+                                    {res.title || res.name || res.uri}
+                                  </span>
+                                  <Show when={res.uri}>
+                                    <Button
+                                      size="sm"
+                                      onClick={() => {
+                                        void props.store
+                                          .readMcpResource(srvName(), res.uri!)
+                                          .then((out) => {
+                                            const text = out.contents
+                                              .map((c) => c.text ?? (c.blob ? `[binary ${c.mimeType ?? ""}]` : ""))
+                                              .filter(Boolean)
+                                              .join("\n\n");
+                                            setPreviewOutput({
+                                              title: res.uri!,
+                                              body: text || "(empty resource)",
+                                            });
+                                          })
+                                          .catch((e) =>
+                                            setActionError(e instanceof Error ? e.message : String(e)),
+                                          );
+                                      }}
+                                    >
+                                      Read
+                                    </Button>
+                                  </Show>
+                                </div>
+                                <Show when={res.uri}>
+                                  <div class="mgmt-mono-meta">{res.uri}</div>
+                                </Show>
+                              </div>
+                            )}
+                          </For>
+                          <For each={templates()}>
+                            {(tpl) => (
+                              <div class="mgmt-kv-item">
+                                <span class="font-mono text-[13px]">{tpl.title || tpl.name || tpl.uriTemplate}</span>
+                                <span class="mgmt-mono-meta">{tpl.uriTemplate}</span>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </Match>
+
+                    <Match when={detailTab() === "prompts"}>
+                      <Show when={prompts().length > 0} fallback={<div class="mgmt-empty">No prompts exposed.</div>}>
+                        <div class="mgmt-kv-list">
+                          <For each={prompts()}>
+                            {(prm) => (
+                              <div class="mgmt-kv-item">
+                                <div class="flex items-center justify-between gap-2">
+                                  <span class="font-mono text-[13px]">{prm.title || prm.name}</span>
+                                  <Show when={prm.name && !(prm.arguments ?? []).some((a) => a.required)}>
+                                    <Button
+                                      size="sm"
+                                      onClick={() => {
+                                        void props.store
+                                          .getMcpPrompt(srvName(), prm.name!)
+                                          .then((out) => {
+                                            setPreviewOutput({
+                                              title: `Prompt: ${prm.name}`,
+                                              body: JSON.stringify(out, null, 2),
+                                            });
+                                          })
+                                          .catch((e) =>
+                                            setActionError(e instanceof Error ? e.message : String(e)),
+                                          );
+                                      }}
+                                    >
+                                      Preview
+                                    </Button>
+                                  </Show>
+                                </div>
+                                <Show when={prm.description}>
+                                  <div class="text-[12px] text-muted-foreground">{prm.description}</div>
+                                </Show>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </Match>
+                  </Switch>
+
+                  <Show when={previewOutput()}>
+                    {(prev) => (
+                      <div class="tool-section mt-3">
+                        <div class="tool-section-label">{prev().title}</div>
+                        <pre class="tool-pre">{prev().body}</pre>
+                      </div>
+                    )}
+                  </Show>
+                </Show>
+              </section>
+            )}
+          </Show>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+// ============================================================================
+// Settings & Runtime Options View
+// ============================================================================
+
+function formatOptionValue(v: unknown): string {
+  if (v === undefined || v === null) return "";
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
+}
+
+export function SettingsView(props: { store: MareStore; onBack: () => void }) {
+  const [described, setDescribed] = createSignal<ConfigDescribeResult | null>(null);
+  const [optionValues, setOptionValues] = createSignal<Record<string, unknown>>({});
+  const [draftEdits, setDraftEdits] = createSignal<Record<string, unknown>>({});
+  const [filter, setFilter] = createSignal("");
+  const [loading, setLoading] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  const [failure, setFailure] = createSignal<{ kind: "denied" | "missing" | "error"; message: string } | null>(null);
+  const [saveBanner, setSaveBanner] = createSignal<string | null>(null);
+
+  const canSetOptions = () =>
+    Boolean(props.store.activeSession()) && props.store.hasMethod("options.set");
+
+  const load = async () => {
+    if (props.store.connectionState() !== "connected") return;
+    if (props.store.methodExplicitlyMissing("config.describe") && props.store.methodExplicitlyMissing("options.get")) {
+      setFailure({ kind: "missing", message: "Host does not expose configuration inspection." });
+      return;
+    }
+    setLoading(true);
+    setFailure(null);
+    setDraftEdits({});
+    try {
+      const [cfgRes, optRes] = await Promise.allSettled([
+        props.store.hasMethod("config.describe") ? props.store.describeConfig() : Promise.resolve(null),
+        props.store.activeSession() && props.store.hasMethod("options.get")
+          ? props.store.getOptions()
+          : Promise.resolve({}),
+      ]);
+      if (cfgRes.status === "fulfilled" && cfgRes.value) {
+        setDescribed(cfgRes.value);
+      } else if (cfgRes.status === "rejected") {
+        setFailure(classifyRpcFailure(cfgRes.reason));
+      }
+      if (optRes.status === "fulfilled" && optRes.value) {
+        setOptionValues(optRes.value);
+      } else if (optRes.status === "rejected" && cfgRes.status === "fulfilled") {
+        setFailure(classifyRpcFailure(optRes.reason));
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  createEffect(() => {
+    void props.store.activeSession()?.session_id;
+    if (props.store.connectionState() === "connected") {
+      void load();
+    }
+  });
+
+  const rows = createMemo(() => {
+    const descMap = described()?.options ?? {};
+    const vals = optionValues();
+    const keys = Array.from(new Set([...Object.keys(descMap), ...Object.keys(vals)])).sort();
+    const q = filter().trim().toLowerCase();
+    return keys
+      .map((key) => {
+        const desc: OptionDescriptor = descMap[key] ?? { effective: vals[key] };
+        const current = key in vals ? vals[key] : desc.effective;
+        const isSecret = Boolean(
+          desc.redacted || desc.sensitive || desc.effective === "[REDACTED]" || current === "[REDACTED]",
+        );
+        return { key, desc, current, isSecret };
+      })
+      .filter((row) => {
+        if (!q) return true;
+        return (
+          row.key.toLowerCase().includes(q) ||
+          (row.desc.description ?? "").toLowerCase().includes(q)
+        );
+      });
+  });
+
+  const pendingCount = () => Object.keys(draftEdits()).length;
+
+  const applyEdits = async () => {
+    const edits = draftEdits();
+    if (Object.keys(edits).length === 0) return;
+    setSaving(true);
+    setSaveBanner(null);
+    try {
+      await props.store.setOptions(edits, described()?.options);
+      setSaveBanner("Applied runtime session overrides.");
+      await load();
+    } catch (err) {
+      const classified = classifyRpcFailure(err);
+      setSaveBanner(
+        classified.kind === "denied"
+          ? `Permission denied: ${classified.message}`
+          : classified.message,
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div class="mgmt-view" data-component="settings-view">
+      <ManagementHeader
+        title="Settings"
+        subtitle="Inspect resolved host configuration layers and apply runtime session overrides."
+        onBack={props.onBack}
+        onRefresh={() => void load()}
+        refreshing={loading()}
+        testId="settings-header"
+      />
+
+      <div class="mgmt-banner">
+        Runtime overrides apply to the active session only. Secrets and redacted credentials are read-only; persistent configuration files live in your host setup.
+      </div>
+
+      <Show when={saveBanner()}>
+        {(msg) => (
+          <div class="mgmt-banner" data-component="settings-save-banner">
+            <CheckCircle2 size={14} class="text-success shrink-0" />
+            <span>{msg()}</span>
+          </div>
+        )}
+      </Show>
+
+      <Show when={failure()}>
+        {(f) => <div class="mgmt-notice error">{f().message}</div>}
+      </Show>
+
+      <div class="sidebar-search-wrap" style={{ "max-width": "380px" }}>
+        <span class="sidebar-search-icon" aria-hidden="true">
+          <Search size={13} />
+        </span>
+        <input
+          type="text"
+          class="sidebar-search"
+          aria-label="Filter settings"
+          placeholder="Filter configuration options…"
+          value={filter()}
+          onInput={(e) => setFilter(e.currentTarget.value)}
+        />
+      </div>
+
+      <Show
+        when={rows().length > 0}
+        fallback={<div class="mgmt-empty">{loading() ? "Loading configuration…" : "No matching options."}</div>}
+      >
+        <div class="mgmt-card-list">
+          <For each={rows()}>
+            {(row) => {
+              const effectiveVal = () =>
+                row.key in draftEdits() ? draftEdits()[row.key] : row.current;
+              const valueType = () =>
+                row.desc.type || (typeof row.current === "boolean" ? "boolean" : typeof row.current === "number" ? "number" : "string");
+              const updateDraft = (val: unknown) => {
+                if (row.isSecret) return;
+                setDraftEdits((prev) => {
+                  if (val === row.current) {
+                    const next = { ...prev };
+                    delete next[row.key];
+                    return next;
+                  }
+                  return { ...prev, [row.key]: val };
+                });
+              };
+              return (
+                <div class="mgmt-option-row" data-option-key={row.key}>
+                  <div class="mgmt-option-info">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <SlidersHorizontal size={12} class="text-dim-foreground shrink-0" />
+                      <span class="font-mono text-[13px] font-medium text-foreground">{row.key}</span>
+                      <Show when={row.desc.source?.layer}>
+                        {(layer) => <span class="mgmt-pill">{layer()}</span>}
+                      </Show>
+                    </div>
+                    <Show when={row.desc.description}>
+                      {(desc) => <div class="text-[12px] text-muted-foreground mt-0.5">{desc()}</div>}
+                    </Show>
+                  </div>
+
+                  <div class="mgmt-option-control">
+                    <Show
+                      when={!row.isSecret}
+                      fallback={
+                        <span class="mgmt-redacted-badge" data-component="redacted-option">
+                          <Lock size={12} />
+                          <span>Redacted (read-only)</span>
+                        </span>
+                      }
+                    >
+                      <Show
+                        when={canSetOptions()}
+                        fallback={
+                          <span class="mgmt-mono-meta">{formatOptionValue(effectiveVal()) || "—"}</span>
+                        }
+                      >
+                        <Switch
+                          fallback={
+                            <input
+                              type="text"
+                              class="input input-sm mgmt-option-input"
+                              aria-label={`Option ${row.key}`}
+                              value={formatOptionValue(effectiveVal())}
+                              onInput={(e) => {
+                                const raw = e.currentTarget.value;
+                                if (valueType() === "number") {
+                                  const num = Number(raw);
+                                  updateDraft(Number.isFinite(num) && raw.trim() !== "" ? num : raw);
+                                } else {
+                                  updateDraft(raw);
+                                }
+                              }}
+                            />
+                          }
+                        >
+                          <Match when={valueType() === "boolean"}>
+                            <Button
+                              size="sm"
+                              variant={effectiveVal() ? "primary" : "ghost"}
+                              aria-label={`Toggle ${row.key}`}
+                              aria-pressed={Boolean(effectiveVal())}
+                              onClick={() => updateDraft(!Boolean(effectiveVal()))}
+                            >
+                              {effectiveVal() ? "Enabled" : "Disabled"}
+                            </Button>
+                          </Match>
+                        </Switch>
+                      </Show>
+                    </Show>
+                  </div>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={pendingCount() > 0 && canSetOptions()}>
+        <div class="mgmt-save-bar" data-component="settings-save-bar">
+          <span class="text-[13px] text-muted-foreground tabular-nums">
+            {pendingCount()} unsaved {pendingCount() === 1 ? "override" : "overrides"}
+          </span>
+          <div class="flex items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setDraftEdits({})}>
+              Discard
+            </Button>
+            <Button size="sm" variant="primary" disabled={saving()} onClick={() => void applyEdits()}>
+              {saving() ? "Applying…" : "Apply to session"}
+            </Button>
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}

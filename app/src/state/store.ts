@@ -9,6 +9,7 @@ import type {
   ApprovalRequestResult,
   BaselineActiveItem,
   CommandInfo,
+  ConfigDescribeResult,
   FsListEntry,
   InitializeResult,
   KeymapSnapshot,
@@ -16,9 +17,17 @@ import type {
   MarkdownPresentationSnapshot,
   MarkdownPresenterInfo,
   McpElicitationParams,
+  McpListServersResult,
+  McpPromptInfo,
+  McpResourceInfo,
+  McpServerStatus,
+  McpToolInfo,
   ModelInfo,
   PermissionPresetEntry,
   PermissionStateSnapshot,
+  PluginsActionResult,
+  PluginsListResult,
+  PluginUpdateCheck,
   QueuedInput,
   RequestId,
   ServerInfo,
@@ -27,6 +36,7 @@ import type {
   SnapshotNotification,
   StatusSnapshot,
   SubagentSummary,
+  SubagentWaitResult,
   UiAttachResult,
   UiComponentUpdateParams,
   UiConfirmParams,
@@ -133,6 +143,8 @@ export interface ComposerAttachment {
 export type ModelTargetScope = "global" | "session";
 
 const MAX_PRESENTATION_CACHE = 200;
+const SESSION_LIST_ITEMS_PAGE_LIMIT = 200;
+const MAX_STALE_PAGINATION_RETRIES = 2;
 
 export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [connectionState, setConnectionState] = createSignal<ConnectionState>("disconnected");
@@ -146,6 +158,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     approvals: false,
     elicitation: false,
   });
+  const [allowedMethods, setAllowedMethods] = createSignal<Set<string>>(new Set());
+  const [hasMethodsList, setHasMethodsList] = createSignal(false);
 
   const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
   const [sessionsCursor, setSessionsCursor] = createSignal<string | null>(null);
@@ -199,14 +213,68 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let lastSeq: number | null = null;
   let subscribedEpoch: string | null = null;
   let hydratingBaseline = false;
+  let hydratingSnapshot = false;
   let baselineCutSeq = 0;
   let bufferedEvents: AgentEventEnvelope[] = [];
+  const MAX_RECOVERY_RETRIES = 3;
+  let recoveryRetryCount = 0;
+  let recoveryRetrySid: string | null = null;
+  let sessionTransitionGen = 0;
   let subscribeGeneration = 0;
   let attachGeneration = 0;
   let subagentsGeneration = 0;
   let sessionsFetchGen = 0;
+  let pendingSwitchSessionId: string | null = null;
   let hasLivePermission = false;
   let pendingTimelineTransition = false;
+  let failedPromptRetry: { key: string; requestId: string } | null = null;
+  const localQueueAttachments = new Map<string, ComposerAttachment[]>();
+
+  function hasMethod(method: string): boolean {
+    return hasMethodsList() ? allowedMethods().has(method) : true;
+  }
+
+  function methodExplicitlyMissing(method: string): boolean {
+    return hasMethodsList() && !allowedMethods().has(method);
+  }
+
+  function invalidatePromptRetry(): void {
+    failedPromptRetry = null;
+  }
+
+  function mergeQueueWithLocal(items: QueuedInput[]): QueuedInput[] {
+    const prevById = new Map<string, QueuedInput>();
+    for (const q of queue()) {
+      const id = q.input_id ?? q.id;
+      if (id) prevById.set(id, q);
+    }
+    const activeIds = new Set<string>();
+    const merged = items.map((item) => {
+      const id = item.input_id ?? item.id;
+      if (id) activeIds.add(id);
+      const prev = id ? prevById.get(id) : undefined;
+      const localAtts = id ? localQueueAttachments.get(id) : undefined;
+      const hasImages = Array.isArray(item.images) && item.images.length > 0;
+      const hasContent = Array.isArray(item.content) && item.content.length > 0;
+      const nextImages = hasImages
+        ? item.images
+        : prev?.images?.length
+          ? prev.images
+          : localAtts
+              ?.filter((a) => a.kind === "image")
+              .map((a) => ({ mime: a.mime, size: a.size, ...(a.path ? { path: a.path } : {}), ...(a.data ? { data: a.data } : {}) }));
+      const nextContent = hasContent ? item.content : prev?.content;
+      return {
+        ...item,
+        ...(nextImages && nextImages.length > 0 ? { images: nextImages } : {}),
+        ...(nextContent && nextContent.length > 0 ? { content: nextContent } : {}),
+      };
+    });
+    for (const key of localQueueAttachments.keys()) {
+      if (!activeIds.has(key)) localQueueAttachments.delete(key);
+    }
+    return merged;
+  }
 
   function applyReduceMotion(enabled: boolean): void {
     if (typeof document !== "undefined") {
@@ -253,17 +321,36 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setProtocolVersion(ver);
       if (ver) setLastKnownProtocolVersion(ver);
       setCapabilities(init.capabilities.callbacks);
+      const methods = init.capabilities?.methods;
+      if (Array.isArray(methods) && methods.length > 0) {
+        setAllowedMethods(new Set(methods));
+        setHasMethodsList(true);
+      } else {
+        setAllowedMethods(new Set<string>());
+        setHasMethodsList(false);
+      }
       void hydrateAfterConnect(init);
       clientOptions.onConnected?.(init);
     },
     onDisconnected: (reason) => {
-      // Clear attachment lease, stale UI surfaces, subagents, and pending interactive prompts on disconnect.
+      // Invalidate any in-flight connect/switch/hydration tasks and clear lease state on disconnect.
+      sessionTransitionGen += 1;
+      subscribeGeneration += 1;
       attachGeneration += 1;
       subagentsGeneration += 1;
+      pendingSwitchSessionId = null;
+      hydratingBaseline = false;
+      hydratingSnapshot = false;
+      bufferedEvents = [];
+      recoveryRetryCount = 0;
+      recoveryRetrySid = null;
+      lastSeq = null;
+      subscribedEpoch = null;
       setProtocolVersion(null);
       setUiResponder(false);
       setSessionsCursor(null);
       setSubagents([]);
+      setSessionLoading(false);
       clearUiSurfaces(false);
       clearPendingInteractiveCallbacks(false);
       clientOptions.onDisconnected?.(reason);
@@ -641,9 +728,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   rpc.onNotification<{ error: string }>("stream.failed", (params) => {
     pushToast(`Event stream failed: ${params?.error ?? "unknown"}`, "error");
-    const sid = activeSession()?.session_id;
-    if (sid) {
-      void subscribeToSession(sid, activeSession()?.session_epoch, true);
+    const s = activeSession();
+    if (s) {
+      void subscribeToSession(s.session_id, s.session_epoch, true, sessionTransitionGen);
     }
   });
 
@@ -653,7 +740,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   rpc.onNotification<AgentEventEnvelope>("event", (ev) => {
     const active = activeSession();
-    if (active && ev.session_id && ev.session_id !== active.session_id) return;
+    if (!active) return;
+    if (ev.session_id && ev.session_id !== active.session_id) return;
     if (ev.session_epoch && subscribedEpoch && ev.session_epoch !== subscribedEpoch) return;
 
     if (hydratingBaseline) {
@@ -668,16 +756,97 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     applyLiveEvent(ev);
   });
 
+  async function fetchAllCurrentBranchItems(
+    sessionId: string,
+    loadGen: number,
+    transGen: number,
+    expectedEpoch?: string,
+  ): Promise<SessionItem[] | null> {
+    const isValid = () =>
+      loadGen === subscribeGeneration &&
+      transGen === sessionTransitionGen &&
+      activeSession()?.session_id === sessionId &&
+      (!expectedEpoch || !subscribedEpoch || subscribedEpoch === expectedEpoch);
+
+    for (let attempt = 0; attempt <= MAX_STALE_PAGINATION_RETRIES; attempt++) {
+      if (!isValid()) return null;
+      const all: SessionItem[] = [];
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      let restart = false;
+
+      while (true) {
+        if (!isValid()) return null;
+        try {
+          const res = await rpc.call<{ data: SessionItem[]; next_cursor?: string | null }>(
+            "session.list_items",
+            {
+              session_id: sessionId,
+              branch: "current",
+              direction: "asc",
+              limit: SESSION_LIST_ITEMS_PAGE_LIMIT,
+              ...(cursor ? { cursor } : {}),
+            },
+          );
+          if (!isValid()) return null;
+          all.push(...(res.data ?? []));
+          const next = res.next_cursor ?? undefined;
+          if (!next || seenCursors.has(next)) break;
+          seenCursors.add(next);
+          cursor = next;
+        } catch (err) {
+          if (!isValid()) return null;
+          if (
+            err instanceof RpcCallError &&
+            err.rpcCode === "stale_session" &&
+            attempt < MAX_STALE_PAGINATION_RETRIES
+          ) {
+            restart = true;
+            break;
+          }
+          throw err;
+        }
+      }
+
+      if (!restart) {
+        return all;
+      }
+    }
+    return null;
+  }
+
   async function handleSnapshot(snap: SnapshotNotification): Promise<void> {
     const active = activeSession();
-    if (active && snap.session_id && snap.session_id !== active.session_id) return;
+    if (!active) return;
+    if (snap.session_id && snap.session_id !== active.session_id) return;
 
+    const snapSid = active.session_id;
+    const myTransGen = sessionTransitionGen;
     const myGen = ++subscribeGeneration;
     hydratingBaseline = true;
+    hydratingSnapshot = true;
     setSyncState("syncing");
     baselineCutSeq = snap.seq;
     subscribedEpoch = snap.session_epoch;
     bufferedEvents = [];
+
+    const isCurrent = () =>
+      myGen === subscribeGeneration &&
+      myTransGen === sessionTransitionGen &&
+      activeSession()?.session_id === snapSid &&
+      subscribedEpoch === snap.session_epoch;
+    const bail = () => {
+      if (myGen === subscribeGeneration) {
+        hydratingBaseline = false;
+        hydratingSnapshot = false;
+      }
+    };
+
+    if (snap.session_epoch && active.session_epoch !== snap.session_epoch) {
+      setActiveSession((cur) =>
+        cur && cur.session_id === snapSid ? { ...cur, session_epoch: snap.session_epoch } : cur,
+      );
+    }
 
     // Apply retained snapshot metadata immediately
     const retained = snap.retained ?? {};
@@ -685,7 +854,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setActiveTurnId(retained.active_turn?.turn_id ?? null);
     const steer = retained.queue?.steer ?? [];
     const follow = retained.queue?.follow_up ?? [];
-    setQueue([...steer, ...follow]);
+    setQueue(mergeQueueWithLocal([...steer, ...follow]));
 
     const permEv = retained.events?.["permission/changed"] as
       | { preset?: string; label?: string; partial?: boolean }
@@ -713,11 +882,18 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         if (snap.parts.includes("entries")) {
           let cursor: string | undefined;
           while (true) {
-            if (myGen !== subscribeGeneration) return;
+            if (!isCurrent()) {
+              bail();
+              return;
+            }
             const page = await rpc.call<{ data: unknown[]; next_cursor?: string }>(
               "baseline.read",
               { baseline_id: snap.baseline_id, part: "entries", ...(cursor ? { cursor } : {}) },
             );
+            if (!isCurrent()) {
+              bail();
+              return;
+            }
             rawEntries.push(...(page.data ?? []));
             if (!page.next_cursor) break;
             cursor = page.next_cursor;
@@ -727,7 +903,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           const fullActive: BaselineActiveItem[] = [];
           let cursor: string | undefined;
           while (true) {
-            if (myGen !== subscribeGeneration) return;
+            if (!isCurrent()) {
+              bail();
+              return;
+            }
             const page = await rpc.call<{ data: BaselineActiveItem[]; next_cursor?: string }>(
               "baseline.read",
               {
@@ -736,6 +915,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
                 ...(cursor ? { cursor } : {}),
               },
             );
+            if (!isCurrent()) {
+              bail();
+              return;
+            }
             fullActive.push(...(page.data ?? []));
             if (!page.next_cursor) break;
             cursor = page.next_cursor;
@@ -745,24 +928,39 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           }
         }
       } else if (snap.session_id) {
-        const res = await rpc.call<{ data: SessionItem[] }>("session.list_items", {
-          session_id: snap.session_id,
-          branch: "current",
-        });
-        const fromItems = buildTimelineFromSessionItems(res.data ?? []);
-        if (myGen !== subscribeGeneration) return;
-        setTimeline(fromItems);
+        const items = await fetchAllCurrentBranchItems(
+          snap.session_id,
+          myGen,
+          myTransGen,
+          snap.session_epoch,
+        );
+        if (items === null || !isCurrent()) {
+          bail();
+          return;
+        }
+        const fromItems = buildTimelineFromSessionItems(items);
+        if (pendingTimelineTransition) {
+          pendingTimelineTransition = false;
+          runViewTransition(() => setTimeline(fromItems));
+        } else {
+          setTimeline(fromItems);
+        }
         lastSeq = snap.seq;
         hydratingBaseline = false;
+        hydratingSnapshot = false;
         setSyncState("live");
         replayBufferedEvents();
         return;
       }
 
-      if (myGen !== subscribeGeneration) return;
+      if (!isCurrent()) {
+        bail();
+        return;
+      }
       const nextEntries = buildTimelineFromBaseline(rawEntries, activeItems);
       lastSeq = snap.seq;
       hydratingBaseline = false;
+      hydratingSnapshot = false;
       setSyncState("live");
 
       // Apply buffered events with offset validation
@@ -779,21 +977,46 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         }
       }
       bufferedEvents = [];
-      setTimeline(nextEntries);
+      if (pendingTimelineTransition) {
+        pendingTimelineTransition = false;
+        runViewTransition(() => setTimeline(nextEntries));
+      } else {
+        setTimeline(nextEntries);
+      }
 
-      if (mismatch && activeSession()?.session_id) {
-        await subscribeToSession(activeSession()!.session_id, undefined, true);
+      if (mismatch && isCurrent()) {
+        triggerRecoverySubscribe(snapSid, myTransGen);
+      } else if (isCurrent()) {
+        recoveryRetryCount = 0;
       }
     } catch (err) {
+      if (myGen !== subscribeGeneration || myTransGen !== sessionTransitionGen) return;
       hydratingBaseline = false;
+      hydratingSnapshot = false;
       setSyncState("error");
       if (err instanceof RpcCallError && err.rpcCode === "baseline.stale") {
         const sid = activeSession()?.session_id;
-        if (sid && myGen === subscribeGeneration) {
-          await subscribeToSession(sid, undefined, true);
+        if (sid && sid === snapSid) {
+          triggerRecoverySubscribe(sid, myTransGen);
         }
       }
     }
+  }
+
+  function triggerRecoverySubscribe(sid: string, transGen: number): void {
+    if (recoveryRetrySid !== sid) {
+      recoveryRetrySid = sid;
+      recoveryRetryCount = 0;
+    }
+    recoveryRetryCount += 1;
+    if (recoveryRetryCount > MAX_RECOVERY_RETRIES) {
+      hydratingBaseline = false;
+      hydratingSnapshot = false;
+      setSyncState("error");
+      pushToast("Stream sync paused after repeated retries; reconnect or reload thread.", "warning");
+      return;
+    }
+    void subscribeToSession(sid, undefined, true, transGen);
   }
 
   function replayBufferedEvents(): void {
@@ -823,7 +1046,21 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
     } else if (ev.type === "queue/changed") {
       const items = Array.isArray(data.items) ? (data.items as QueuedInput[]) : [];
-      setQueue(items);
+      setQueue(mergeQueueWithLocal(items));
+    } else if (ev.type === "item/started" || ev.type === "item/completed") {
+      const sid = activeSession()?.session_id;
+      const it = (data.item ?? data) as { name?: string; message?: { content?: Array<{ type?: string; name?: string }> } };
+      const isSubagentTool =
+        (typeof it?.name === "string" && it.name.startsWith("subagent")) ||
+        Boolean(it?.message?.content?.some((c) => c.type === "tool_call" && c.name?.startsWith("subagent")));
+      if (sid && isSubagentTool) {
+        void refreshSubagents(sid);
+      }
+    } else if (ev.type.startsWith("subagent/")) {
+      const sid = activeSession()?.session_id;
+      if (sid) {
+        void refreshSubagents(sid);
+      }
     } else if (ev.type === "model/changed") {
       const sid = activeSession()?.session_id;
       if (sid) {
@@ -880,8 +1117,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     applySideEffects(ev);
     const res = applyTimelineEventImmutable(timeline(), ev);
     setTimeline(res.next);
-    if (res.offsetMismatch && activeSession()?.session_id) {
-      void subscribeToSession(activeSession()!.session_id, undefined, true);
+    const sid = activeSession()?.session_id;
+    if (res.offsetMismatch && sid) {
+      triggerRecoverySubscribe(sid, sessionTransitionGen);
+    } else if (!res.offsetMismatch && !hydratingBaseline) {
+      recoveryRetryCount = 0;
     }
   }
 
@@ -889,41 +1129,74 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     sessionId: string,
     epoch?: string,
     resetCursor = false,
+    transGen = sessionTransitionGen,
   ): Promise<void> {
+    const myGen = ++subscribeGeneration;
     const canResume = !resetCursor && epoch && subscribedEpoch === epoch && lastSeq !== null;
     if (resetCursor) {
       setSyncState("syncing");
     }
+    const isCurrent = () =>
+      myGen === subscribeGeneration &&
+      transGen === sessionTransitionGen &&
+      activeSession()?.session_id === sessionId;
+
     const res = await rpc.call<{ mode?: string; session_epoch?: string; seq?: number }>(
       "events.subscribe",
       {
         session_id: sessionId,
-        ...(canResume ? { session_epoch: epoch, last_seq: lastSeq } : {}),
+        ...(canResume ? { session_epoch: epoch, last_seq: lastSeq } : { last_seq: 0 }),
         include: ["*"],
       },
     );
+    if (!isCurrent()) return;
     if (res?.mode === "live") {
-      if (activeSession()?.session_id !== sessionId) return;
-      if (typeof res.session_epoch === "string") subscribedEpoch = res.session_epoch;
-      if (typeof res.seq === "number" && lastSeq === null) {
-        // In mare `live` subscriptions, `seq` is the next sequence number to be emitted.
-        lastSeq = res.seq > 0 ? res.seq - 1 : null;
+      if (typeof res.session_epoch === "string" && res.session_epoch) {
+        subscribedEpoch = res.session_epoch;
+        setActiveSession((cur) =>
+          cur && cur.session_id === sessionId ? { ...cur, session_epoch: res.session_epoch! } : cur,
+        );
       }
+      const snapSeq = typeof res.seq === "number" ? (res.seq > 0 ? res.seq - 1 : 0) : lastSeq;
       if (resetCursor || timeline().length === 0) {
-        const itemsRes = await rpc.call<{ data: SessionItem[] }>("session.list_items", {
-          session_id: sessionId,
-          branch: "current",
-        });
-        if (activeSession()?.session_id !== sessionId) return;
-        const nextEntries = buildTimelineFromSessionItems(itemsRes.data ?? []);
-        if (pendingTimelineTransition) {
-          pendingTimelineTransition = false;
-          runViewTransition(() => setTimeline(nextEntries));
-        } else {
-          setTimeline(nextEntries);
+        hydratingBaseline = true;
+        baselineCutSeq = snapSeq ?? 0;
+        bufferedEvents = [];
+        try {
+          const items = await fetchAllCurrentBranchItems(
+            sessionId,
+            myGen,
+            transGen,
+            subscribedEpoch ?? undefined,
+          );
+          if (items === null || !isCurrent()) {
+            if (myGen === subscribeGeneration) hydratingBaseline = false;
+            return;
+          }
+          const nextEntries = buildTimelineFromSessionItems(items);
+          if (pendingTimelineTransition) {
+            pendingTimelineTransition = false;
+            runViewTransition(() => setTimeline(nextEntries));
+          } else {
+            setTimeline(nextEntries);
+          }
+          lastSeq = snapSeq;
+          hydratingBaseline = false;
+          setSyncState("live");
+          replayBufferedEvents();
+        } catch {
+          if (isCurrent()) {
+            hydratingBaseline = false;
+            setSyncState("error");
+          }
+          return;
         }
+      } else {
+        if (snapSeq !== null && lastSeq === null) {
+          lastSeq = snapSeq;
+        }
+        setSyncState("live");
       }
-      setSyncState("live");
     }
   }
 
@@ -949,7 +1222,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     return next;
   }
 
-  async function attachSessionUi(sessionId: string): Promise<void> {
+  async function attachSessionUi(sessionId: string, transGen = sessionTransitionGen): Promise<void> {
     const myAttachGen = ++attachGeneration;
     try {
       const res = await rpc.call<UiAttachResult>("ui.attach", {
@@ -957,18 +1230,35 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         takeover: [],
         viewport: viewport(),
       });
-      if (myAttachGen !== attachGeneration || activeSession()?.session_id !== sessionId) return;
+      if (
+        myAttachGen !== attachGeneration ||
+        transGen !== sessionTransitionGen ||
+        activeSession()?.session_id !== sessionId
+      ) {
+        return;
+      }
       setUiResponder(Boolean(res.responder));
       applyShellSnapshot(res.snapshot);
     } catch {
-      if (myAttachGen !== attachGeneration || activeSession()?.session_id !== sessionId) return;
+      if (
+        myAttachGen !== attachGeneration ||
+        transGen !== sessionTransitionGen ||
+        activeSession()?.session_id !== sessionId
+      ) {
+        return;
+      }
       setUiResponder(false);
       clearUiSurfaces(false);
       clearPendingInteractiveCallbacks(true);
     }
   }
 
-  async function hydrateSessionState(session: LiveSession, resetCursor = true): Promise<void> {
+  async function hydrateSessionState(
+    session: LiveSession,
+    resetCursor = true,
+    transGen = sessionTransitionGen,
+  ): Promise<void> {
+    if (transGen !== sessionTransitionGen) return;
     const normalized = normalizeSessionSummary(session);
     setActiveSession(normalized);
     setSessions((prev) => mergeLiveSession(prev, normalized));
@@ -976,24 +1266,32 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       lastSeq = null;
       subscribedEpoch = null;
       hasLivePermission = false;
+      recoveryRetryCount = 0;
+      recoveryRetrySid = null;
     }
     await Promise.all([
-      subscribeToSession(session.session_id, session.session_epoch, resetCursor),
-      attachSessionUi(session.session_id),
-      refreshModelAndUsage(session.session_id),
-      refreshAgentState(session.session_id),
-      refreshPermissions(session.session_id, session.session_epoch),
-      refreshMotionPreference(session.session_id),
+      subscribeToSession(session.session_id, session.session_epoch, resetCursor, transGen),
+      attachSessionUi(session.session_id, transGen),
+      refreshModelAndUsage(session.session_id, transGen),
+      refreshAgentState(session.session_id, transGen),
+      refreshPermissions(session.session_id, session.session_epoch, transGen),
+      refreshMotionPreference(session.session_id, transGen),
     ]);
-    void refreshSubagents(session.session_id);
+    if (transGen === sessionTransitionGen && activeSession()?.session_id === session.session_id) {
+      void refreshSubagents(session.session_id, transGen);
+    }
   }
 
-  async function refreshMotionPreference(sessionId: string): Promise<void> {
+  async function refreshMotionPreference(
+    sessionId: string,
+    transGen = sessionTransitionGen,
+  ): Promise<void> {
     try {
       const res = await rpc.call<Record<string, unknown>>("options.get", {
         session_id: sessionId,
         keys: ["reduce_motion"],
       });
+      if (transGen !== sessionTransitionGen || activeSession()?.session_id !== sessionId) return;
       if (typeof res?.reduce_motion === "boolean") {
         applyReduceMotion(res.reduce_motion);
       }
@@ -1031,6 +1329,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   async function hydrateAfterConnect(init: InitializeResult): Promise<void> {
     const prevSid = activeSession()?.session_id;
+    const myConnectGen = ++sessionTransitionGen;
+    subscribeGeneration += 1;
+    attachGeneration += 1;
+    subagentsGeneration += 1;
     try {
       await Promise.all([
         refreshSessions(),
@@ -1046,31 +1348,53 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           })
           .catch(() => undefined),
       ]);
-      let session = init.session ?? null;
-      if (!session) {
-        const list = sessions();
-        const preferred = prevSid ? list.find((s) => s.session_id === prevSid) : undefined;
-        const target = preferred ?? list[0];
-        if (target) {
+      if (myConnectGen !== sessionTransitionGen) return;
+
+      const list = sessions();
+      let session: LiveSession | null = null;
+      if (prevSid) {
+        if (init.session?.session_id === prevSid) {
+          session = init.session;
+        } else {
           try {
             session = await rpc.call<LiveSession>("session.load", {
-              session_id: target.session_id,
+              session_id: prevSid,
             });
           } catch {
-            const fallback = list.find((s) => s.session_id !== target.session_id);
-            session = fallback
-              ? await rpc.call<LiveSession>("session.load", { session_id: fallback.session_id })
-              : await rpc.call<LiveSession>("session.create", {});
+            if (myConnectGen !== sessionTransitionGen) return;
+            pushToast("Previous thread is unavailable; switched to another session.", "warning");
           }
-        } else {
-          session = await rpc.call<LiveSession>("session.create", {});
         }
       }
+      if (!session) {
+        if (init.session) {
+          session = init.session;
+        } else {
+          const target = list.find((s) => !prevSid || s.session_id !== prevSid) ?? list[0];
+          if (target) {
+            try {
+              session = await rpc.call<LiveSession>("session.load", {
+                session_id: target.session_id,
+              });
+            } catch {
+              const fallback = list.find((s) => s.session_id !== target.session_id);
+              session = fallback
+                ? await rpc.call<LiveSession>("session.load", { session_id: fallback.session_id })
+                : await rpc.call<LiveSession>("session.create", {});
+            }
+          } else {
+            session = await rpc.call<LiveSession>("session.create", {});
+          }
+        }
+      }
+      if (myConnectGen !== sessionTransitionGen) return;
       if (session) {
-        await hydrateSessionState(session, true);
+        await hydrateSessionState(session, true, myConnectGen);
       }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      if (myConnectGen === sessionTransitionGen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
     }
   }
 
@@ -1167,40 +1491,79 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
-  async function refreshModelAndUsage(sessionId: string): Promise<void> {
+  async function refreshModelAndUsage(
+    sessionId: string,
+    transGen = sessionTransitionGen,
+  ): Promise<void> {
     await Promise.all([
       rpc
         .call<ModelInfo>("llm.get_model", { session_id: sessionId })
-        .then((m) => setCurrentModel(m))
-        .catch(() => setCurrentModel(null)),
-      refreshUsage(sessionId),
+        .then((m) => {
+          if (transGen === sessionTransitionGen && activeSession()?.session_id === sessionId) {
+            setCurrentModel(m);
+          }
+        })
+        .catch(() => {
+          if (transGen === sessionTransitionGen && activeSession()?.session_id === sessionId) {
+            setCurrentModel(null);
+          }
+        }),
+      refreshUsage(sessionId, transGen),
     ]);
   }
 
-  async function refreshUsage(sessionId: string): Promise<void> {
+  async function refreshUsage(
+    sessionId: string,
+    transGen = sessionTransitionGen,
+  ): Promise<void> {
     try {
       const res = await rpc.call<UsageSnapshot>("usage.get", { session_id: sessionId });
+      if (transGen !== sessionTransitionGen || activeSession()?.session_id !== sessionId) return;
       setUsage(res);
     } catch {
       // Non-fatal
     }
   }
 
-  async function refreshAgentState(sessionId: string): Promise<void> {
+  async function refreshAgentState(
+    sessionId: string,
+    transGen = sessionTransitionGen,
+  ): Promise<void> {
     try {
-      const res = await rpc.call<{ busy: boolean; effort?: string; turn_id?: string }>(
+      const res = await rpc.call<{ busy: boolean; effort?: string; turn_id?: string; queued?: number }>(
         "agent.get",
         { session_id: sessionId },
       );
+      if (transGen !== sessionTransitionGen || activeSession()?.session_id !== sessionId) return;
       setBusy(Boolean(res.busy));
       setActiveTurnId(res.turn_id ?? null);
       setCurrentEffort(res.effort ?? null);
+      if (typeof res.queued === "number") {
+        if (res.queued > 0 && !hydratingSnapshot) {
+          try {
+            const qRes = await rpc.call<QueuedInput[] | { data?: QueuedInput[] }>(
+              "agent.list_queue",
+              { session_id: sessionId },
+            );
+            if (transGen !== sessionTransitionGen || activeSession()?.session_id !== sessionId) return;
+            const list = Array.isArray(qRes) ? qRes : Array.isArray(qRes?.data) ? qRes.data : [];
+            setQueue(mergeQueueWithLocal(list));
+          } catch {
+            // Non-fatal if host doesn't expose list_queue
+          }
+        } else if (res.queued === 0 && !hydratingSnapshot && queue().length > 0) {
+          setQueue([]);
+        }
+      }
     } catch {
       // Non-fatal
     }
   }
 
-  async function refreshSubagents(sessionId: string): Promise<void> {
+  async function refreshSubagents(
+    sessionId: string,
+    transGen = sessionTransitionGen,
+  ): Promise<void> {
     const myGen = ++subagentsGeneration;
     const myAttachGen = attachGeneration;
     try {
@@ -1211,6 +1574,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       if (
         myGen !== subagentsGeneration ||
         myAttachGen !== attachGeneration ||
+        transGen !== sessionTransitionGen ||
         activeSession()?.session_id !== sessionId
       ) {
         return;
@@ -1220,6 +1584,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       if (
         myGen === subagentsGeneration &&
         myAttachGen === attachGeneration &&
+        transGen === sessionTransitionGen &&
         activeSession()?.session_id === sessionId
       ) {
         setSubagents([]);
@@ -1266,7 +1631,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     );
   }
 
-  async function refreshPermissions(sessionId: string, expectedEpoch?: string): Promise<void> {
+  async function refreshPermissions(
+    sessionId: string,
+    expectedEpoch?: string,
+    transGen = sessionTransitionGen,
+  ): Promise<void> {
     const params = expectedEpoch
       ? { session_id: sessionId, expected_epoch: expectedEpoch }
       : { session_id: sessionId };
@@ -1274,7 +1643,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       rpc.call<PermissionStateSnapshot>("permissions.get", params),
       rpc.call<{ data: PermissionPresetEntry[] }>("permissions.list", params),
     ]);
-    if (activeSession()?.session_id !== sessionId) return;
+    if (transGen !== sessionTransitionGen || activeSession()?.session_id !== sessionId) return;
     if (listRes.status === "fulfilled" && Array.isArray(listRes.value?.data)) {
       setPermissionPresets(listRes.value.data);
     }
@@ -1290,7 +1659,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         session_id: sessionId,
         keys: ["plugins.permissions.preset"],
       });
-      if (hasLivePermission || activeSession()?.session_id !== sessionId) return;
+      if (
+        hasLivePermission ||
+        transGen !== sessionTransitionGen ||
+        activeSession()?.session_id !== sessionId
+      ) {
+        return;
+      }
       if (typeof opts["plugins.permissions.preset"] === "string") {
         setPermission((p) => ({ ...p, preset: opts["plugins.permissions.preset"] as string }));
         return;
@@ -1298,7 +1673,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const cfg = await rpc.call<{
         options?: Record<string, { effective?: unknown }>;
       }>("config.describe", { keys: ["plugins.permissions.preset"] });
-      if (hasLivePermission || activeSession()?.session_id !== sessionId) return;
+      if (
+        hasLivePermission ||
+        transGen !== sessionTransitionGen ||
+        activeSession()?.session_id !== sessionId
+      ) {
+        return;
+      }
       const eff = cfg?.options?.["plugins.permissions.preset"]?.effective;
       if (typeof eff === "string") {
         setPermission((p) => ({ ...p, preset: eff }));
@@ -1309,8 +1690,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   function clearTransientSessionUi(): void {
+    subscribeGeneration += 1;
     attachGeneration += 1;
     subagentsGeneration += 1;
+    hydratingBaseline = false;
+    bufferedEvents = [];
+    lastSeq = null;
+    subscribedEpoch = null;
+    localQueueAttachments.clear();
     setTimeline([]);
     setQueue([]);
     setSubagents([]);
@@ -1337,56 +1724,100 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   // Public actions
   async function createSession(opts?: { cwd?: string; name?: string }): Promise<void> {
+    const myTransGen = ++sessionTransitionGen;
+    pendingSwitchSessionId = "__creating__";
+    failedPromptRetry = null;
+    clearTransientSessionUi();
     setSessionLoading(true);
     try {
       const s = await rpc.call<LiveSession>("session.create", opts ?? {});
-      clearTransientSessionUi();
-      await hydrateSessionState(s, true);
+      if (myTransGen !== sessionTransitionGen) return;
+      await hydrateSessionState(s, true, myTransGen);
+      if (myTransGen !== sessionTransitionGen) return;
       await refreshSessions();
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      if (myTransGen === sessionTransitionGen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
     } finally {
-      setSessionLoading(false);
+      if (myTransGen === sessionTransitionGen) {
+        pendingSwitchSessionId = null;
+        setSessionLoading(false);
+      }
     }
   }
 
   async function switchSession(sessionId: string): Promise<void> {
-    if (activeSession()?.session_id === sessionId) return;
+    if (activeSession()?.session_id === sessionId && !pendingSwitchSessionId) return;
+    const myTransGen = ++sessionTransitionGen;
+    pendingSwitchSessionId = sessionId;
+    failedPromptRetry = null;
+    subscribeGeneration += 1;
+    attachGeneration += 1;
+    subagentsGeneration += 1;
+    hydratingBaseline = false;
+    bufferedEvents = [];
     setSessionLoading(true);
     try {
       const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
+      if (myTransGen !== sessionTransitionGen) return;
       pendingTimelineTransition = true;
       clearTransientSessionUi();
-      await hydrateSessionState(s, true);
+      await hydrateSessionState(s, true, myTransGen);
+      if (myTransGen !== sessionTransitionGen) return;
       await refreshSessions();
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      if (myTransGen === sessionTransitionGen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
     } finally {
-      setSessionLoading(false);
+      if (myTransGen === sessionTransitionGen) {
+        pendingSwitchSessionId = null;
+        setSessionLoading(false);
+      }
     }
   }
 
   async function forkSession(sessionId: string, beforeItemId?: string): Promise<void> {
+    const myTransGen = ++sessionTransitionGen;
+    pendingSwitchSessionId = "__forking__";
+    failedPromptRetry = null;
+    clearTransientSessionUi();
     setSessionLoading(true);
     try {
       const s = await rpc.call<LiveSession>("session.fork", {
         session_id: sessionId,
         ...(beforeItemId ? { before_item_id: beforeItemId } : {}),
       });
-      clearTransientSessionUi();
-      await hydrateSessionState(s, true);
+      if (myTransGen !== sessionTransitionGen) return;
+      await hydrateSessionState(s, true, myTransGen);
+      if (myTransGen !== sessionTransitionGen) return;
       await refreshSessions();
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      if (myTransGen === sessionTransitionGen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
     } finally {
-      setSessionLoading(false);
+      if (myTransGen === sessionTransitionGen) {
+        pendingSwitchSessionId = null;
+        setSessionLoading(false);
+      }
     }
   }
 
   async function renameSession(sessionId: string, name: string): Promise<void> {
     const updated = await rpc.call<LiveSession>("session.update", { session_id: sessionId, name });
     if (activeSession()?.session_id === sessionId) {
-      setActiveSession(updated);
+      setActiveSession((prev) =>
+        prev
+          ? normalizeSessionSummary({
+              ...prev,
+              ...(updated && typeof updated === "object" && "session_id" in updated
+                ? updated
+                : { name }),
+            })
+          : prev,
+      );
     }
     await refreshSessions();
   }
@@ -1394,6 +1825,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function deleteSession(sessionId: string): Promise<void> {
     try {
       const wasActive = activeSession()?.session_id === sessionId;
+      if (wasActive) {
+        sessionTransitionGen += 1;
+        failedPromptRetry = null;
+        clearTransientSessionUi();
+      }
       await rpc.call("session.delete", { session_id: sessionId });
       if (wasActive) {
         setActiveSession(null);
@@ -1424,11 +1860,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       parts.push({ type: "text", text });
     }
     for (const att of attachments) {
-      if (att.kind === "image" && att.data) {
+      if (att.kind === "image" && (att.data || att.path)) {
         parts.push({
           type: "image",
           mime: att.mime,
-          data: att.data,
+          ...(att.data ? { data: att.data } : {}),
           ...(att.path ? { path: att.path } : {}),
         });
       } else if (att.path) {
@@ -1448,6 +1884,24 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     return parts.length > 0 ? parts : text;
   }
 
+  function isRetriableSendError(err: unknown): boolean {
+    if (err instanceof RpcCallError) {
+      if (
+        err.rpcCode === "disconnected" ||
+        err.rpcCode === "cancelled" ||
+        err.rpcCode === "timeout" ||
+        err.rpcCode === "transport"
+      ) {
+        return true;
+      }
+      if (!err.rpcCode && /closed|disconnect|timeout|network|reset|abort/i.test(err.message)) {
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
   async function sendPrompt(
     text: string,
     mode: "prompt" | "steer" = "prompt",
@@ -1459,8 +1913,20 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     const hasAttachments = Boolean(attachments && attachments.length > 0);
     if (!trimmed && !hasAttachments) return;
 
+    const isSlash = trimmed.startsWith("/") && mode === "prompt" && !hasAttachments;
+    const input = isSlash ? trimmed : buildPromptInput(trimmed, attachments);
+    const retryKey = isSlash
+      ? ""
+      : JSON.stringify([s.session_id, s.session_epoch ?? "", mode, input]);
+    const requestId =
+      retryKey && failedPromptRetry?.key === retryKey
+        ? failedPromptRetry.requestId
+        : typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
     try {
-      if (trimmed.startsWith("/") && mode === "prompt" && !hasAttachments) {
+      if (isSlash) {
         const res = await rpc.call<{ result?: unknown }>("commands.run", {
           line: trimmed,
           session_id: s.session_id,
@@ -1474,37 +1940,45 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         return;
       }
 
-      const requestId =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      const input = buildPromptInput(trimmed, attachments);
-
       if (mode === "steer" && busy()) {
-        await rpc.call("agent.steer", {
+        const res = await rpc.call<{ input_id?: string }>("agent.steer", {
           session_id: s.session_id,
           expected_epoch: s.session_epoch,
           input,
           request_id: requestId,
           source: "web",
         });
+        failedPromptRetry = null;
+        if (res?.input_id && hasAttachments && attachments) {
+          localQueueAttachments.set(res.input_id, attachments);
+        }
         return;
       }
 
-      await rpc.call("agent.prompt", {
+      const res = await rpc.call<{ status?: string; input_id?: string }>("agent.prompt", {
         session_id: s.session_id,
         expected_epoch: s.session_epoch,
         input,
         request_id: requestId,
         source: "web",
       });
+      failedPromptRetry = null;
+      if (res?.input_id && hasAttachments && attachments) {
+        localQueueAttachments.set(res.input_id, attachments);
+      }
     } catch (err) {
+      if (retryKey && isRetriableSendError(err)) {
+        failedPromptRetry = { key: retryKey, requestId };
+      } else {
+        failedPromptRetry = null;
+      }
       pushToast(err instanceof Error ? err.message : String(err), "error");
       throw err;
     }
   }
 
   async function cancelTurn(clearQueue = false): Promise<void> {
+    failedPromptRetry = null;
     const s = activeSession();
     if (!s) return;
     await rpc.call("agent.cancel", {
@@ -1519,11 +1993,90 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function deleteQueuedInput(inputId: string): Promise<void> {
     const s = activeSession();
     if (!s) return;
+    localQueueAttachments.delete(inputId);
     await rpc.call("agent.delete_queued", {
       session_id: s.session_id,
       expected_epoch: s.session_epoch,
       input_id: inputId,
     });
+  }
+
+  function buildUpdatedQueuedInput(
+    inputId: string,
+    nextText: string,
+  ): string | Array<Record<string, unknown>> {
+    const localAtts = localQueueAttachments.get(inputId);
+    if (localAtts && localAtts.length > 0) {
+      return buildPromptInput(nextText, localAtts);
+    }
+    const existing = queue().find((q) => (q.input_id ?? q.id) === inputId);
+    const nonTextBlocks = (existing?.content ?? []).filter((b) => b.type !== "text");
+    const hasImages = Boolean(existing?.images && existing.images.length > 0);
+    if (!hasImages && nonTextBlocks.length === 0) {
+      return nextText;
+    }
+    const parts: Array<Record<string, unknown>> = [];
+    if (nextText) {
+      parts.push({ type: "text", text: nextText });
+    }
+    if (nonTextBlocks.length > 0) {
+      for (const blk of nonTextBlocks) {
+        if ((blk.type === "file" || blk.type === "mention") && typeof blk.path === "string" && blk.path) {
+          parts.push({
+            type: "file",
+            path: blk.path,
+            ...(typeof blk.name === "string" ? { name: blk.name } : {}),
+            ...(typeof blk.mime === "string" ? { mime: blk.mime } : {}),
+          });
+        } else if (blk.type === "image" && typeof blk.mime === "string" && blk.mime && (blk.data || blk.path)) {
+          parts.push({
+            type: "image",
+            mime: blk.mime,
+            ...(blk.data ? { data: blk.data } : {}),
+            ...(blk.path ? { path: blk.path } : {}),
+          });
+        } else {
+          throw new Error(
+            "Queued attachments cannot be preserved after reload when editing text; promote to steer or remove and resend.",
+          );
+        }
+      }
+    } else if (existing?.images) {
+      for (const img of existing.images) {
+        if (img.data || img.path) {
+          parts.push({
+            type: "image",
+            mime: img.mime,
+            ...(img.data ? { data: img.data } : {}),
+            ...(img.path ? { path: img.path } : {}),
+          });
+        } else {
+          throw new Error(
+            "Queued image attachments cannot be preserved after reload when editing text; promote to steer or remove and resend.",
+          );
+        }
+      }
+    }
+    return parts.length > 0 ? parts : nextText;
+  }
+
+  function canEditQueuedItem(item: QueuedInput | undefined): boolean {
+    if (!item) return true;
+    const id = item.input_id ?? item.id;
+    const localAtts = id ? localQueueAttachments.get(id) : undefined;
+    if (localAtts && localAtts.length > 0) return true;
+    const nonTextBlocks = (item.content ?? []).filter((b) => b.type !== "text");
+    if (nonTextBlocks.length > 0) {
+      return nonTextBlocks.every(
+        (blk) =>
+          ((blk.type === "file" || blk.type === "mention") && typeof blk.path === "string" && blk.path.length > 0) ||
+          (blk.type === "image" && typeof blk.mime === "string" && blk.mime.length > 0 && Boolean(blk.data || blk.path)),
+      );
+    }
+    if (item.images && item.images.length > 0) {
+      return item.images.every((img) => Boolean(img.data || img.path));
+    }
+    return true;
   }
 
   async function updateQueuedInput(
@@ -1532,16 +2085,22 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   ): Promise<void> {
     const s = activeSession();
     if (!s) return;
+    const gen = sessionTransitionGen;
     try {
+      const nextInput =
+        opts.text !== undefined ? buildUpdatedQueuedInput(inputId, opts.text) : undefined;
       const updated = await rpc.call<QueuedInput>("agent.update_queued", {
         session_id: s.session_id,
         input_id: inputId,
-        ...(opts.text !== undefined ? { input: opts.text } : {}),
+        ...(nextInput !== undefined ? { input: nextInput } : {}),
         ...(opts.lane ? { lane: opts.lane } : {}),
       });
+      if (sessionTransitionGen !== gen || activeSession()?.session_id !== s.session_id) return;
       if (updated?.input_id ?? updated?.id) {
         setQueue((prev) =>
-          prev.map((q) => ((q.input_id ?? q.id) === inputId ? { ...q, ...updated } : q)),
+          mergeQueueWithLocal(
+            prev.map((q) => ((q.input_id ?? q.id) === inputId ? { ...q, ...updated } : q)),
+          ),
         );
       }
     } catch (err) {
@@ -1553,6 +2112,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function selectModel(ref: string, target: ModelTargetScope = "global"): Promise<void> {
     const s = activeSession();
     if (!s) return;
+    const gen = sessionTransitionGen;
     try {
       const model = await rpc.call<ModelInfo>("llm.set_model", {
         session_id: s.session_id,
@@ -1561,12 +2121,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         target,
         save: target === "global",
       });
+      if (sessionTransitionGen !== gen || activeSession()?.session_id !== s.session_id) return;
       setModelScope(target);
       setCurrentModel(model);
-      await refreshAgentState(s.session_id);
-      await refreshUsage(s.session_id);
+      await refreshAgentState(s.session_id, gen);
+      await refreshUsage(s.session_id, gen);
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      if (sessionTransitionGen === gen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
       throw err;
     }
   }
@@ -1574,6 +2137,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function selectEffort(effort: string, target: ModelTargetScope = "global"): Promise<void> {
     const s = activeSession();
     if (!s) return;
+    const gen = sessionTransitionGen;
     try {
       await rpc.call("llm.set_effort", {
         session_id: s.session_id,
@@ -1582,10 +2146,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         target,
         save: target === "global",
       });
+      if (sessionTransitionGen !== gen || activeSession()?.session_id !== s.session_id) return;
       setEffortScope(target);
       setCurrentEffort(effort);
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      if (sessionTransitionGen === gen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
       throw err;
     }
   }
@@ -1593,6 +2160,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function selectPermissionPreset(preset: string): Promise<void> {
     const s = activeSession();
     if (!s) throw new Error("No active session");
+    const gen = sessionTransitionGen;
     try {
       const res = await rpc.call<PermissionStateSnapshot>("permissions.set", {
         session_id: s.session_id,
@@ -1600,12 +2168,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         name: preset,
         confirm: true,
       });
+      if (sessionTransitionGen !== gen || activeSession()?.session_id !== s.session_id) return;
       if (res && typeof res.preset === "string") {
         hasLivePermission = true;
         applyPermissionSnapshot(res);
       }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      if (sessionTransitionGen === gen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
       throw err;
     }
   }
@@ -1751,6 +2322,285 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  // ---- Plugins, MCP Servers & Options/Settings ----
+
+  async function listPlugins(): Promise<PluginsListResult> {
+    return await rpc.call<PluginsListResult>("plugins.list", {});
+  }
+
+  async function checkPluginUpdates(names?: string[]): Promise<{ data: PluginUpdateCheck[] }> {
+    return await rpc.call<{ data: PluginUpdateCheck[] }>(
+      "plugins.check",
+      names && names.length > 0 ? { names } : {},
+    );
+  }
+
+  async function installPlugin(name: string, reload = true): Promise<PluginsActionResult> {
+    return await rpc.call<PluginsActionResult>("plugins.install", { name, reload });
+  }
+
+  async function updatePlugin(
+    name?: string,
+    reload = true,
+    stash = false,
+  ): Promise<PluginsActionResult> {
+    return await rpc.call<PluginsActionResult>("plugins.update", {
+      ...(name ? { name } : {}),
+      reload,
+      ...(stash ? { stash } : {}),
+    });
+  }
+
+  async function uninstallPlugin(name: string, reload = true): Promise<PluginsActionResult> {
+    return await rpc.call<PluginsActionResult>("plugins.uninstall", { name, reload });
+  }
+
+  async function listMcpServers(): Promise<McpListServersResult> {
+    return await rpc.call<McpListServersResult>("mcp.list_servers", {});
+  }
+
+  async function listMcpTools(server?: string): Promise<McpToolInfo[]> {
+    const res = await rpc.call<{ data?: McpToolInfo[] } | McpToolInfo[]>(
+      "mcp.list_tools",
+      server ? { server } : {},
+    );
+    return Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
+  }
+
+  async function listMcpResources(
+    server?: string,
+  ): Promise<{ data: McpResourceInfo[]; resource_templates: McpResourceInfo[] }> {
+    const res = await rpc.call<{ data?: McpResourceInfo[]; resource_templates?: McpResourceInfo[] }>(
+      "mcp.list_resources",
+      server ? { server } : {},
+    );
+    return {
+      data: Array.isArray(res?.data) ? res.data : [],
+      resource_templates: Array.isArray(res?.resource_templates) ? res.resource_templates : [],
+    };
+  }
+
+  async function readMcpResource(
+    server: string,
+    uri: string,
+  ): Promise<{ contents: Array<{ text?: string; blob?: string; mimeType?: string; uri?: string }> }> {
+    const res = await rpc.call<{
+      contents?: Array<{ text?: string; blob?: string; mimeType?: string; uri?: string }>;
+    }>("mcp.read_resource", { server, uri });
+    return { contents: Array.isArray(res?.contents) ? res.contents : [] };
+  }
+
+  async function listMcpPrompts(server?: string): Promise<McpPromptInfo[]> {
+    const res = await rpc.call<{ data?: McpPromptInfo[] } | McpPromptInfo[]>(
+      "mcp.list_prompts",
+      server ? { server } : {},
+    );
+    return Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
+  }
+
+  async function getMcpPrompt(
+    server: string,
+    name: string,
+    args?: Record<string, string>,
+  ): Promise<{ description?: string; messages: unknown[] }> {
+    const res = await rpc.call<{ description?: string; messages?: unknown[] }>("mcp.get_prompt", {
+      server,
+      name,
+      ...(args && Object.keys(args).length > 0 ? { arguments: args } : {}),
+    });
+    return {
+      description: res?.description,
+      messages: Array.isArray(res?.messages) ? res.messages : [],
+    };
+  }
+
+  async function connectMcpServer(server: string): Promise<McpServerStatus> {
+    return await rpc.call<McpServerStatus>("mcp.connect", { server });
+  }
+
+  async function reconnectMcpServer(server: string): Promise<McpServerStatus> {
+    return await rpc.call<McpServerStatus>("mcp.reconnect", { server });
+  }
+
+  async function describeConfig(keys?: string[]): Promise<ConfigDescribeResult> {
+    return await rpc.call<ConfigDescribeResult>(
+      "config.describe",
+      keys && keys.length > 0 ? { keys } : {},
+    );
+  }
+
+  async function getOptions(keys?: string[], describe = false): Promise<Record<string, unknown>> {
+    const sid = activeSession()?.session_id;
+    if (!sid) throw new Error("No active session");
+    return await rpc.call<Record<string, unknown>>("options.get", {
+      session_id: sid,
+      ...(keys && keys.length > 0 ? { keys } : {}),
+      ...(describe ? { describe: true } : {}),
+    });
+  }
+
+  async function setOptions(
+    values: Record<string, unknown>,
+    descriptors?: Record<string, { redacted?: boolean; sensitive?: boolean; effective?: unknown }>,
+  ): Promise<void> {
+    const sid = activeSession()?.session_id;
+    if (!sid) throw new Error("No active session");
+    const safeValues: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(values)) {
+      const desc = descriptors?.[k];
+      if (
+        desc?.redacted ||
+        desc?.sensitive ||
+        desc?.effective === "[REDACTED]" ||
+        v === "[REDACTED]"
+      ) {
+        continue;
+      }
+      safeValues[k] = v;
+    }
+    if (Object.keys(safeValues).length === 0) return;
+    await rpc.call("options.set", { session_id: sid, values: safeValues });
+  }
+
+  // ---- Subagent inspection & live control ----
+
+  async function getSubagent(subagentId: string): Promise<SubagentSummary | null> {
+    const sid = activeSession()?.session_id;
+    if (!sid) return null;
+    const gen = sessionTransitionGen;
+    const res = await rpc.call<SubagentSummary>("subagent.get", {
+      session_id: sid,
+      subagent_id: subagentId,
+    });
+    if (gen !== sessionTransitionGen || activeSession()?.session_id !== sid) return null;
+    if (res && res.subagent_id) {
+      setSubagents((prev) => {
+        const idx = prev.findIndex((x) => x.subagent_id === res.subagent_id);
+        if (idx === -1) return [res, ...prev];
+        const next = prev.slice();
+        next[idx] = { ...next[idx], ...res };
+        return next;
+      });
+    }
+    return res ?? null;
+  }
+
+  async function fetchSubagentDetail(subagentId: string): Promise<{
+    summary: SubagentSummary | null;
+    wait: SubagentWaitResult | null;
+    items: SessionItem[];
+  }> {
+    const sid = activeSession()?.session_id;
+    if (!sid) return { summary: null, wait: null, items: [] };
+    const gen = sessionTransitionGen;
+
+    const [summaryRes, waitRes] = await Promise.allSettled([
+      hasMethod("subagent.get")
+        ? rpc.call<SubagentSummary>("subagent.get", { session_id: sid, subagent_id: subagentId })
+        : Promise.resolve(null),
+      hasMethod("subagent.wait")
+        ? rpc.call<SubagentWaitResult>("subagent.wait", {
+            session_id: sid,
+            subagent_id: subagentId,
+            timeout_ms: 0,
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (gen !== sessionTransitionGen || activeSession()?.session_id !== sid) {
+      return { summary: null, wait: null, items: [] };
+    }
+
+    const summary = summaryRes.status === "fulfilled" ? summaryRes.value : null;
+    const wait = waitRes.status === "fulfilled" ? waitRes.value : null;
+    if (summary?.subagent_id) {
+      setSubagents((prev) => {
+        const idx = prev.findIndex((x) => x.subagent_id === summary.subagent_id);
+        if (idx === -1) return [summary, ...prev];
+        const cur = prev[idx]!;
+        if (
+          cur.status === summary.status &&
+          cur.ended_at_ms === summary.ended_at_ms &&
+          cur.label === summary.label &&
+          cur.name === summary.name &&
+          cur.task === summary.task &&
+          cur.error === summary.error
+        ) {
+          return prev;
+        }
+        const next = prev.slice();
+        next[idx] = { ...cur, ...summary };
+        return next;
+      });
+    }
+
+    const matchingChildSession = sessions().find(
+      (s) =>
+        s.parent_session_id === sid &&
+        (s.session_id === subagentId ||
+          (summary as (SubagentSummary & { child_session_id?: string }) | null)?.child_session_id ===
+            s.session_id),
+    );
+    let items: SessionItem[] = [];
+    if (matchingChildSession && hasMethod("session.list_items")) {
+      try {
+        const listRes = await rpc.call<{ data?: SessionItem[] }>("session.list_items", {
+          session_id: matchingChildSession.session_id,
+          branch: "current",
+          limit: 40,
+        });
+        if (gen !== sessionTransitionGen || activeSession()?.session_id !== sid) {
+          return { summary: null, wait: null, items: [] };
+        }
+        items = Array.isArray(listRes?.data) ? listRes.data : [];
+      } catch {
+        // Non-fatal; wait/summary text remains available
+      }
+    }
+
+    return { summary, wait, items };
+  }
+
+  async function steerSubagent(subagentId: string, text: string): Promise<void> {
+    const sid = activeSession()?.session_id;
+    const trimmed = text.trim();
+    if (!sid || !trimmed) return;
+    const gen = sessionTransitionGen;
+    try {
+      await rpc.call("subagent.steer", {
+        session_id: sid,
+        subagent_id: subagentId,
+        text: trimmed,
+      });
+      if (gen !== sessionTransitionGen || activeSession()?.session_id !== sid) return;
+      await refreshSubagents(sid, gen);
+    } catch (err) {
+      if (gen === sessionTransitionGen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+      throw err;
+    }
+  }
+
+  async function cancelSubagent(subagentId: string): Promise<void> {
+    const sid = activeSession()?.session_id;
+    if (!sid) return;
+    const gen = sessionTransitionGen;
+    try {
+      await rpc.call("subagent.cancel", {
+        session_id: sid,
+        subagent_id: subagentId,
+      });
+      if (gen !== sessionTransitionGen || activeSession()?.session_id !== sid) return;
+      await refreshSubagents(sid, gen);
+    } catch (err) {
+      if (gen === sessionTransitionGen) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+      throw err;
+    }
+  }
+
   return {
     rpc,
     connectionState,
@@ -1759,6 +2609,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     protocolVersion,
     lastKnownProtocolVersion,
     capabilities,
+    allowedMethods,
+    hasMethod,
+    methodExplicitlyMissing,
     sessions,
     activeSession,
     sessionLoading,
@@ -1802,9 +2655,20 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     dismissToast,
     start: () => rpc.start(),
     stop: () => {
+      sessionTransitionGen += 1;
+      subscribeGeneration += 1;
       attachGeneration += 1;
       subagentsGeneration += 1;
       sessionsFetchGen += 1;
+      pendingSwitchSessionId = null;
+      hydratingBaseline = false;
+      hydratingSnapshot = false;
+      recoveryRetryCount = 0;
+      recoveryRetrySid = null;
+      failedPromptRetry = null;
+      localQueueAttachments.clear();
+      setAllowedMethods(new Set<string>());
+      setHasMethodsList(false);
       rpc.stop();
       setProtocolVersion(null);
       setLastKnownProtocolVersion(null);
@@ -1827,9 +2691,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     renameSession,
     deleteSession,
     sendPrompt,
+    invalidatePromptRetry,
     cancelTurn,
     deleteQueuedInput,
     updateQueuedInput,
+    canEditQueuedItem,
     selectModel,
     selectEffort,
     selectPermissionPreset,
@@ -1843,6 +2709,26 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     requestMarkdownPresentation,
     applyShellSnapshot,
     syncDraftText,
+    listPlugins,
+    checkPluginUpdates,
+    installPlugin,
+    updatePlugin,
+    uninstallPlugin,
+    listMcpServers,
+    listMcpTools,
+    listMcpResources,
+    readMcpResource,
+    listMcpPrompts,
+    getMcpPrompt,
+    connectMcpServer,
+    reconnectMcpServer,
+    describeConfig,
+    getOptions,
+    setOptions,
+    getSubagent,
+    fetchSubagentDetail,
+    steerSubagent,
+    cancelSubagent,
   };
 }
 

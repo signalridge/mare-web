@@ -69,7 +69,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
       class="approval-dock"
       data-component="approval-card"
       aria-busy={answered()}
-      tabIndex={0}
+      tabIndex={-1}
       on:keydown={onKeyDown}
       onKeyUp={() => {
         compositionEnded = false;
