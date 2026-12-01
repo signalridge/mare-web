@@ -149,14 +149,14 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   const disposeAckTimeoutMs = Math.max(1, options.disposeAckTimeoutMs ?? DEFAULT_DISPOSE_ACK_TIMEOUT_MS);
   const maxConcurrentCalls = Math.max(1, options.maxConcurrentCalls ?? DEFAULT_MAX_CONCURRENT_CALLS);
   const maxMessageBytes = Math.max(256, options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES);
-  const requestSeqWindowSize = Math.max(
-    1,
-    options.requestSeqWindowSize ?? DEFAULT_REQUEST_SEQ_WINDOW,
-  );
-  const maxOpaqueRequestIds = Math.max(
-    1,
-    options.maxTrackedRequestIds ?? DEFAULT_MAX_OPAQUE_REQUEST_IDS,
-  );
+  const rawSeqWindow = options.requestSeqWindowSize ?? DEFAULT_REQUEST_SEQ_WINDOW;
+  const requestSeqWindowSize = Number.isFinite(rawSeqWindow)
+    ? Math.max(1, Math.floor(rawSeqWindow))
+    : DEFAULT_REQUEST_SEQ_WINDOW;
+  const rawMaxOpaque = options.maxTrackedRequestIds ?? DEFAULT_MAX_OPAQUE_REQUEST_IDS;
+  const maxOpaqueRequestIds = Number.isFinite(rawMaxOpaque)
+    ? Math.max(1, Math.floor(rawMaxOpaque))
+    : DEFAULT_MAX_OPAQUE_REQUEST_IDS;
 
   const iframe = options.iframe ?? doc.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");

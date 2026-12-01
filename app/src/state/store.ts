@@ -391,6 +391,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let servicesFetchGen = 0;
   let inflightServicesRefresh: Promise<void> | null = null;
   let inflightServicesToken: object | null = null;
+  let servicesRefreshQueued = false;
   let lastPanelsChangeRevision = -1;
   let lastAssetsChangeRevision = -1;
   let switchingSession = false;
@@ -777,6 +778,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       servicesFetchGen += 1;
       inflightServicesRefresh = null;
       inflightServicesToken = null;
+      servicesRefreshQueued = false;
       serviceMethodDescriptors.clear();
       lastPanelsChangeRevision = -1;
       lastAssetsChangeRevision = -1;
@@ -808,6 +810,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       servicesFetchGen += 1;
       inflightServicesRefresh = null;
       inflightServicesToken = null;
+      servicesRefreshQueued = false;
       serviceMethodDescriptors.clear();
       switchingSession = false;
       deferredCatalogRefresh = false;
@@ -1927,46 +1930,70 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function refreshServiceCatalog(): Promise<void> {
-    if (inflightServicesRefresh) return inflightServicesRefresh;
-    const myGen = ++servicesFetchGen;
+    if (inflightServicesRefresh) {
+      servicesRefreshQueued = true;
+      return inflightServicesRefresh;
+    }
     const myConnGen = connectionGeneration();
     const myToken = {};
     inflightServicesToken = myToken;
+    servicesRefreshQueued = false;
     const pending = (async () => {
       try {
-        const res = await rpc.call<ServicesListResult>("services.list", {});
-        if (myGen !== servicesFetchGen || myConnGen !== connectionGeneration()) return;
-        serviceMethodDescriptors.clear();
-        const list: ServiceCatalogEntry[] = Array.isArray(res?.data) ? res.data : [];
-        for (const svc of list) {
-          if (!svc || typeof svc.name !== "string" || !isPlainObject(svc.methods)) continue;
-          for (const [mName, mDesc] of Object.entries(svc.methods)) {
-            if (!mDesc || typeof mDesc !== "object") continue;
-            const fullMethod = `${svc.name}.${mName}`;
-            const scope = typeof mDesc.scope === "string" ? mDesc.scope : "host";
-            const props = isPlainObject(mDesc.parameters?.properties)
-              ? mDesc.parameters.properties
-              : undefined;
-            const hasSessionProp = Boolean(props && "session_id" in props);
-            const hasEpochProp = Boolean(props && "expected_epoch" in props);
-            const acceptsSessionId = scope === "session" || hasSessionProp;
-            const acceptsExpectedEpoch =
-              scope === "session"
-                ? !props || !hasSessionProp || hasEpochProp
-                : hasSessionProp && hasEpochProp;
-            serviceMethodDescriptors.set(fullMethod, {
-              scope,
-              acceptsSessionId,
-              acceptsExpectedEpoch,
-            });
+        do {
+          servicesRefreshQueued = false;
+          const myGen = ++servicesFetchGen;
+          try {
+            const res = await rpc.call<ServicesListResult>("services.list", {});
+            if (
+              myGen !== servicesFetchGen ||
+              myConnGen !== connectionGeneration() ||
+              inflightServicesToken !== myToken
+            ) {
+              return;
+            }
+            if (servicesRefreshQueued) {
+              // Another reload/refresh arrived while this RPC was in flight; re-fetch before committing.
+              continue;
+            }
+            serviceMethodDescriptors.clear();
+            const list: ServiceCatalogEntry[] = Array.isArray(res?.data) ? res.data : [];
+            for (const svc of list) {
+              if (!svc || typeof svc.name !== "string" || !isPlainObject(svc.methods)) continue;
+              for (const [mName, mDesc] of Object.entries(svc.methods)) {
+                if (!mDesc || typeof mDesc !== "object") continue;
+                const fullMethod = `${svc.name}.${mName}`;
+                const scope = typeof mDesc.scope === "string" ? mDesc.scope : "host";
+                const props = isPlainObject(mDesc.parameters?.properties)
+                  ? mDesc.parameters.properties
+                  : undefined;
+                const hasSessionProp = Boolean(props && "session_id" in props);
+                const hasEpochProp = Boolean(props && "expected_epoch" in props);
+                const acceptsSessionId = scope === "session" || hasSessionProp;
+                const acceptsExpectedEpoch =
+                  scope === "session"
+                    ? !props || !hasSessionProp || hasEpochProp
+                    : hasSessionProp && hasEpochProp;
+                serviceMethodDescriptors.set(fullMethod, {
+                  scope,
+                  acceptsSessionId,
+                  acceptsExpectedEpoch,
+                });
+              }
+            }
+          } catch {
+            // Non-fatal on restricted peers or legacy hosts; hardcoded sets remain fallback.
           }
-        }
-      } catch {
-        // Non-fatal on restricted peers or legacy hosts; hardcoded sets remain fallback.
+        } while (
+          servicesRefreshQueued &&
+          inflightServicesToken === myToken &&
+          myConnGen === connectionGeneration()
+        );
       } finally {
         if (inflightServicesToken === myToken) {
           inflightServicesToken = null;
           inflightServicesRefresh = null;
+          servicesRefreshQueued = false;
         }
       }
     })();
@@ -2237,6 +2264,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
       const mode = resolveSessionMethodRouting(method);
       if (mode === "session_and_epoch") {
+        delete rawParams.session_epoch;
         scopedParams = {
           ...rawParams,
           session_id: ctx.binding.session_id,
@@ -2811,6 +2839,22 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     return gen;
   }
 
+  function flushDeferredCatalogRefresh(session: LiveSession | null = activeSession()): boolean {
+    if (!deferredCatalogRefresh) return false;
+    deferredCatalogRefresh = false;
+    void refreshWebAssets();
+    if (panelsSupported()) {
+      void refreshHostPanels();
+      if (session?.session_id && session.session_epoch) {
+        void refreshSessionPanels(session.session_id, session.session_epoch);
+      }
+    }
+    if (!serverMethods().includes("webserver.call_panel") && serverMethods().includes("services.list")) {
+      void refreshServiceCatalog();
+    }
+    return true;
+  }
+
   async function finishSessionTransition(
     gen: number,
     session: LiveSession,
@@ -2821,11 +2865,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     if (clearUi) clearTransientSessionUi();
     await hydrateSessionState(session, true, gen);
     if (gen !== sessionTransitionGen) return;
-    if (deferredCatalogRefresh) {
-      deferredCatalogRefresh = false;
-      void refreshWebAssets();
-      if (panelsSupported()) void refreshSessionPanels(session.session_id, session.session_epoch);
-    }
+    flushDeferredCatalogRefresh(session);
     await refreshSessions();
   }
 
@@ -2845,7 +2885,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       if (myTransGen === sessionTransitionGen) {
         switchingSession = false;
         pushToast(err instanceof Error ? err.message : String(err), "error");
-        if (panelsSupported()) void refreshSessionPanels();
+        if (!flushDeferredCatalogRefresh() && panelsSupported()) void refreshSessionPanels();
       }
     } finally {
       if (myTransGen === sessionTransitionGen) {
@@ -2877,7 +2917,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       if (myTransGen === sessionTransitionGen) {
         switchingSession = false;
         pushToast(err instanceof Error ? err.message : String(err), "error");
-        if (panelsSupported()) void refreshSessionPanels();
+        if (!flushDeferredCatalogRefresh() && panelsSupported()) void refreshSessionPanels();
       }
     } finally {
       if (myTransGen === sessionTransitionGen) {
@@ -2906,7 +2946,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       if (myTransGen === sessionTransitionGen) {
         switchingSession = false;
         pushToast(err instanceof Error ? err.message : String(err), "error");
-        if (panelsSupported()) void refreshSessionPanels();
+        if (!flushDeferredCatalogRefresh() && panelsSupported()) void refreshSessionPanels();
       }
     } finally {
       if (myTransGen === sessionTransitionGen) {
@@ -2963,7 +3003,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         pendingSwitchSessionId = null;
         deletingPending = false;
         switchingSession = false;
-        deferredCatalogRefresh = false;
+        flushDeferredCatalogRefresh(null);
         const remaining = sessions();
         if (remaining.length > 0) {
           await switchSession(remaining[0]!.session_id);
@@ -2979,14 +3019,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         if (prevActive && activeSession()?.session_id === prevActive.session_id) {
           void hydrateSessionState(prevActive, lastSeq === null, myTransGen);
         }
-        const shouldRefreshHost = deferredCatalogRefresh;
-        deferredCatalogRefresh = false;
-        if (shouldRefreshHost) {
-          void refreshHostPanels();
-        }
-        const cur = activeSession();
-        if (cur?.session_id && cur.session_epoch) {
-          void refreshSessionPanels(cur.session_id, cur.session_epoch);
+        if (!flushDeferredCatalogRefresh() && panelsSupported()) {
+          const cur = activeSession();
+          if (cur?.session_id && cur.session_epoch) {
+            void refreshSessionPanels(cur.session_id, cur.session_epoch);
+          }
         }
       }
       pushToast(err instanceof Error ? err.message : String(err), "error");
@@ -3956,6 +3993,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       servicesFetchGen += 1;
       inflightServicesRefresh = null;
       inflightServicesToken = null;
+      servicesRefreshQueued = false;
       serviceMethodDescriptors.clear();
       switchingSession = false;
       deferredCatalogRefresh = false;

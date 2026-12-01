@@ -1927,6 +1927,234 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
       params: { id: "run-1", session_id: "s1", expected_epoch: "ep1" },
     });
 
+    // Passing matching session_epoch to a session_and_epoch method must strip session_epoch on the wire (#6-2)
+    await store.callPanelMethod(
+      reopened.instance_id,
+      "todo.snapshot",
+      { session_epoch: "ep1" },
+      makeCtx(reopened.instance_id),
+      panel,
+    );
+    expect(calledRpcs.at(-1)).toEqual({
+      method: "todo.snapshot",
+      params: { session_id: "s1", expected_epoch: "ep1" },
+    });
+
+    store.stop();
+  });
+
+  test("re-fetches services.list when webserver/panels-changed arrives mid-flight or during session switch (#6-1)", async () => {
+    let ws!: MockSocket;
+    let servicesCallCount = 0;
+    let holdFirstServicesReply: (() => void) | null = null;
+    let holdSecondServices = false;
+    let holdSessionLoad: (() => void) | null = null;
+    let postSwitchScope: "host" | "session" = "host";
+    const calledRpcs: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.2.0" },
+              capabilities: {
+                methods: [
+                  "services.list",
+                  "webserver.list_panels",
+                  "evolving.op",
+                ],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: {
+                session_id: "s1",
+                session_epoch: "ep1",
+                cwd: "/repo",
+                loaded: true,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+              },
+            });
+          } else if (msg.method === "session.list") {
+            reply({
+              data: [
+                { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+                { session_id: "s2", session_epoch: "ep2", cwd: "/repo", loaded: false, created_at_ms: 2, updated_at_ms: 2 },
+              ],
+              next_cursor: null,
+            });
+          } else if (msg.method === "session.load") {
+            const sid = msg.params.session_id;
+            holdSessionLoad = () =>
+              reply({
+                session_id: sid,
+                session_epoch: sid === "s2" ? "ep2" : "ep1",
+                cwd: "/repo",
+                loaded: true,
+                created_at_ms: 1,
+                updated_at_ms: 2,
+              });
+          } else if (msg.method === "ui.attach") {
+            const sid = msg.params?.session_id;
+            reply({
+              session_id: sid,
+              session_epoch: sid === "s2" ? "ep2" : "ep1",
+              responder: true,
+              takeover: [],
+              snapshot: { widgets: [], statuses: [], overlays: [] },
+            });
+          } else if (msg.method === "events.subscribe") {
+            const sid = msg.params?.session_id;
+            reply({ mode: "live", session_epoch: sid === "s2" ? "ep2" : "ep1", seq: 1 });
+          } else if (msg.method === "session.list_items") {
+            reply({ data: [] });
+          } else if (msg.method === "services.list") {
+            servicesCallCount += 1;
+            const callNum = servicesCallCount;
+            const makeCatalog = (scope: "host" | "session") => ({
+              data: [
+                {
+                  name: "evolving",
+                  methods: {
+                    op: { scope, parameters: { type: "object", properties: {} } },
+                  },
+                },
+              ],
+            });
+            if (callNum === 1) {
+              holdFirstServicesReply = () => reply(makeCatalog("host"));
+            } else if (callNum === 2 && holdSecondServices) {
+              reply(makeCatalog("session"));
+            } else {
+              reply(makeCatalog(postSwitchScope));
+            }
+          } else if (msg.method === "webserver.list_panels") {
+            const sid = msg.params?.session_id ?? "s1";
+            reply({
+              data: [
+                makePanel({
+                  plugin: "evolving-ui",
+                  panel_id: "main",
+                  slot: "main",
+                  scope: "session",
+                  mount_generation: undefined,
+                  asset_epoch: `ep-${sid}`,
+                  methods: ["evolving.op"],
+                }),
+              ],
+            });
+          } else if (msg.method === "evolving.op") {
+            calledRpcs.push({ method: msg.method, params: msg.params });
+            reply({ ok: true });
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(25);
+
+    // 1. services.list #1 is held in flight (pre-reload "host" scope); emit reload BEFORE #1 resolves
+    expect(servicesCallCount).toBe(1);
+    expect(holdFirstServicesReply).not.toBeNull();
+    holdSecondServices = true;
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 2, session_id: "s1", reason: "reload_during_inflight" },
+    });
+    await Bun.sleep(10);
+    // Settling #1 now must trigger #2 ("session" scope) rather than keeping stale #1 descriptors
+    holdFirstServicesReply!();
+    await Bun.sleep(30);
+    expect(servicesCallCount).toBe(2);
+
+    const p1 = store.sessionPanels()[0]!;
+    const o1 = await store.openPanel(p1);
+    const ac = new AbortController();
+    await store.callPanelMethod(
+      o1.instance_id,
+      "evolving.op",
+      {},
+      {
+        signal: ac.signal,
+        instanceId: o1.instance_id,
+        connectionGeneration: store.connectionGeneration(),
+        viewGeneration: 0,
+        mountGeneration: "ep-s1",
+        binding: {
+          scope: "session",
+          plugin: p1.plugin,
+          panel_id: p1.panel_id,
+          instance_id: o1.instance_id,
+          mount_generation: "ep-s1",
+          session_id: "s1",
+          session_epoch: "ep1",
+        },
+      },
+      p1,
+    );
+    expect(calledRpcs.at(-1)).toEqual({
+      method: "evolving.op",
+      params: { session_id: "s1", expected_epoch: "ep1" },
+    });
+
+    // 2. Emit webserver/panels-changed during switchSession("s2") reverting scope back to "host"
+    const countBeforeSwitch = servicesCallCount;
+    const switchPromise = store.switchSession("s2");
+    await Bun.sleep(10);
+    postSwitchScope = "host";
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 3, session_id: "s2", reason: "reload_during_switch" },
+    });
+    await Bun.sleep(10);
+    expect(servicesCallCount).toBe(countBeforeSwitch);
+
+    holdSessionLoad?.();
+    await switchPromise;
+    await Bun.sleep(35);
+    expect(servicesCallCount).toBeGreaterThan(countBeforeSwitch);
+
+    const p2 = store.sessionPanels()[0]!;
+    const o2 = await store.openPanel(p2);
+    await store.callPanelMethod(
+      o2.instance_id,
+      "evolving.op",
+      { ping: 1 },
+      {
+        signal: ac.signal,
+        instanceId: o2.instance_id,
+        connectionGeneration: store.connectionGeneration(),
+        viewGeneration: 0,
+        mountGeneration: "ep-s2",
+        binding: {
+          scope: "session",
+          plugin: p2.plugin,
+          panel_id: p2.panel_id,
+          instance_id: o2.instance_id,
+          mount_generation: "ep-s2",
+          session_id: "s2",
+          session_epoch: "ep2",
+        },
+      },
+      p2,
+    );
+    expect(calledRpcs.at(-1)).toEqual({
+      method: "evolving.op",
+      params: { ping: 1 },
+    });
+
     store.stop();
   });
 });
