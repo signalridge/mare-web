@@ -26,22 +26,22 @@ const OUTPUT_PREVIEW_CHARS = 16_000;
 function ToolTypeIcon(props: { name: string }) {
   const n = props.name;
   if (n === "read" || n === "write" || n === "edit" || n === "apply_patch") {
-    return <FileCode2 size={13} class="text-primary shrink-0 opacity-85" />;
+    return <FileCode2 size={13} class="text-muted-foreground shrink-0" />;
   }
   if (n === "bash" || n === "powershell" || n.startsWith("terminal_") || n.startsWith("job_")) {
-    return <Terminal size={13} class="text-primary shrink-0 opacity-85" />;
+    return <Terminal size={13} class="text-muted-foreground shrink-0" />;
   }
-  if (n.startsWith("subagent")) return <Bot size={13} class="text-primary shrink-0 opacity-85" />;
-  if (n.startsWith("web_")) return <Globe size={13} class="text-primary shrink-0 opacity-85" />;
-  if (n === "todo_write") return <ListTodo size={13} class="text-primary shrink-0 opacity-85" />;
-  if (n === "mermaid") return <Workflow size={13} class="text-primary shrink-0 opacity-85" />;
-  if (n.startsWith("codemode")) return <Code2 size={13} class="text-primary shrink-0 opacity-85" />;
-  if (n.startsWith("worktree_")) return <GitBranch size={13} class="text-primary shrink-0 opacity-85" />;
-  if (n.startsWith("schedule_")) return <Clock size={13} class="text-primary shrink-0 opacity-85" />;
+  if (n.startsWith("subagent")) return <Bot size={13} class="text-muted-foreground shrink-0" />;
+  if (n.startsWith("web_")) return <Globe size={13} class="text-muted-foreground shrink-0" />;
+  if (n === "todo_write") return <ListTodo size={13} class="text-muted-foreground shrink-0" />;
+  if (n === "mermaid") return <Workflow size={13} class="text-muted-foreground shrink-0" />;
+  if (n.startsWith("codemode")) return <Code2 size={13} class="text-muted-foreground shrink-0" />;
+  if (n.startsWith("worktree_")) return <GitBranch size={13} class="text-muted-foreground shrink-0" />;
+  if (n.startsWith("schedule_")) return <Clock size={13} class="text-muted-foreground shrink-0" />;
   if (n === "grep" || n === "glob" || n.startsWith("session_")) {
-    return <Search size={13} class="text-primary shrink-0 opacity-85" />;
+    return <Search size={13} class="text-muted-foreground shrink-0" />;
   }
-  return <Wrench size={13} class="text-dim-foreground shrink-0 opacity-85" />;
+  return <Wrench size={13} class="text-dim-foreground shrink-0" />;
 }
 
 export function ToolCard(props: {
@@ -50,10 +50,10 @@ export function ToolCard(props: {
   defaultExpanded?: boolean;
 }) {
   const presenter = createMemo(() => resolveToolPresenter(props.tool.name));
-  const diffProps = createMemo(() => presenter().extractDiff?.(props.tool) ?? null);
   const [open, setOpen] = createSignal(
     Boolean(props.defaultExpanded) || props.tool.status === "error" || props.tool.status === "denied",
   );
+  const diffProps = createMemo(() => (open() ? (presenter().extractDiff?.(props.tool) ?? null) : null));
   const [showFullOutput, setShowFullOutput] = createSignal(false);
   const [showRaw, setShowRaw] = createSignal(false);
 
@@ -64,14 +64,19 @@ export function ToolCard(props: {
     }
   });
 
-  const rawBodyText = createMemo(() => props.tool.resultText ?? props.tool.output ?? "");
+  const rawBodyText = createMemo(() => (open() ? (props.tool.resultText ?? props.tool.output ?? "") : ""));
   const isTruncatedOutput = createMemo(
-    () => !showFullOutput() && rawBodyText().length > OUTPUT_PREVIEW_CHARS,
+    () => open() && !showFullOutput() && rawBodyText().length > OUTPUT_PREVIEW_CHARS,
   );
   const bodyText = createMemo(() =>
-    isTruncatedOutput() ? rawBodyText().slice(0, OUTPUT_PREVIEW_CHARS) : rawBodyText(),
+    !open()
+      ? ""
+      : isTruncatedOutput()
+        ? rawBodyText().slice(0, OUTPUT_PREVIEW_CHARS)
+        : rawBodyText(),
   );
   const extraDetails = createMemo(() => {
+    if (!open()) return "";
     const d = props.tool.details;
     if (!d || typeof d !== "object") return "";
     const diff = diffProps();
@@ -82,18 +87,19 @@ export function ToolCard(props: {
     return JSON.stringify(Object.fromEntries(entries), null, 2);
   });
   const hasArguments = createMemo(
-    () => Boolean(props.tool.arguments && Object.keys(props.tool.arguments).length > 0),
+    () => open() && Boolean(props.tool.arguments && Object.keys(props.tool.arguments).length > 0),
   );
   const hasAnyBody = createMemo(
     () =>
-      hasArguments() ||
-      Boolean(diffProps()) ||
-      Boolean(bodyText()) ||
-      Boolean(extraDetails()) ||
-      Boolean(props.tool.images && props.tool.images.length > 0),
+      open() &&
+      (hasArguments() ||
+        Boolean(diffProps()) ||
+        Boolean(bodyText()) ||
+        Boolean(extraDetails()) ||
+        Boolean(props.tool.images && props.tool.images.length > 0)),
   );
   const customBody = createMemo(() =>
-    !showRaw() && presenter().renderBody ? presenter().renderBody!(props.tool) ?? null : null,
+    open() && !showRaw() && presenter().renderBody ? presenter().renderBody!(props.tool) ?? null : null,
   );
 
   return (
@@ -101,6 +107,7 @@ export function ToolCard(props: {
       open={open()}
       onOpenChange={setOpen}
       useViewTransition={true}
+      variant="tool"
       dataComponent="tool-card"
     >
       <AppCollapsibleTrigger class="collapsible-trigger" aria-expanded={open()}>
@@ -109,90 +116,96 @@ export function ToolCard(props: {
           <ToolTypeIcon name={props.tool.name} />
           <span class="collapsible-title">{presenter().summarize(props.tool)}</span>
         </span>
-        <span class="inline-flex items-center gap-1.5 text-[12.5px] text-dim-foreground tabular-nums shrink-0">
-          <span>{props.tool.status}</span>
-          {open() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <span class="inline-flex items-center gap-1.5 text-[13px] text-dim-foreground tabular-nums shrink-0">
+          <span>
+            {props.tool.resultStatus === "persist-failed" || props.tool.resultStatus === "persist_failed"
+              ? "persist failed"
+              : props.tool.status}
+          </span>
+          {open() ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </span>
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="collapsible-body">
-        <Show when={presenter().renderBody}>
-          <div class="flex justify-end">
-            <Button size="sm" variant="ghost" onClick={() => setShowRaw((v) => !v)}>
-              <Braces size={12} />
-              <span>{showRaw() ? "Rich view" : "Raw payload"}</span>
-            </Button>
-          </div>
-        </Show>
+        <Show when={open()}>
+          <Show when={presenter().renderBody}>
+            <div class="flex justify-end">
+              <Button size="sm" variant="ghost" onClick={() => setShowRaw((v) => !v)}>
+                <Braces size={12} />
+                <span>{showRaw() ? "Rich view" : "Raw payload"}</span>
+              </Button>
+            </div>
+          </Show>
 
-        <Show
-          when={customBody()}
-          fallback={
-            <>
-              <Show when={hasArguments()}>
-                <div class="tool-section">
-                  <div class="tool-section-label">Arguments</div>
-                  <pre class="tool-pre">
-                    {typeof props.tool.arguments?.command === "string"
-                      ? props.tool.arguments.command
-                      : JSON.stringify(props.tool.arguments, null, 2)}
-                  </pre>
-                </div>
-              </Show>
-
-              <Show when={diffProps()}>
-                {(dp) => (
+          <Show
+            when={customBody()}
+            fallback={
+              <>
+                <Show when={hasArguments()}>
                   <div class="tool-section">
-                    <div class="tool-section-label">Diff</div>
-                    <DiffView {...dp()} />
+                    <div class="tool-section-label">Arguments</div>
+                    <pre class="tool-pre">
+                      {typeof props.tool.arguments?.command === "string"
+                        ? props.tool.arguments.command
+                        : JSON.stringify(props.tool.arguments, null, 2)}
+                    </pre>
                   </div>
-                )}
-              </Show>
+                </Show>
 
-              <Show when={bodyText()}>
-                <div class="tool-section">
-                  <div class="tool-section-label">{props.tool.isError ? "Error" : "Output"}</div>
-                  <pre class="tool-pre" classList={{ "text-destructive": props.tool.isError }}>
-                    {bodyText()}
-                  </pre>
-                  <Show when={isTruncatedOutput()}>
-                    <Button size="sm" class="mt-2" onClick={() => setShowFullOutput(true)}>
-                      Show full output ({rawBodyText().length} chars)
-                    </Button>
-                  </Show>
-                </div>
-              </Show>
+                <Show when={diffProps()}>
+                  {(dp) => (
+                    <div class="tool-section">
+                      <div class="tool-section-label">Diff</div>
+                      <DiffView {...dp()} />
+                    </div>
+                  )}
+                </Show>
 
-              <Show when={extraDetails()}>
-                <div class="tool-section">
-                  <div class="tool-section-label">Details</div>
-                  <pre class="tool-pre">{extraDetails()}</pre>
-                </div>
-              </Show>
+                <Show when={bodyText()}>
+                  <div class="tool-section">
+                    <div class="tool-section-label">{props.tool.isError ? "Error" : "Output"}</div>
+                    <pre class="tool-pre" classList={{ "text-destructive": props.tool.isError }}>
+                      {bodyText()}
+                    </pre>
+                    <Show when={isTruncatedOutput()}>
+                      <Button size="sm" class="mt-2" onClick={() => setShowFullOutput(true)}>
+                        Show full output ({rawBodyText().length} chars)
+                      </Button>
+                    </Show>
+                  </div>
+                </Show>
 
-              <Show when={props.tool.images && props.tool.images.length > 0}>
-                <div class="tool-section">
-                  <div class="tool-section-label">Images</div>
-                  <For each={props.tool.images}>
-                    {(img) => (
-                      <Show when={img.data}>
-                        <img
-                          src={`data:${img.mime};base64,${img.data}`}
-                          alt={img.path ?? "tool image"}
-                          class="max-w-full rounded-sm"
-                        />
-                      </Show>
-                    )}
-                  </For>
-                </div>
-              </Show>
+                <Show when={extraDetails()}>
+                  <div class="tool-section">
+                    <div class="tool-section-label">Details</div>
+                    <pre class="tool-pre">{extraDetails()}</pre>
+                  </div>
+                </Show>
 
-              <Show when={!hasAnyBody()}>
-                <div class="text-dim-foreground text-[13px]">No arguments or output</div>
-              </Show>
-            </>
-          }
-        >
-          {(rendered) => rendered()}
+                <Show when={props.tool.images && props.tool.images.length > 0}>
+                  <div class="tool-section">
+                    <div class="tool-section-label">Images</div>
+                    <For each={props.tool.images}>
+                      {(img) => (
+                        <Show when={img.data}>
+                          <img
+                            src={`data:${img.mime};base64,${img.data}`}
+                            alt={img.path ?? "tool image"}
+                            class="max-w-full rounded-sm"
+                          />
+                        </Show>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+
+                <Show when={!hasAnyBody()}>
+                  <div class="text-dim-foreground text-[13px]">No arguments or output</div>
+                </Show>
+              </>
+            }
+          >
+            {(rendered) => rendered()}
+          </Show>
         </Show>
       </AppCollapsibleContent>
     </AppCollapsible>

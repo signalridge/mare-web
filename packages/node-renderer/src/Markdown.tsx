@@ -38,12 +38,12 @@ export function CodeBlock(props: {
       return;
     }
     let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
     void highlightCodeTokens(code, lang, appearance).then((res) => {
       if (!cancelled) setTokens(res);
     });
-    return () => {
-      cancelled = true;
-    };
   });
 
   return (

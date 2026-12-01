@@ -432,16 +432,26 @@ describe("createMareStore baseline + callbacks", () => {
       expect(store.theme()?.styles?.MareAccent?.fg).toBe("#0969da");
       expect(store.sessions().map((s) => s.session_id)).toEqual(["s1"]);
 
-      // W3: ui.widget, ui.status (non-left), ui.overlay, ui/print, ui/component-updated
+      // Plugin UI surfaces: ui.widget, ui.status (left & right), ui.overlay, ui/print, ui.component.update
       ws.emit({
         jsonrpc: "2.0",
         method: "ui.widget",
-        params: { session_id: "s1", widget_id: "plan", slot: "above-editor", order: 2, node: "Plan active" },
+        params: { session_id: "s1", id: "plan", slot: "above-editor", order: 2, node: "Plan active" },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.widget",
+        params: { session_id: "s1", id: "todos", slot: "above-editor", order: 1, node: "Todos active" },
       });
       ws.emit({
         jsonrpc: "2.0",
         method: "ui.status",
-        params: { session_id: "s1", status_id: "btw", align: "right", node: { type: "span", text: "btw:1" } },
+        params: { session_id: "s1", id: "btw", align: "right", node: { type: "span", text: "btw:1" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.status",
+        params: { session_id: "s1", id: "left", align: "left", node: { type: "span", text: "FULL PARTIAL" } },
       });
       ws.emit({
         jsonrpc: "2.0",
@@ -461,20 +471,22 @@ describe("createMareStore baseline + callbacks", () => {
       });
       await Bun.sleep(15);
 
-      expect(store.widgets().length).toBe(1);
-      expect(store.widgets()[0]!.widget_id).toBe("plan");
-      expect(store.statusSegments().some((s) => s.status_id === "btw")).toBe(true);
+      expect(store.widgets().length).toBe(2);
+      expect(store.widgets().map((w) => w.id)).toEqual(["todos", "plan"]);
+      expect(store.statusSegments().some((s) => s.id === "btw")).toBe(true);
+      expect(store.permission().preset).toBe("full-access");
+      expect(store.permission().partial).toBe(true);
       expect(store.overlay()?.title).toBe("Panel");
       expect(store.timeline().some((e) => e.kind === "print")).toBe(true);
 
-      // Update widget via ui/component-updated and clear overlay
+      // Update widget via ui.component.update and clear overlay
       ws.emit({
         jsonrpc: "2.0",
-        method: "ui/component-updated",
+        method: "ui.component.update",
         params: {
           session_id: "s1",
           component: "widget:plan",
-          payload: { session_id: "s1", widget_id: "plan", slot: "above-editor", order: 2, node: "Plan updated" },
+          payload: { session_id: "s1", id: "plan", slot: "above-editor", order: 2, node: "Plan updated" },
         },
       });
       ws.emit({
@@ -483,7 +495,7 @@ describe("createMareStore baseline + callbacks", () => {
         params: { session_id: "s1", title: "Panel", open: false, node: null },
       });
       await Bun.sleep(10);
-      expect(store.widgets()[0]!.node).toBe("Plan updated");
+      expect(store.widgets().find((w) => w.id === "plan")?.node).toBe("Plan updated");
       expect(store.overlay()).toBeNull();
       expect(store.timeline().length).toBe(3);
       const assistant = store.timeline()[1]!;
@@ -654,7 +666,7 @@ describe("createMareStore baseline + callbacks", () => {
       expect(store.activeSession()?.session_id).toBe("s1");
       expect(store.timeline().length).toBe(1);
       expect(store.timeline()[0]?.kind === "user" ? store.timeline()[0]!.text : "").toBe("restored history");
-      expect(store.widgets().some((w) => w.widget_id === "attached-w")).toBe(true);
+      expect(store.widgets().some((w) => w.id === "attached-w")).toBe(true);
 
       // Verify first post-live-subscribe event at seq === subscribeResult.seq (5) is accepted
       ws.emit({
@@ -705,7 +717,7 @@ describe("createMareStore baseline + callbacks", () => {
     await dispose;
   });
 
-  test("preserves non-ui/card custom journal and session items as generic custom entries (W7)", () => {
+  test("preserves non-ui/card custom journal and session items as generic custom entries", () => {
     const fromBaseline = buildTimelineFromBaseline(
       [
         {
@@ -714,6 +726,12 @@ describe("createMareStore baseline + callbacks", () => {
           custom_type: "internal/trace",
           display: false,
           data: { secret: true },
+        },
+        {
+          type: "custom",
+          entry_id: "c-engine-internal",
+          kind: "agent/request",
+          data: { attempt: 0, request_id: "req-internal" },
         },
         {
           type: "custom",
@@ -1020,6 +1038,3740 @@ describe("createMareStore baseline + callbacks", () => {
 
       expect(loadedIds).toContain("s-target");
       expect(store.activeSession()?.session_id).toBe("s-target");
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("preserves real entryId on item/completed and omits synthetic entryId on journal entries", () => {
+    const fromJournal = buildTimelineFromBaseline(
+      [{ type: "message", message: { role: "user", content: [{ type: "text", text: "no id" }] } }],
+      [],
+    );
+    expect(fromJournal[0]?.kind).toBe("user");
+    if (fromJournal[0]?.kind === "user") {
+      expect(fromJournal[0].entryId).toBeUndefined();
+    }
+
+    const entries: TimelineEntry[] = [];
+    applyTimelineEvent(entries, {
+      type: "item/started",
+      seq: 1,
+      data: {
+        item_id: "item-1",
+        item: {
+          type: "user_message",
+          message: { role: "user", content: [{ type: "text", text: "hi" }] },
+        },
+      },
+    });
+    applyTimelineEvent(entries, {
+      type: "item/completed",
+      seq: 2,
+      data: {
+        item_id: "item-1",
+        item: {
+          type: "user_message",
+          entry_id: "real-entry-1",
+          message: { role: "user", content: [{ type: "text", text: "hi" }] },
+        },
+      },
+    });
+    expect(entries[0]?.kind).toBe("user");
+    if (entries[0]?.kind === "user") {
+      expect(entries[0].entryId).toBe("real-entry-1");
+    }
+  });
+
+  test("applyTimelineEventImmutable preserves untouched sibling block object identity during deltas", () => {
+    const initial: TimelineEntry[] = [
+      {
+        kind: "assistant",
+        id: "a1",
+        streaming: true,
+        blocks: [
+          { type: "reasoning", text: "thought", byteOffset: 7 },
+          {
+            type: "tool_call",
+            toolCallId: "tc1",
+            name: "read",
+            argumentsText: "{}",
+            status: "completed",
+            output: "ok",
+            outputByteOffset: 2,
+          },
+          { type: "text", text: "Hi", byteOffset: 2 },
+        ],
+      },
+    ];
+    const { next } = applyTimelineEventImmutable(initial, {
+      type: "item/delta",
+      seq: 1,
+      data: { item_id: "a1", kind: "text", delta: " there", offset: 2 },
+    });
+    const prevAssistant = initial[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    const nextAssistant = next[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    expect(nextAssistant.blocks[0]).toBe(prevAssistant.blocks[0]);
+    expect(nextAssistant.blocks[1]).toBe(prevAssistant.blocks[1]);
+    expect(nextAssistant.blocks[2]).not.toBe(prevAssistant.blocks[2]);
+    expect((nextAssistant.blocks[2] as { text: string }).text).toBe("Hi there");
+    expect((prevAssistant.blocks[2] as { text: string }).text).toBe("Hi");
+  });
+
+  test("handles ui.select.{update,close}, editor state/hint/config, keymap-changed, snapshot fields, pagination, and disconnect teardown", async () => {
+    let ws!: StoreMockWs;
+    let attachShouldFail = false;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new StoreMockWs()),
+      });
+      // Initial uiResponder before attach is false
+      expect(store.uiResponder()).toBe(false);
+
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(0);
+
+      const responder = setInterval(() => {
+        while (ws.sent.length > 0) {
+          const msg = ws.sent.shift()!;
+          if (!msg.method) continue;
+          if (msg.method === "initialize") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.0",
+                server: { name: "mare", version: "1.0.0" },
+                capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-wire", session_epoch: "ep-w", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+              },
+            });
+          } else if (msg.method === "session.list") {
+            if (msg.params?.cursor === "cur-2") {
+              ws.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [{ session_id: "s-page2", cwd: "/repo", loaded: false, created_at_ms: 0, updated_at_ms: 0 }],
+                },
+              });
+            } else {
+              ws.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [{ session_id: "s-wire", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 }],
+                  next_cursor: "cur-2",
+                },
+              });
+            }
+          } else if (msg.method === "ui.attach") {
+            if (attachShouldFail) {
+              ws.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "denied", data: { code: "denied" } },
+              });
+            } else {
+              ws.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  session_id: "s-wire",
+                  session_epoch: "ep-w",
+                  responder: true,
+                  takeover: [],
+                  snapshot: {
+                    widgets: [
+                      { id: "w1", slot: "above-editor", order: 1, node: "Widget 1" },
+                      { id: "w2", slot: "below-editor", order: 2, node: "Widget 2" },
+                    ],
+                    statuses: [
+                      { id: "st1", align: "left", order: 1, node: "L1" },
+                      { id: "st2", align: "right", order: 2, node: "R2" },
+                    ],
+                    working: { label: "Indexing", detail: "42 files", background: false },
+                    editor_config: { placeholder: "Custom placeholder", busy_placeholder: "Busy…" },
+                    editor_hint: "Press Tab to complete",
+                    editor_state: { text: "draft text", cursor: 10, revision: 1 },
+                    flags: { safe_mode: true },
+                    overlays: [],
+                  },
+                },
+              });
+            }
+          } else if (msg.method === "events.subscribe") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-w", seq: 1 } });
+          } else if (msg.method === "session.list_items" || msg.method === "llm.list_models" || msg.method === "commands.list" || msg.method === "ui.list_markdown_presenters" || msg.method === "permissions.list") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+          } else if (msg.method === "permissions.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { preset: "auto", label: "AUTO", partial: false } });
+          } else if (msg.method === "status.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } });
+          } else if (msg.method === "theme.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { appearance: "dark", revision: 1, styles: {} } });
+          } else if (msg.method === "session.load") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: msg.params.session_id, session_epoch: "ep-w2", cwd: "/repo", loaded: true, created_at_ms: 2, updated_at_ms: 2 } });
+          } else {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: {} });
+          }
+        }
+      }, 5);
+
+      await Bun.sleep(60);
+
+      // Snapshot fields applied cleanly
+      expect(store.protocolVersion()).toBe("3.0");
+      expect(store.uiResponder()).toBe(true);
+      expect(store.widgets().map((w) => w.id)).toEqual(["w1", "w2"]);
+      expect(store.statusSegments().map((s) => s.id)).toEqual(["st1", "st2"]);
+      expect(store.workingLabel()).toBe("Indexing");
+      expect(store.workingDetail()).toBe("42 files");
+      expect(store.editorConfig()?.placeholder).toBe("Custom placeholder");
+      expect(store.editorHint()).toBe("Press Tab to complete");
+      expect(store.editorState()?.text).toBe("draft text");
+      expect(store.flags()).toEqual({ safe_mode: true });
+
+      // Session pagination beyond 50
+      expect(store.hasMoreSessions()).toBe(true);
+      await store.loadMoreSessions();
+      expect(store.sessions().map((s) => s.session_id)).toEqual(["s-wire", "s-page2"]);
+      expect(store.hasMoreSessions()).toBe(false);
+
+      // ui.editor_state, ui.set_editor, ui.editor_hint, ui.editor_config, ui/keymap-changed
+      ws.emit({ jsonrpc: "2.0", method: "ui.editor_hint", params: { session_id: "s-wire", text: "New hint" } });
+      ws.emit({ jsonrpc: "2.0", method: "ui.editor_config", params: { session_id: "s-wire", placeholder: "Updated PH" } });
+      ws.emit({ jsonrpc: "2.0", method: "ui.set_editor", params: { session_id: "s-wire", text: "prefix", prepend: true } });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "ui/keymap-changed", session_id: "s-wire", session_epoch: "ep-w", seq: 2, data: { context: "overlay", key: "esc" } },
+      });
+      await Bun.sleep(10);
+      expect(store.editorHint()).toBe("New hint");
+      expect(store.editorConfig()?.placeholder).toBe("Updated PH");
+      expect(store.editorState()?.text).toBe("prefix\n\ndraft text");
+      expect(store.keymapRevision()).toBe(1);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.editor_state",
+        params: { session_id: "s-wire", text: "authoritative", cursor: 13, revision: 9 },
+      });
+      await Bun.sleep(10);
+      expect(store.editorState()?.text).toBe("authoritative");
+      expect(store.editorState()?.revision).toBe(9);
+
+      // RPC 3.0: ui.select + ui.select.update + ui.select.close
+      ws.emit({
+        jsonrpc: "2.0",
+        id: 88,
+        method: "ui.select",
+        params: { session_id: "s-wire", select_id: "sel-upd", title: "Pick", items: [{ label: "One" }] },
+      });
+      await Bun.sleep(10);
+      expect(store.pendingDialogs().length).toBe(1);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.select.update",
+        params: { select_id: "sel-upd", items: [{ label: "Updated A" }, { label: "Updated B" }] },
+      });
+      await Bun.sleep(10);
+      const selDialog = store.pendingDialogs()[0];
+      expect(selDialog?.kind === "select" ? selDialog.params.items.map((i) => i.label) : []).toEqual([
+        "Updated A",
+        "Updated B",
+      ]);
+
+      ws.emit({ jsonrpc: "2.0", method: "ui.select.close", params: { select_id: "sel-upd" } });
+      await Bun.sleep(10);
+      expect(store.pendingDialogs().length).toBe(0);
+
+      // RPC 3.1 compatibility: ui/component-updated, ui/select-updated, ui/select-closed, widget_id, status_id
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui/component-updated",
+        params: {
+          session_id: "s-wire",
+          component: "widget:w1",
+          payload: { session_id: "s-wire", widget_id: "w1", slot: "above-editor", order: 1, node: "Widget 1 v3.1" },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui/component-updated",
+        params: {
+          session_id: "s-wire",
+          component: "status",
+          payload: { session_id: "s-wire", status_id: "st2", align: "right", order: 2, node: "R2 v3.1" },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        id: 89,
+        method: "ui.select",
+        params: { session_id: "s-wire", select_id: "sel-31", title: "Pick 3.1", items: [{ label: "Old" }] },
+      });
+      await Bun.sleep(10);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui/select-updated",
+        params: { select_id: "sel-31", items: [{ label: "New 3.1" }] },
+      });
+      await Bun.sleep(10);
+      expect(store.widgets().find((w) => w.widget_id === "w1")?.node).toBe("Widget 1 v3.1");
+      expect(store.statusSegments().find((s) => s.status_id === "st2")?.node).toBe("R2 v3.1");
+      expect(
+        store.pendingDialogs()[0]?.kind === "select"
+          ? store.pendingDialogs()[0]!.params.items.map((i) => i.label)
+          : [],
+      ).toEqual(["New 3.1"]);
+      ws.emit({ jsonrpc: "2.0", method: "ui/select-closed", params: { select_id: "sel-31" } });
+      await Bun.sleep(10);
+      expect(store.pendingDialogs().length).toBe(0);
+
+      // Disconnect clears uiResponder and all stale surfaces
+      ws.emit({ jsonrpc: "2.0", method: "ui.overlay", params: { session_id: "s-wire", title: "Ov", open: true, node: "hi" } });
+      await Bun.sleep(10);
+      expect(store.overlay()).not.toBeNull();
+      // Trigger disconnect via WebSocket close
+      (ws as any).listeners.get("close")?.forEach((fn: any) => fn({ code: 1006, reason: "drop" }));
+      await Bun.sleep(10);
+      expect(store.uiResponder()).toBe(false);
+      expect(store.widgets().length).toBe(0);
+      expect(store.statusSegments().length).toBe(0);
+      expect(store.overlay()).toBeNull();
+      expect(store.workingLabel()).toBeNull();
+      expect(store.workingDetail()).toBeNull();
+      expect(store.pendingDialogs().length).toBe(0);
+      expect(store.pendingApprovals().length).toBe(0);
+
+      // Reconnect where ui.attach fails -> uiResponder stays false
+      attachShouldFail = true;
+      store.reconnect();
+      await Bun.sleep(10);
+      ws.emitOpen();
+      await Bun.sleep(50);
+      clearInterval(responder);
+      expect(store.uiResponder()).toBe(false);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("normalizes RPC 3.0 & 3.1 timeline/event/session variants, generation guards, and disconnect protocol retention", async () => {
+    // 1. Timeline reducer: 3.0 "thinking" delta, call_id, persist-failed, string & object TurnCompleted errors
+    const timeline: TimelineEntry[] = [];
+    applyTimelineEvent(timeline, { type: "turn/started", seq: 1, turn_id: "t30", data: {} });
+    applyTimelineEvent(timeline, {
+      type: "item/started",
+      seq: 2,
+      turn_id: "t30",
+      data: { turn_id: "t30", item_id: "m30", item: { type: "assistant_message", message: { role: "assistant" } } },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 3,
+      turn_id: "t30",
+      data: { turn_id: "t30", item_id: "m30", kind: "thinking", delta: "considering...", byte_offset: 0 },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 4,
+      turn_id: "t30",
+      data: {
+        turn_id: "t30",
+        item_id: "m30",
+        kind: "tool_arguments",
+        call_id: "c30",
+        name: "bash",
+        delta: '{"cmd":"ls"}',
+        byte_offset: 0,
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 5,
+      turn_id: "t30",
+      data: {
+        turn_id: "t30",
+        item_id: "m30",
+        kind: "tool_output",
+        call_id: "c30",
+        delta: "partial out",
+        byte_offset: 0,
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/completed",
+      seq: 6,
+      turn_id: "t30",
+      data: {
+        turn_id: "t30",
+        item_id: "m30",
+        item: { type: "tool_call", call_id: "c30", name: "bash", result_status: "persist-failed" },
+        status: "persist-failed",
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "turn/completed",
+      seq: 7,
+      turn_id: "t30",
+      data: { turn_id: "t30", status: "failed", error: "RPC 3.0 string error" },
+    });
+    applyTimelineEvent(timeline, {
+      type: "turn/completed",
+      seq: 8,
+      turn_id: "t31",
+      data: { turn_id: "t31", status: "failed", error: { message: "RPC 3.1 object error" } },
+    });
+
+    const msgEntry = timeline.find((e) => e.id === "m30");
+    expect(msgEntry?.kind).toBe("assistant");
+    if (msgEntry?.kind === "assistant") {
+      expect(msgEntry.blocks.find((b) => b.type === "reasoning")?.text).toBe("considering...");
+      const tc = msgEntry.blocks.find((b) => b.type === "tool_call");
+      expect(tc?.type === "tool_call" ? tc.toolCallId : "").toBe("c30");
+      expect(tc?.type === "tool_call" ? tc.status : "").toBe("error");
+      expect(tc?.type === "tool_call" ? tc.resultStatus : "").toBe("persist-failed");
+      expect(tc?.type === "tool_call" ? tc.isError : false).toBe(true);
+    }
+    const notices = timeline.filter((e) => e.kind === "notice");
+    expect(notices.map((n) => (n.kind === "notice" ? n.text : ""))).toEqual([
+      "RPC 3.0 string error",
+      "RPC 3.1 object error",
+    ]);
+
+    // 2. Store: 3.0 created_at/updated_at, "notice" + "host/notice", session/changed id vs session_id,
+    //    refreshSessions generation guard vs stale loadMoreSessions, eager transient UI clear on switch,
+    //    and lastKnownProtocolVersion persistence across 4001.
+    let resolveLoadMore!: (v: unknown) => void;
+    let sessionListCalls = 0;
+
+    class MockWs {
+      static OPEN = 1;
+      readyState = 1;
+      listeners = new Map<string, Set<(ev: any) => void>>();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        this.listeners.get(type)?.delete(fn);
+      }
+      send(raw: string) {
+        const req = JSON.parse(raw);
+        if (!req.method) return;
+        let result: unknown = {};
+        if (req.method === "initialize") {
+          result = {
+            protocol_version: "3.0",
+            server: { name: "mare", version: "1.0.2" },
+            capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+            session: {
+              session_id: "s-init",
+              session_epoch: "ep-init",
+              name: "Initial 3.0",
+              cwd: "/repo",
+              loaded: true,
+              created_at: 1_700_000_000_000,
+              updated_at: 1_700_000_123_000,
+            },
+          };
+        } else if (req.method === "session.list") {
+          sessionListCalls += 1;
+          if (req.params?.cursor === "cur-page-1") {
+            // Delay page 2 so refreshSessions overtakes it
+            void new Promise((resolve) => {
+              resolveLoadMore = resolve;
+            }).then((delayed) => {
+              this.emit({ jsonrpc: "2.0", id: req.id, result: delayed });
+            });
+            return;
+          }
+          result = {
+            data: [
+              {
+                session_id: "s-init",
+                name: "Initial 3.0",
+                cwd: "/repo",
+                loaded: true,
+                created_at: 1_700_000_000_000,
+                updated_at: 1_700_000_123_000,
+              },
+              {
+                session_id: "s-other",
+                name: "Other",
+                cwd: "/repo",
+                loaded: true,
+                created_at_ms: 1_700_000_000_000,
+                updated_at_ms: 1_700_000_200_000,
+              },
+            ],
+            next_cursor: sessionListCalls === 1 ? "cur-page-1" : null,
+          };
+        } else if (req.method === "session.load" || req.method === "session.switch") {
+          const sid = req.params?.session_id ?? "s-init";
+          result = { session_id: sid, session_epoch: "ep-sw", name: sid, cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 };
+        } else if (req.method === "events.subscribe") {
+          result = { mode: "live", session_epoch: "ep1", seq: 1 };
+        } else if (req.method === "status.get") {
+          result = { state: "idle", message: "", cwd: "/repo", seq: 1 };
+        } else if (req.method === "theme.get") {
+          result = { appearance: "dark", revision: 1, styles: {} };
+        } else if (req.method === "ui.attach") {
+          result = { responder: true, snapshot: { flags: { web_v2: true } } };
+        } else {
+          result = { data: [] };
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: req.id, result }));
+      }
+      close() {}
+      emitOpen() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(payload: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(payload) }));
+      }
+    }
+
+    let ws!: MockWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new MockWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(40);
+
+      // 3.0 SessionSummary normalization
+      expect(store.sessions().find((s) => s.session_id === "s-init")?.updated_at_ms).toBe(1_700_000_123_000);
+      expect(store.lastKnownProtocolVersion()).toBe("3.0");
+      expect(store.flags().web_v2).toBe(true);
+
+      // Generation guard: start loadMoreSessions, then trigger refreshSessions before it resolves
+      const loadMorePromise = store.loadMoreSessions();
+      await Bun.sleep(5);
+      await store.refreshSessions();
+      resolveLoadMore({
+        data: [
+          { session_id: "s-stale", name: "Stale", cwd: "/repo", loaded: false, created_at_ms: 1, updated_at_ms: 1 },
+        ],
+        next_cursor: "stale-cursor",
+      });
+      await loadMorePromise;
+      expect(store.sessions().some((s) => s.session_id === "s-stale")).toBe(false);
+
+      // Both 3.0 "notice" and 3.1 "host/notice" produce toasts
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "notice", seq: 2, session_id: "s-init", data: { level: "info", text: "v3.0 notice" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "host/notice", seq: 3, session_id: "s-init", data: { level: "warning", text: "v3.1 notice" } },
+      });
+      await Bun.sleep(10);
+      expect(store.toasts().some((t) => t.text === "v3.0 notice")).toBe(true);
+      expect(store.toasts().some((t) => t.text === "v3.1 notice")).toBe(true);
+
+      // Eagerly clear transient UI surfaces on switchSession
+      ws.emit({ jsonrpc: "2.0", method: "ui.overlay", params: { session_id: "s-init", title: "Old", open: true, node: "x" } });
+      await Bun.sleep(10);
+      expect(store.overlay()?.open).toBe(true);
+      await store.switchSession("s-other");
+      expect(store.overlay()).toBeNull();
+
+      // 4001 close retains lastKnownProtocolVersion while resetting protocolVersion
+      (ws as any).listeners.get("close")?.forEach((fn: any) => fn({ code: 4001, reason: "auth" }));
+      await Bun.sleep(10);
+      expect(store.protocolVersion()).toBeNull();
+      expect(store.lastKnownProtocolVersion()).toBe("3.0");
+
+      store.stop();
+      expect(store.lastKnownProtocolVersion()).toBeNull();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("handles multi-chunk RPC 3.0 byte_offset > 0 deltas and BaselineActiveBlock.byte_offset", () => {
+    const entries = buildTimelineFromBaseline([], [
+      {
+        item_id: "m-base",
+        item: { type: "assistant_message", message: { role: "assistant" } },
+        content: [
+          { kind: "thinking", text: "Plan", byte_offset: 4 },
+          { kind: "text", text: "Hello ", byte_offset: 6 },
+        ],
+      },
+      {
+        item_id: "tc-base",
+        item: { type: "tool_call", call_id: "c-base", name: "bash" },
+        content: [{ kind: "tool_output", text: "line1\n", byte_offset: 6 }],
+      },
+    ]);
+
+    // Multi-chunk 3.0 deltas using `byte_offset` instead of `offset`
+    const r1 = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 1,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m-base", kind: "thinking", delta: " ok", byte_offset: 4 },
+    });
+    const r2 = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 2,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m-base", kind: "text", delta: "world", byte_offset: 6 },
+    });
+    const r3 = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 3,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m-base", kind: "text", delta: "!", byte_offset: 11 },
+    });
+    const r4 = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 4,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "tc-base", kind: "tool_output", call_id: "c-base", delta: "line2", byte_offset: 6 },
+    });
+
+    expect(r1.offsetMismatch).toBe(false);
+    expect(r2.offsetMismatch).toBe(false);
+    expect(r3.offsetMismatch).toBe(false);
+    expect(r4.offsetMismatch).toBe(false);
+
+    const msg = entries.find((e) => e.id === "m-base");
+    expect(msg?.kind).toBe("assistant");
+    if (msg?.kind === "assistant") {
+      expect(msg.blocks.find((b) => b.type === "reasoning")?.text).toBe("Plan ok");
+      expect(msg.blocks.find((b) => b.type === "text")?.text).toBe("Hello world!");
+    }
+    const tc = entries.find((e) => e.id === "tc-base");
+    expect(tc?.kind).toBe("tool_call");
+    if (tc?.kind === "tool_call") {
+      expect(tc.tool.output).toBe("line1\nline2");
+      expect(tc.tool.outputByteOffset).toBe(11);
+    }
+  });
+
+  test("applyTimelineEventImmutable clones non-trailing matching block and tool_call falling back to itemId", () => {
+    const toolBlock = {
+      type: "tool_call" as const,
+      toolCallId: "tc-only-item-id",
+      name: "bash",
+      argumentsText: "{}",
+      status: "running" as const,
+      output: "",
+      outputByteOffset: 0,
+    };
+    const textBlock = { type: "text" as const, text: "Hello", byteOffset: 5 };
+    const initial: TimelineEntry[] = [
+      {
+        kind: "assistant",
+        id: "a-nontrail",
+        streaming: true,
+        blocks: [textBlock, toolBlock],
+      },
+    ];
+
+    // Non-trailing text block delta must clone blocks[0] without mutating previous snapshot
+    const rText = applyTimelineEventImmutable(initial, {
+      type: "item/delta",
+      seq: 1,
+      data: { item_id: "a-nontrail", kind: "text", delta: "!", offset: 5 },
+    });
+    const nextA = rText.next[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    expect(nextA.blocks[0]).not.toBe(textBlock);
+    expect(nextA.blocks[1]).toBe(toolBlock);
+    expect((nextA.blocks[0] as { text: string }).text).toBe("Hello!");
+    expect(textBlock.text).toBe("Hello");
+
+    // item/completed tool_call with no tool_call_id/call_id (falls back to item_id) must clone toolBlock
+    const rComp = applyTimelineEventImmutable(rText.next, {
+      type: "item/completed",
+      seq: 2,
+      data: {
+        item_id: "tc-only-item-id",
+        status: "completed",
+        item: {
+          type: "tool_call",
+          name: "bash",
+          message: { role: "tool_result", content: [{ type: "text", text: "done" }] },
+        },
+      },
+    });
+    const compA = rComp.next[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    expect(compA.blocks[1]).not.toBe(toolBlock);
+    expect((compA.blocks[1] as { status: string }).status).toBe("completed");
+    expect(toolBlock.status).toBe("running");
+  });
+
+  class ScriptedStoreWs implements WebSocketLike {
+    readyState = 1;
+    sent: any[] = [];
+    onSend?: (msg: any) => void;
+    private listeners: MockListenerMap = new Map();
+    addEventListener(type: string, fn: (ev: any) => void) {
+      addMockListener(this.listeners, type, fn);
+    }
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      removeMockListener(this.listeners, type, fn);
+    }
+    send(data: string) {
+      const msg = JSON.parse(data);
+      this.sent.push(msg);
+      this.onSend?.(msg);
+    }
+    close(code?: number, reason?: string) {
+      this.readyState = 3;
+      this.listeners.get("close")?.forEach((fn) => fn({ code: code ?? 1000, reason: reason ?? "" }));
+    }
+    open() {
+      this.listeners.get("open")?.forEach((fn) => fn({}));
+    }
+    emit(msg: unknown) {
+      const data = JSON.stringify(msg);
+      this.listeners.get("message")?.forEach((fn) => fn({ data }));
+    }
+  }
+
+  test("attachSessionUi failure cancels pending callbacks on a still-open connection", async () => {
+    const ws = new ScriptedStoreWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    let rawAborted = false;
+    store.rpc.onCallback("ui.custom_test", (_params, { signal }) => {
+      return new Promise((resolve) => {
+        signal.addEventListener("abort", () => {
+          rawAborted = true;
+          resolve({ cancelled: true });
+        });
+      });
+    });
+
+    const attachDeferred: Array<(ok: boolean) => void> = [];
+    ws.onSend = (msg) => {
+      if (msg.method === "initialize") {
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.0.0" },
+              capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "ui.attach") {
+        attachDeferred.push((ok) => {
+          if (ok) {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } } });
+          } else {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "attach failed" } });
+          }
+        });
+        return;
+      }
+      if (msg.method === "events.subscribe") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep1", seq: 1 } }));
+        return;
+      }
+      if (msg.method === "status.get") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } }));
+        return;
+      }
+      if (msg.method === "theme.get") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { appearance: "dark", revision: 1, styles: {} } }));
+        return;
+      }
+      queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+    };
+
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(25);
+    expect(attachDeferred.length).toBe(1);
+
+    // Interleave pending callbacks while ui.attach is still in flight on the live socket.
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 801,
+      method: "approval.request",
+      params: { kind: "tool", cwd: "/repo", tool: "bash", command: "ls" },
+    });
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 802,
+      method: "ui.confirm",
+      params: { title: "Confirm", prompt: "Continue?" },
+    });
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 803,
+      method: "ui.custom_test",
+      params: {},
+    });
+    await Bun.sleep(10);
+    expect(store.pendingApprovals().length).toBe(1);
+    expect(store.pendingDialogs().length).toBe(1);
+
+    // Fail ui.attach -> connection stays open, UI clears, and all pending callbacks settle/abort.
+    attachDeferred[0]!(false);
+    await Bun.sleep(25);
+
+    expect(store.connectionState()).toBe("connected");
+    expect(store.uiResponder()).toBe(false);
+    expect(store.pendingApprovals()).toEqual([]);
+    expect(store.pendingDialogs()).toEqual([]);
+    expect(rawAborted).toBe(true);
+    expect(ws.sent.find((m) => m.id === 801)?.result).toEqual({ decision: "deny", reason: "cancelled" });
+    expect(ws.sent.find((m) => m.id === 802)?.result).toEqual({ confirmed: null });
+
+    store.stop();
+  });
+
+  test("clears and isolates subagents across session switches, failed subagent.list, and disconnects", async () => {
+    const ws = new ScriptedStoreWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    let s1SubagentsDelayResolve: (() => void) | null = null;
+    let failS2Subagents = false;
+
+    ws.onSend = (msg) => {
+      if (msg.method === "initialize") {
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.0.0" },
+              capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "session.load") {
+        const sid = (msg.params as { session_id: string }).session_id;
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 2 },
+          });
+        });
+        return;
+      }
+      if (msg.method === "subagent.list") {
+        const sid = (msg.params as { session_id: string }).session_id;
+        if (sid === "s1" && s1SubagentsDelayResolve) {
+          const resolveDelay = s1SubagentsDelayResolve;
+          s1SubagentsDelayResolve = null;
+          setTimeout(() => {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ subagent_id: "sa-stale", status: "running", name: "Stale worker" }] },
+            });
+            resolveDelay();
+          }, 30);
+          return;
+        }
+        if (sid === "s2" && failS2Subagents) {
+          queueMicrotask(() => {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "subagent.list unsupported" } });
+          });
+          return;
+        }
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              data: sid === "s1" ? [{ subagent_id: "sa-1", status: "running", name: "Worker 1" }] : [],
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "ui.attach") {
+        const sid = (msg.params as { session_id: string }).session_id;
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { session_id: sid, session_epoch: `ep-${sid}`, responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } },
+          });
+        });
+        return;
+      }
+      if (msg.method === "events.subscribe") {
+        const sid = (msg.params as { session_id: string }).session_id;
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: `ep-${sid}`, seq: 1 } }));
+        return;
+      }
+      if (msg.method === "status.get") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } }));
+        return;
+      }
+      if (msg.method === "theme.get") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { appearance: "dark", revision: 1, styles: {} } }));
+        return;
+      }
+      queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+    };
+
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(40);
+    expect(store.subagents().map((s) => s.subagent_id)).toEqual(["sa-1"]);
+
+    // Kick off a slow s1 subagent.list, then switch to s2 where subagent.list fails -> must clear to [] and ignore late s1 response
+    let delayedResolved!: Promise<void>;
+    delayedResolved = new Promise((r) => {
+      s1SubagentsDelayResolve = r;
+    });
+    void store.refreshSubagents("s1");
+    failS2Subagents = true;
+    await store.switchSession("s2");
+    await Bun.sleep(20);
+    expect(store.subagents()).toEqual([]);
+    await delayedResolved;
+    await Bun.sleep(10);
+    expect(store.subagents()).toEqual([]);
+
+    // Repopulate on s1 and verify disconnect clears subagents
+    failS2Subagents = false;
+    await store.switchSession("s1");
+    await Bun.sleep(30);
+    expect(store.subagents().map((s) => s.subagent_id)).toEqual(["sa-1"]);
+
+    ws.close(1006, "drop");
+    await Bun.sleep(20);
+    expect(store.subagents()).toEqual([]);
+
+    store.stop();
+  });
+
+  test("paginates session.list_items with stale_session retry, replays buffered events, and recovers live mode across pages", async () => {
+    class PagedWs {
+      static OPEN = 1;
+      readyState = 1;
+      sent: any[] = [];
+      listItemsCalls: Array<{ sid: string; cursor?: string; limit?: number }> = [];
+      private listeners: MockListenerMap = new Map();
+      private staleOnce = true;
+
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        if (!msg.method) return;
+
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "session.list_items", "session.load", "events.subscribe", "ui.attach"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-snap", session_epoch: "ep-s", name: "Snap", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-snap", name: "Snap", cwd: "/repo", loaded: true, updated_at_ms: 10 },
+                  { session_id: "s-live", name: "Live", cwd: "/repo", loaded: false, updated_at_ms: 20 },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params.session_id;
+          if (sid === "s-snap") {
+            queueMicrotask(() => {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-s", seq: 40 } });
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: { session_id: "s-snap", session_epoch: "ep-s", seq: 40, retained: { state: "idle" }, parts: [] },
+              });
+            });
+          } else {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-s-live", seq: 51 } }),
+            );
+          }
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params.session_id as string;
+          const cursor = msg.params.cursor as string | undefined;
+          const limit = msg.params.limit as number | undefined;
+          this.listItemsCalls.push({ sid, cursor, limit });
+
+          if (sid === "s-snap") {
+            if (cursor === "page-2" && this.staleOnce) {
+              this.staleOnce = false;
+              queueMicrotask(() =>
+                this.emit({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  error: { code: -32000, message: "session changed", data: { code: "stale_session" } },
+                }),
+              );
+              return;
+            }
+            if (!cursor) {
+              // Emit a post-cut event while snapshot fallback is mid-pagination
+              this.emit({
+                jsonrpc: "2.0",
+                method: "event",
+                params: { type: "host/notice", seq: 41, session_id: "s-snap", data: { level: "info", text: "Buffered snap notice" } },
+              });
+              const page1 = Array.from({ length: 22 }, (_, idx) => ({
+                item_id: `snap-u-${idx}`,
+                type: "user_message",
+                message: { role: "user", content: [{ type: "text", text: `Snap item ${idx}` }] },
+              }));
+              queueMicrotask(() =>
+                this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: page1, next_cursor: "page-2" } }),
+              );
+              return;
+            }
+            const page2 = Array.from({ length: 5 }, (_, idx) => ({
+              item_id: `snap-u-${22 + idx}`,
+              type: "user_message",
+              message: { role: "user", content: [{ type: "text", text: `Snap item ${22 + idx}` }] },
+            }));
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: page2, next_cursor: null } }),
+            );
+            return;
+          }
+
+          if (sid === "s-live") {
+            if (!cursor) {
+              // Post-cut notice emitted during live-mode list_items pagination (cutSeq = seq - 1 = 50)
+              this.emit({
+                jsonrpc: "2.0",
+                method: "event",
+                params: { type: "host/notice", seq: 51, session_id: "s-live", data: { level: "info", text: "Buffered live notice" } },
+              });
+              const p1 = Array.from({ length: 24 }, (_, idx) => ({
+                item_id: `live-u-${idx}`,
+                type: "user_message",
+                message: { role: "user", content: [{ type: "text", text: `Live item ${idx}` }] },
+              }));
+              queueMicrotask(() =>
+                this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: p1, next_cursor: "live-p2" } }),
+              );
+              return;
+            }
+            const p2 = [
+              {
+                item_id: "live-u-24",
+                type: "user_message",
+                message: { role: "user", content: [{ type: "text", text: "Live item 24" }] },
+              },
+            ];
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: p2, next_cursor: null } }),
+            );
+            return;
+          }
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: PagedWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new PagedWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(50);
+
+      // Recovered all 27 snapshot-fallback items (>20 default!) with explicit limit: 200 and stale_session retry
+      expect(store.timeline().length).toBe(27);
+      expect(store.timeline()[26]?.kind === "user" && store.timeline()[26].text).toBe("Snap item 26");
+      expect(ws.listItemsCalls[0]?.limit).toBe(200);
+      expect(ws.listItemsCalls.some((c) => c.cursor === "page-2")).toBe(true);
+      expect(store.toasts().some((t) => t.text === "Buffered snap notice")).toBe(true);
+
+      // Switch to live-mode session and verify full pagination (>20) + buffered event replay
+      await store.switchSession("s-live");
+      await Bun.sleep(40);
+      expect(store.timeline().length).toBe(25);
+      expect(store.timeline()[24]?.kind === "user" && store.timeline()[24].text).toBe("Live item 24");
+      expect(store.toasts().some((t) => t.text === "Buffered live notice")).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("rapid switchSession invalidates older session.load, baseline.read, llm.get_model, and usage.get results", async () => {
+    let releaseA: (() => void) | null = null;
+    let releaseABaseline: (() => void) | null = null;
+    let releaseAModel: (() => void) | null = null;
+
+    class RaceWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s0", session_epoch: "ep0", name: "S0", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s0", name: "S0", cwd: "/repo", loaded: true },
+                  { session_id: "sA", name: "SA", cwd: "/repo", loaded: false },
+                  { session_id: "sB", name: "SB", cwd: "/repo", loaded: false },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          if (sid === "sA") {
+            releaseA = () =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { session_id: "sA", session_epoch: "epA", name: "SA", cwd: "/repo", loaded: true },
+              });
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params.session_id;
+          if (sid === "s0") {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep0", seq: 1 } }),
+            );
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: { session_id: "s0", session_epoch: "ep0", seq: 1, baseline_id: "b0", retained: { state: "idle" }, parts: ["entries"] },
+              }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: `ep-${sid}`, seq: 10 } }),
+          );
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          if (msg.params.baseline_id === "b0") {
+            releaseABaseline = () =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [{ type: "message", entry_id: "stale-e", message: { role: "user", content: [{ type: "text", text: "Stale baseline A" }] } }],
+                },
+              });
+            return;
+          }
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data:
+                  sid === "sB"
+                    ? [{ item_id: "b-1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Session B text" }] } }]
+                    : [],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "llm.get_model") {
+          const sid = msg.params.session_id;
+          if (sid === "s0") {
+            releaseAModel = () =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { ref: "stale-model", provider: "x", model_id: "stale", available: true, ready: true, reasoning: false, efforts: [], images: false, defer_loading: false, parameters: [] },
+              });
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { ref: "model-b", provider: "x", model_id: "b", available: true, ready: true, reasoning: false, efforts: [], images: false, defer_loading: false, parameters: [] },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: RaceWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new RaceWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(20);
+
+      // Start switching to sA (stalls on session.load), then rapidly switch to sB
+      const pA = store.switchSession("sA");
+      const pB = store.switchSession("sB");
+      await pB;
+      await Bun.sleep(20);
+      expect(store.activeSession()?.session_id).toBe("sB");
+      expect(store.sessionLoading()).toBe(false);
+      expect(store.timeline().length).toBe(1);
+      expect(store.currentModel()?.ref).toBe("model-b");
+
+      // Release all stale A/0 async completions AFTER sB is live
+      releaseA?.();
+      releaseABaseline?.();
+      releaseAModel?.();
+      await pA;
+      await Bun.sleep(20);
+
+      expect(store.activeSession()?.session_id).toBe("sB");
+      expect(store.sessionLoading()).toBe(false);
+      expect(store.currentModel()?.ref).toBe("model-b");
+      expect(store.timeline().length).toBe(1);
+      expect(store.timeline()[0]?.kind === "user" && store.timeline()[0].text).toBe("Session B text");
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("reconnect prefers previous session over init.session, passes last_seq=0 when !canResume, recovers queue on live, and toasts only if prev fails", async () => {
+    let connCount = 0;
+    let failPrevLoad = false;
+    const sockets: any[] = [];
+
+    class ReconnectOwnerWs {
+      static OPEN = 1;
+      readyState = 1;
+      sent: any[] = [];
+      private listeners: MockListenerMap = new Map();
+      private idx: number;
+      constructor() {
+        this.idx = ++connCount;
+      }
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      drop(code = 1006) {
+        this.readyState = 3;
+        this.listeners.get("close")?.forEach((fn) => fn({ code, reason: "drop" }));
+      }
+      close() {
+        this.readyState = 3;
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        if (!msg.method) return;
+
+        if (msg.method === "initialize") {
+          const initSid = this.idx === 1 ? "s-mine" : "s-other";
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: initSid, session_epoch: `ep-${initSid}`, name: initSid, cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-mine", name: "Mine", cwd: "/repo", loaded: true },
+                  { session_id: "s-other", name: "Other", cwd: "/repo", loaded: true },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          if (sid === "s-mine" && failPrevLoad) {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "gone" } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}-${this.idx}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: `ep-${sid}-${this.idx}`, seq: 7 } }),
+          );
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [{ item_id: `${sid}-1`, type: "user_message", message: { role: "user", content: [{ type: "text", text: `Msg in ${sid}` }] } }],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 1, turn_id: "t1" } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ input_id: "q-rec", lane: "follow_up", text: "Recovered follow up" }] },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => {
+          const sock = new ReconnectOwnerWs();
+          sockets.push(sock);
+          return sock;
+        },
+        reconnect: { backoffBaseMs: 5, backoffMaxMs: 20 },
+      });
+      store.start();
+      await Bun.sleep(0);
+      sockets[0].open();
+      await Bun.sleep(40);
+      expect(store.activeSession()?.session_id).toBe("s-mine");
+      const firstSub = sockets[0].sent.find((m: any) => m.method === "events.subscribe" && m.params?.session_id);
+      expect(firstSub.params.last_seq).toBe(0);
+      expect(store.queue().map((q) => q.text)).toEqual(["Recovered follow up"]);
+
+      // Drop and reconnect when init.session reports s-other: MUST reclaim s-mine quietly via session.load("s-mine")
+      sockets[0].drop(1006);
+      await Bun.sleep(25);
+      expect(sockets.length).toBeGreaterThanOrEqual(2);
+      sockets[1].open();
+      await Bun.sleep(45);
+      expect(store.activeSession()?.session_id).toBe("s-mine");
+      expect(sockets[1].sent.some((m: any) => m.method === "session.load" && m.params?.session_id === "s-mine")).toBe(true);
+      const secondSub = sockets[1].sent.find((m: any) => m.method === "events.subscribe" && m.params?.session_id);
+      expect(secondSub.params.session_id).toBe("s-mine");
+      expect(secondSub.params.last_seq).toBe(0);
+      expect(store.toasts().some((t) => /Previous thread/i.test(t.text))).toBe(false);
+
+      // Drop again when s-mine disappears -> fallback to s-other WITH toast
+      failPrevLoad = true;
+      sockets[1].drop(1006);
+      await Bun.sleep(25);
+      sockets[sockets.length - 1].open();
+      await Bun.sleep(45);
+      expect(store.activeSession()?.session_id).toBe("s-other");
+      expect(store.toasts().some((t) => /Previous thread/i.test(t.text))).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("reuses prompt request_id across transport retry, invalidates on draft edit, and protects queued media in updateQueuedInput", async () => {
+    let failFirstPrompt = true;
+    const promptsSent: any[] = [];
+    const updatesSent: any[] = [];
+
+    class PromptQueueWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-pq", session_epoch: "ep-pq", name: "PQ", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-pq", name: "PQ", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-pq", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          promptsSent.push(msg.params);
+          if (failFirstPrompt) {
+            failFirstPrompt = false;
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "WebSocket closed" } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { queued: true, input_id: `q-${promptsSent.length}` },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          updatesSent.push(msg.params);
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { input_id: msg.params.input_id, lane: msg.params.lane ?? "follow_up", text: "Updated" },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: PromptQueueWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new PromptQueueWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      const att = [{ id: "att-1", kind: "image" as const, name: "pic.png", mime: "image/png", size: 120, data: "QUJD" }];
+      let threw = false;
+      try {
+        await store.sendPrompt("Retry me", "prompt", att);
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+
+      // Immediate retry with identical content reuses request_id
+      await store.sendPrompt("Retry me", "prompt", att);
+      expect(promptsSent.length).toBe(2);
+      expect(promptsSent[0].request_id).toBe(promptsSent[1].request_id);
+
+      // User edits draft -> invalidatePromptRetry forces a brand-new request_id
+      store.invalidatePromptRetry();
+      await store.sendPrompt("Retry me", "prompt", att);
+      expect(promptsSent[2].request_id).not.toBe(promptsSent[1].request_id);
+
+      // Queue item with local attachments supports text editing while preserving image parts
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-pq",
+          data: { items: [{ input_id: "q-2", lane: "follow_up", text: "Retry me", images: [{ mime: "image/png" }] }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+      await store.updateQueuedInput("q-2", { text: "Edited text" });
+      expect(Array.isArray(updatesSent[0]?.input)).toBe(true);
+      expect(updatesSent[0].input).toEqual([
+        { type: "text", text: "Edited text" },
+        { type: "image", mime: "image/png", data: "QUJD" },
+      ]);
+
+      // Queue item from server after reload (images without bytes/path) blocks text overwrite while allowing lane promote
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 3,
+          session_id: "s-pq",
+          data: { items: [{ input_id: "q-srv", lane: "follow_up", text: "Server item", images: [{ mime: "image/png" }] }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await store.updateQueuedInput("q-srv", { lane: "steer" });
+      expect(updatesSent[1]).toEqual({ session_id: "s-pq", input_id: "q-srv", lane: "steer" });
+
+      let blockedTextEdit = false;
+      try {
+        await store.updateQueuedInput("q-srv", { text: "Should reject" });
+      } catch {
+        blockedTextEdit = true;
+      }
+      expect(blockedTextEdit).toBe(true);
+      expect(updatesSent.length).toBe(2);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("bounds repeated baseline.stale recovery retries to MAX_RECOVERY_RETRIES instead of looping forever", async () => {
+    let subscribeCalls = 0;
+
+    class StaleLoopWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-stale", session_epoch: "ep-s", name: "Stale", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-stale", name: "Stale", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe" && msg.params?.session_id === "s-stale") {
+          subscribeCalls += 1;
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-s", seq: 1 } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s-stale",
+                session_epoch: "ep-s",
+                seq: 1,
+                baseline_id: `b-${subscribeCalls}`,
+                retained: { state: "idle" },
+                parts: ["entries"],
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32000, message: "baseline stale", data: { code: "baseline.stale" } },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: StaleLoopWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new StaleLoopWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(100);
+
+      // Initial subscribe (1) + MAX_RECOVERY_RETRIES (3) = 4 total session subscribes, then halts cleanly
+      expect(subscribeCalls).toBe(4);
+      expect(store.syncState()).toBe("error");
+      expect(store.toasts().some((t) => /repeated retries/i.test(t.text))).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("resets hydratingSnapshot across superseded snapshot + switchSession so agent.list_queue stays unlocked", async () => {
+    const queueCalls: string[] = [];
+    let pendingBaselineReadMsgId: any = null;
+
+    class SupersededSnapWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-1", session_epoch: "ep-1", name: "One", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-1", name: "One", cwd: "/repo", loaded: true },
+                  { session_id: "s-2", name: "Two", cwd: "/repo", loaded: false },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params?.session_id;
+          queueMicrotask(() => {
+            if (sid === "s-1") {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-1", seq: 1 } });
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: {
+                  session_id: "s-1",
+                  session_epoch: "ep-1",
+                  seq: 1,
+                  baseline_id: "b-1",
+                  retained: { state: "idle" },
+                  parts: ["entries"],
+                },
+              });
+            } else if (sid === "s-2") {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-2", seq: 5 } });
+            } else {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", seq: 0 } });
+            }
+          });
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          // Intentionally hang s-1 baseline read so handleSnapshot is mid-flight when switchSession fires
+          pendingBaselineReadMsgId = msg.id;
+          return;
+        }
+        if (msg.method === "session.load") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s-2", session_epoch: "ep-2", name: "Two", cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          const sid = msg.params?.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: sid === "s-2" ? { busy: true, queued: 1 } : { busy: false, queued: 0 },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          queueCalls.push(msg.params?.session_id);
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: [{ input_id: "q-s2", lane: "follow_up", text: "Hydrated queued message" }],
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: SupersededSnapWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new SupersededSnapWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(25);
+      expect(pendingBaselineReadMsgId).not.toBeNull();
+
+      await store.switchSession("s-2");
+      await Bun.sleep(25);
+      expect(queueCalls).toContain("s-2");
+      expect(store.queue().map((q) => q.text)).toEqual(["Hydrated queued message"]);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("ignores mismatched snapshots while switching, merges active_items in baseline-less fallback, and marks syncState error on subscribe/stale failure", async () => {
+    let subscribeFailMode: "none" | "reject" | "stale_items" = "none";
+    let releaseSessionLoad: (() => void) | null = null;
+    let s2ActiveSnapshotPending = true;
+
+    class SnapFallbackWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-one", session_epoch: "ep-1", name: "One", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ session_id: "s-one", name: "One", cwd: "/repo", loaded: true }], next_cursor: null },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          releaseSessionLoad = () =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s-two", session_epoch: "ep-2", name: "Two", cwd: "/repo", loaded: true },
+            });
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params?.session_id;
+          if (!sid) {
+            queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live" } }));
+            return;
+          }
+          if (subscribeFailMode === "reject") {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "subscribe failed" } }),
+            );
+            return;
+          }
+          if (sid === "s-two" && s2ActiveSnapshotPending) {
+            s2ActiveSnapshotPending = false;
+            queueMicrotask(() => {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-2", seq: 4 } });
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: {
+                  session_id: "s-two",
+                  session_epoch: "ep-2",
+                  seq: 4,
+                  retained: {
+                    state: "running",
+                    active_items: [
+                      {
+                        item_id: "a-stream",
+                        item: { type: "assistant_message" },
+                        content: [{ kind: "text", text: "In-flight answer" }],
+                      },
+                    ],
+                  },
+                },
+              });
+            });
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-2", seq: 5 } }),
+          );
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          if (subscribeFailMode === "stale_items") {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "stale session", data: { code: "stale_session" } },
+              }),
+            );
+            return;
+          }
+          const sid = msg.params?.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data:
+                  sid === "s-two"
+                    ? [{ item_id: "u-2", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Committed question" }] } }]
+                    : [{ item_id: "u-1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Session one" }] } }],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: SnapFallbackWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new SnapFallbackWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(25);
+      expect(store.timeline().length).toBe(1);
+
+      // Start switchSession("s-two") while load is in flight; outgoing/anonymous snapshot must be ignored
+      const switchPromise = store.switchSession("s-two");
+      await Bun.sleep(5);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "snapshot",
+        params: { session_id: "s-one", session_epoch: "ep-1", seq: 9, retained: { state: "idle" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "snapshot",
+        params: { session_epoch: "ep-1", seq: 10, retained: { state: "idle" } },
+      });
+      await Bun.sleep(10);
+      expect(store.syncState()).toBe("live");
+
+      releaseSessionLoad?.();
+      await switchPromise;
+      await Bun.sleep(30);
+      // Baseline-less fallback merged both committed user message and active_items streaming assistant entry
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Committed question")).toBe(true);
+      expect(
+        store.timeline().some((e) => e.kind === "assistant" && e.blocks.some((b) => b.type === "text" && b.text === "In-flight answer")),
+      ).toBe(true);
+
+      // events.subscribe failure transitions syncState to "error"
+      subscribeFailMode = "reject";
+      ws.emit({ jsonrpc: "2.0", method: "stream.failed", params: { error: "drop" } });
+      await Bun.sleep(20);
+      expect(store.syncState()).toBe("error");
+
+      // Exhausted stale_session pagination retries also transitions syncState to "error"
+      subscribeFailMode = "stale_items";
+      ws.emit({ jsonrpc: "2.0", method: "stream.failed", params: { error: "stale" } });
+      await Bun.sleep(35);
+      expect(store.syncState()).toBe("error");
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("local queue attachment enrichment works regardless of queue/changed ordering and avoids duplicating <attached_file>", async () => {
+    const updatesSent: any[] = [];
+    let releasePrompt: (() => void) | null = null;
+
+    class QueueRaceWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-qr", session_epoch: "ep-qr", name: "Race", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-qr", name: "Race", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-qr", seq: 1 } }));
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          releasePrompt = () =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { status: "queued", input_id: msg.params?.input && typeof msg.params.input !== "string" && msg.params.input[0]?.text === "Race img" ? "q-race" : "q-txt" } });
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          updatesSent.push(msg.params);
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { input_id: msg.params.input_id, lane: "follow_up", text: "Updated" } }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: QueueRaceWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new QueueRaceWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(25);
+
+      const imgAtt = [{ id: "att-r", kind: "image" as const, name: "pic.png", mime: "image/png", size: 90, data: "QUJD" }];
+      const p1 = store.sendPrompt("Race img", "prompt", imgAtt);
+      await Bun.sleep(5);
+      // Server sends queue/changed with byte-less image stub BEFORE agent.prompt RPC returns
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-qr",
+          data: { items: [{ input_id: "q-race", lane: "follow_up", text: "Race img", images: [{ mime: "image/png", size: 90 }] }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+
+      releasePrompt?.();
+      await p1;
+      expect(store.queue()[0]?.images?.[0]?.data).toBe("QUJD");
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // Inline <attached_file> block is not duplicated when editing queued item text
+      const txtAtt = [{ id: "att-t", kind: "file" as const, name: "notes.txt", mime: "text/plain", size: 5, textContent: "hello" }];
+      const p2 = store.sendPrompt("Inspect", "prompt", txtAtt);
+      await Bun.sleep(5);
+      releasePrompt?.();
+      await p2;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 3,
+          session_id: "s-qr",
+          data: {
+            items: [
+              {
+                input_id: "q-txt",
+                lane: "follow_up",
+                text: 'Inspect\n<attached_file name="notes.txt">\nhello\n</attached_file>',
+              },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(10);
+      await store.updateQueuedInput("q-txt", {
+        text: 'Updated\n<attached_file name="notes.txt">\nhello\n</attached_file>',
+      });
+      const updated = updatesSent[0]?.input;
+      const serialized = typeof updated === "string" ? updated : JSON.stringify(updated);
+      const matches = serialized.match(/<attached_file name=\\?"notes\.txt\\?">/g) ?? [];
+      expect(matches.length).toBe(1);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("fetchSubagentDetail queries desc + reverses order, retryKey separates steer vs prompt, and presentation cache uses single-entry LRU eviction (#19)", async () => {
+    const sent: any[] = [];
+    let failSend = true;
+
+    class DetailAndCacheWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-dc", session_epoch: "ep-dc", name: "Main", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-dc", name: "Main", cwd: "/repo", loaded: true },
+                  { session_id: "sub-1", parent_session_id: "s-dc", name: "Child", cwd: "/repo", loaded: false },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { mode: "snapshot", session_epoch: "ep-dc", seq: 1 },
+            }),
+          );
+          if (msg.params?.session_id === "s-dc") {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: { session_id: "s-dc", session_epoch: "ep-dc", seq: 1, retained: { state: "running" } },
+              }),
+            );
+          }
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 0 } }));
+          return;
+        }
+        if (msg.method === "ui.list_markdown_presenters") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ language: "mermaid", preview: true, requires_artifact_images: false, timeout_ms: 1000 }] },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list_items" && msg.params?.session_id === "sub-1") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { item_id: "new-2", type: "assistant_message", message: { role: "assistant", content: [{ type: "text", text: "Newest" }] } },
+                  { item_id: "old-1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Older" }] } },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "agent.steer" || msg.method === "agent.prompt") {
+          if (failSend) {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "timeout", data: { code: "timeout" } } }),
+            );
+          } else {
+            queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { status: "started", input_id: "ok-1" } }));
+          }
+          return;
+        }
+        if (msg.method === "ui.render_markdown") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { document_id: msg.params.document_id, width: 80, lines: ["ok"] },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: DetailAndCacheWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new DetailAndCacheWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+
+      // 1. fetchSubagentDetail uses direction: "desc" and reverses page for chronological ascending display
+      const detail = await store.fetchSubagentDetail("sub-1");
+      const subItemReq = sent.find((m) => m.method === "session.list_items" && m.params?.session_id === "sub-1");
+      expect(subItemReq?.params?.direction).toBe("desc");
+      expect(subItemReq?.params?.limit).toBe(40);
+      expect(detail.items.map((x) => x.item_id)).toEqual(["old-1", "new-2"]);
+
+      // 2. retryKey separates failed agent.steer (when busy) from agent.prompt (after turn finishes)
+      expect(store.busy()).toBe(true);
+      await expect(store.sendPrompt("Steer then prompt", "steer")).rejects.toThrow();
+      ws.emit({ jsonrpc: "2.0", method: "event", params: { type: "turn/completed", seq: 2, session_id: "s-dc", data: {} } });
+      await Bun.sleep(5);
+      expect(store.busy()).toBe(false);
+      failSend = false;
+      await store.sendPrompt("Steer then prompt", "steer");
+      const steerReq = sent.find((m) => m.method === "agent.steer");
+      const promptReq = sent.find((m) => m.method === "agent.prompt");
+      expect(steerReq).toBeDefined();
+      expect(promptReq).toBeDefined();
+      expect(promptReq.params.request_id).not.toBe(steerReq.params.request_id);
+
+      // 3. Issue #19: requesting 201 distinct docs evicts only oldest ("doc-1"), keeping "doc-200" cached
+      const src = "```mermaid\ngraph TD;\n```";
+      for (let i = 1; i <= 200; i++) {
+        await store.requestMarkdownPresentation(`doc-${i}`, src);
+      }
+      const before201 = sent.filter((m) => m.method === "ui.render_markdown").length;
+      expect(before201).toBe(200);
+
+      await store.requestMarkdownPresentation("doc-201", src);
+      expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(201);
+
+      // "doc-200" should still be cached (0 additional RPCs)
+      await store.requestMarkdownPresentation("doc-200", src);
+      expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(201);
+
+      // "doc-1" was evicted at 201 and re-requests
+      await store.requestMarkdownPresentation("doc-1", src);
+      expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(202);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("createSession, forkSession, and deleteSession update pendingSwitchSessionId so new snapshots hydrate while stale snapshots are ignored", async () => {
+    let releaseCreate: (() => void) | null = null;
+    let releaseFork: (() => void) | null = null;
+    let sessionListMode: "initial" | "after_create" | "after_fork" | "after_delete" = "initial";
+
+    class LifecycleSnapWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-orig", session_epoch: "ep-0", name: "Origin", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          const data =
+            sessionListMode === "initial"
+              ? [{ session_id: "s-orig", name: "Origin", cwd: "/repo", loaded: true }]
+              : sessionListMode === "after_create"
+                ? [
+                    { session_id: "s-created", name: "Created", cwd: "/repo", loaded: true },
+                    { session_id: "s-orig", name: "Origin", cwd: "/repo", loaded: false },
+                  ]
+                : sessionListMode === "after_fork"
+                  ? [
+                      { session_id: "s-forked", name: "Forked", cwd: "/repo", loaded: true },
+                      { session_id: "s-created", name: "Created", cwd: "/repo", loaded: false },
+                    ]
+                  : [{ session_id: "s-created", name: "Created", cwd: "/repo", loaded: false }];
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data, next_cursor: null } }));
+          return;
+        }
+        if (msg.method === "session.create") {
+          sessionListMode = "after_create";
+          releaseCreate = () =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s-created", session_epoch: "ep-c", name: "Created", cwd: "/repo", loaded: true },
+            });
+          return;
+        }
+        if (msg.method === "session.fork") {
+          sessionListMode = "after_fork";
+          releaseFork = () =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s-forked", session_epoch: "ep-f", name: "Forked", cwd: "/repo", loaded: true },
+            });
+          return;
+        }
+        if (msg.method === "session.delete") {
+          sessionListMode = "after_delete";
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }));
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params?.session_id;
+          if (!sid) {
+            queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live" } }));
+            return;
+          }
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: `ep-${sid}`, seq: 2 } });
+            // Simulate a late/stale snapshot from outgoing s-orig right before target snapshot arrives
+            if (sid === "s-created" || sid === "s-forked") {
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: {
+                  session_id: "s-orig",
+                  session_epoch: "ep-0",
+                  seq: 99,
+                  retained: {
+                    state: "idle",
+                    active_items: [{ item_id: "stale-orig", item: { type: "assistant_message" }, content: [{ kind: "text", text: "STALE ORIG" }] }],
+                  },
+                },
+              });
+            }
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: sid,
+                session_epoch: `ep-${sid}`,
+                seq: 2,
+                baseline_id: `b-${sid}`,
+                retained: { state: "idle" },
+                parts: ["entries"],
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          const bid = msg.params?.baseline_id;
+          const entries =
+            bid === "b-s-created"
+              ? [{ type: "message", entry_id: "e-c1", message: { role: "user", content: [{ type: "text", text: "Created hello" }] } }]
+              : bid === "b-s-forked"
+                ? [{ type: "message", entry_id: "e-f1", message: { role: "assistant", content: [{ type: "text", text: "Forked branch content" }] } }]
+                : bid === "b-s-created-reload" || bid === "b-s-created"
+                  ? [{ type: "message", entry_id: "e-c1", message: { role: "user", content: [{ type: "text", text: "Created hello" }] } }]
+                  : [{ type: "message", entry_id: "e-o1", message: { role: "user", content: [{ type: "text", text: "Origin message" }] } }];
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: entries, next_cursor: null } }));
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: LifecycleSnapWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new LifecycleSnapWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Origin message")).toBe(true);
+
+      // 1. createSession accepts snapshot for s-created during hydrateSessionState and rejects outgoing s-orig
+      const createP = store.createSession({ name: "Created" });
+      await Bun.sleep(5);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "snapshot",
+        params: {
+          session_id: "s-orig",
+          session_epoch: "ep-0",
+          seq: 5,
+          retained: { state: "idle", active_items: [{ item_id: "x-stale", item: { type: "assistant_message" }, content: [{ kind: "text", text: "STALE" }] }] },
+        },
+      });
+      await Bun.sleep(5);
+      expect(store.timeline().length).toBe(0);
+      releaseCreate?.();
+      await createP;
+      await Bun.sleep(25);
+      expect(store.activeSession()?.session_id).toBe("s-created");
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Created hello")).toBe(true);
+      expect(store.timeline().some((e) => e.kind === "assistant" && JSON.stringify(e).includes("STALE"))).toBe(false);
+
+      // 2. forkSession accepts snapshot for s-forked during hydrateSessionState and rejects outgoing s-orig
+      const forkP = store.forkSession("s-created");
+      await Bun.sleep(5);
+      releaseFork?.();
+      await forkP;
+      await Bun.sleep(25);
+      expect(store.activeSession()?.session_id).toBe("s-forked");
+      expect(
+        store.timeline().some((e) => e.kind === "assistant" && e.blocks.some((b) => b.type === "text" && b.text === "Forked branch content")),
+      ).toBe(true);
+      expect(store.timeline().some((e) => JSON.stringify(e).includes("STALE ORIG"))).toBe(false);
+
+      // 3. deleteSession transitions cleanly to fallback session and accepts its snapshot
+      await store.deleteSession("s-forked");
+      await Bun.sleep(30);
+      expect(store.activeSession()?.session_id).toBe("s-created");
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Created hello")).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("P1-1 & P2-2: blocks editing bare Core queue/changed entries and path-only images, and reconciles safely with queueSyncGen", async () => {
+    const sent: any[] = [];
+    let listQueueMode: "fail" | "empty_images" | "real_image" = "fail";
+    let deferListQueue: (() => void) | null = null;
+    let releasePrompt: (() => void) | null = null;
+
+    class CoreQueueWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "events.subscribe", "agent.get", "agent.list_queue", "agent.prompt", "agent.steer", "agent.update_queued"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-qcore", session_epoch: "ep-qc", name: "CoreQ", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-qcore", name: "CoreQ", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-qc", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 0 } }));
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          const respond = () => {
+            if (listQueueMode === "fail") {
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "unavailable" } });
+            } else if (listQueueMode === "empty_images") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { data: [{ input_id: "q-bare", client_id: "cli-1", lane: "follow_up", text: "Bare text", images: [] }] },
+              });
+            } else {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      input_id: "q-img-path",
+                      lane: "follow_up",
+                      text: "Path only",
+                      images: [{ mime: "image/png", path: "/tmp/img.png", size: 120 }],
+                    },
+                  ],
+                },
+              });
+            }
+          };
+          if (deferListQueue) {
+            const curResolve = deferListQueue;
+            deferListQueue = () => {
+              respond();
+              curResolve();
+            };
+            return;
+          }
+          queueMicrotask(respond);
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          releasePrompt = () =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { status: "queued", input_id: "q-local-text" } });
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                input_id: msg.params.input_id,
+                lane: msg.params.lane ?? "follow_up",
+                text: "Updated",
+                // Core strips bytes on update_queued response while retaining path
+                images: msg.params.input_id === "q-retained" ? [{ mime: "image/png", path: "/tmp/kept.png", size: 99 }] : [],
+              },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: CoreQueueWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new CoreQueueWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // 1. Bare Core queue/changed { input_id, client_id, lane, text } with failed list_queue stays non-editable
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-bare", client_id: "cli-1", lane: "follow_up", text: "Bare text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(false);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await expect(store.updateQueuedInput("q-bare", { text: "Overwrite" })).rejects.toThrow(/metadata/i);
+      // Lane promotion still works cleanly
+      await store.updateQueuedInput("q-bare", { lane: "steer" });
+
+      // 2. When list_queue returns images: [], editing unlocks cleanly; stale list_queue cannot resurrect cleared items
+      listQueueMode = "empty_images";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 3,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-bare", client_id: "cli-1", lane: "follow_up", text: "Bare text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(true);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // Concurrent consume while reconcile list_queue is in flight must NOT resurrect q-bare
+      let listDoneResolve!: () => void;
+      deferListQueue = () => listDoneResolve();
+      const waited = new Promise<void>((r) => (listDoneResolve = r));
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 4,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-bare-2", client_id: "cli-1", lane: "follow_up", text: "Will finish" }] },
+        },
+      });
+      await Bun.sleep(5);
+      // Queue empties before deferred list_queue responds
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 5, session_id: "s-qcore", data: { items: [] } },
+      });
+      await Bun.sleep(5);
+      expect(store.queue().length).toBe(0);
+      deferListQueue?.();
+      await waited;
+      await Bun.sleep(15);
+      expect(store.queue().length).toBe(0);
+
+      // 3. Local text-only sendPrompt marks attachmentsKnown = true upon receiving input_id
+      const pLocal = store.sendPrompt("Local plain");
+      await Bun.sleep(5);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 6,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-local-text", lane: "follow_up", text: "Local plain" }] },
+        },
+      });
+      await Bun.sleep(5);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      releasePrompt?.();
+      await pLocal;
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // 4. P2-2: path-only image stub { mime, path } WITHOUT data is never reconstructable; retained bytes beat path-only stubs
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 7,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-path-only", lane: "follow_up", text: "Img", images: [{ mime: "image/png", path: "/tmp/img.png" }] }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await expect(store.updateQueuedInput("q-path-only", { text: "Blocked" })).rejects.toThrow();
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 8,
+          session_id: "s-qcore",
+          data: {
+            items: [
+              {
+                input_id: "q-content-path",
+                lane: "follow_up",
+                text: "Block path",
+                content: [{ type: "image", mime: "image/png", path: "/tmp/img.png" }],
+              },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+
+      // Bytes present -> path-only update_queued response preserves cached data bytes!
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 9,
+          session_id: "s-qcore",
+          data: {
+            items: [
+              {
+                input_id: "q-retained",
+                lane: "follow_up",
+                text: "With bytes",
+                images: [{ mime: "image/png", data: "QUJD", path: "/tmp/kept.png" }],
+              },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+      await store.updateQueuedInput("q-retained", { text: "Updated keep bytes" });
+      expect(store.queue()[0]?.images?.[0]?.data).toBe("QUJD");
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("P2-1, P2-3, P2-5, P3-1: deleteSession overlap/failure, synchronous hydration under deferred startViewTransition, coherent presentation LRU + failure recovery, and stream.failed budget", async () => {
+    const sent: any[] = [];
+    let releaseDelete: (() => void) | null = null;
+    let rejectDelete = false;
+    let failDoc2Once = true;
+    const origStartVT = (document as any).startViewTransition;
+    const deferredVtCallbacks: Array<() => void> = [];
+    (document as any).startViewTransition = (cb: () => void) => {
+      deferredVtCallbacks.push(cb);
+      return { finished: Promise.resolve(), ready: Promise.resolve(), updateCallbackDone: Promise.resolve() };
+    };
+
+    class AuditSuiteWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-a", session_epoch: "ep-a", name: "A", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-a", name: "A", cwd: "/repo", loaded: true },
+                  { session_id: "s-b", name: "B", cwd: "/repo", loaded: false },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.delete") {
+          releaseDelete = () => {
+            if (rejectDelete) {
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "delete denied" } });
+            } else {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });
+            }
+          };
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params?.session_id;
+          if (!sid) {
+            queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live" } }));
+            return;
+          }
+          if (sid === "s-b") {
+            queueMicrotask(() => {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-s-b", seq: 2 } });
+            });
+            return;
+          }
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: `ep-${sid}`, seq: 1 } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: sid,
+                session_epoch: `ep-${sid}`,
+                seq: 1,
+                retained: {
+                  state: "idle",
+                  active_items: [{ item_id: "a-init", item: { type: "assistant_message" }, content: [{ kind: "text", text: "Session A content" }] }],
+                },
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params?.session_id;
+          queueMicrotask(() => {
+            if (sid === "s-b") {
+              // Post-cut buffered event arrives while session.list_items is in flight (hydratingBaseline === true)
+              this.emit({
+                jsonrpc: "2.0",
+                method: "event",
+                params: {
+                  type: "item/started",
+                  seq: 2,
+                  session_id: "s-b",
+                  session_epoch: "ep-s-b",
+                  data: { item_id: "b-live-1", item: { type: "user_message", message: { role: "user", content: [{ type: "text", text: "Post-cut event B" }] } } },
+                },
+              });
+            }
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data:
+                  sid === "s-b"
+                    ? [{ item_id: "b-base-1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Baseline B" }] } }]
+                    : [],
+                next_cursor: null,
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "ui.list_markdown_presenters") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ language: "mermaid", preview: true, requires_artifact_images: false, timeout_ms: 1000 }] },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "ui.render_markdown") {
+          if (msg.params.document_id === "doc-fail" && failDoc2Once) {
+            failDoc2Once = false;
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "transient render fail" } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { document_id: msg.params.document_id, width: 80, lines: [`rendered:${msg.params.document_id}`] },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    try {
+      let ws!: AuditSuiteWs;
+      const dispose = createRoot(async (cleanup) => {
+        const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new AuditSuiteWs()) });
+        store.start();
+        await Bun.sleep(0);
+        ws.open();
+        await Bun.sleep(30);
+        expect(store.timeline().some((e) => e.id === "a-init")).toBe(true);
+
+        // 1. P2-1 failure recovery: rejected delete preserves timeline and recovers active session A
+        rejectDelete = true;
+        const failedDel = store.deleteSession("s-a");
+        await Bun.sleep(5);
+        releaseDelete?.();
+        await failedDel;
+        await Bun.sleep(25);
+        expect(store.activeSession()?.session_id).toBe("s-a");
+        expect(store.timeline().some((e) => e.id === "a-init")).toBe(true);
+        expect(store.toasts().some((t) => /delete denied/i.test(t.text))).toBe(true);
+
+        // 2. P2-1 + P2-3: delete(s-a) overlaps switchSession(s-b) -> s-b wins, and baseline+buffered events commit SYNCHRONOUSLY even if startViewTransition never flushes
+        rejectDelete = false;
+        const overlapDel = store.deleteSession("s-a");
+        await Bun.sleep(5);
+        await store.switchSession("s-b");
+        await Bun.sleep(30);
+        // Synchronous commit BEFORE any startViewTransition callback has executed
+        expect(store.activeSession()?.session_id).toBe("s-b");
+        expect(store.syncState()).toBe("live");
+        expect(store.timeline().some((e) => e.kind === "user" && e.text === "Baseline B")).toBe(true);
+        expect(store.timeline().some((e) => e.kind === "user" && e.text === "Post-cut event B")).toBe(true);
+
+        releaseDelete?.();
+        await overlapDel;
+        await Bun.sleep(20);
+        expect(store.activeSession()?.session_id).toBe("s-b");
+        expect(store.timeline().some((e) => e.kind === "user" && e.text === "Baseline B")).toBe(true);
+        expect(deferredVtCallbacks.length).toBe(0);
+
+        // 3. P2-5 coherent LRU & failure retry:
+        const src = "```mermaid\ngraph TD;\n```";
+        // Failed request does NOT poison cache -> retry succeeds
+        await store.requestMarkdownPresentation("doc-fail", src);
+        expect(store.markdownPresentations()["doc-fail"]).toBeUndefined();
+        await store.requestMarkdownPresentation("doc-fail", src);
+        expect(store.markdownPresentations()["doc-fail"]?.lines?.[0]).toBe("rendered:doc-fail");
+
+        // Fill up to 200 total entries (199 more + doc-fail = 200)
+        for (let i = 1; i <= 199; i++) {
+          await store.requestMarkdownPresentation(`doc-${i}`, src);
+        }
+        // Hit doc-fail -> promotes it to MRU cleanly so doc-1 becomes oldest!
+        const beforeHit = sent.filter((m) => m.method === "ui.render_markdown").length;
+        await store.requestMarkdownPresentation("doc-fail", src);
+        expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(beforeHit);
+
+        // Adding doc-200 evicts doc-1 (oldest), KEEPING doc-fail in BOTH dedup cache and markdownPresentations()
+        await store.requestMarkdownPresentation("doc-200", src);
+        expect(store.markdownPresentations()["doc-fail"]?.lines?.[0]).toBe("rendered:doc-fail");
+        expect(store.markdownPresentations()["doc-1"]).toBeUndefined();
+        // Re-requesting doc-fail takes 0 RPCs; re-requesting evicted doc-1 takes 1 RPC
+        const afterEvictCount = sent.filter((m) => m.method === "ui.render_markdown").length;
+        await store.requestMarkdownPresentation("doc-fail", src);
+        expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(afterEvictCount);
+        await store.requestMarkdownPresentation("doc-1", src);
+        expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(afterEvictCount + 1);
+
+        // 4. P3-1: repeated stream.failed is bounded by MAX_RECOVERY_RETRIES (3)
+        const subBeforeStreamFail = sent.filter((m) => m.method === "events.subscribe" && m.params?.session_id === "s-b").length;
+        for (let i = 0; i < 4; i++) {
+          ws.emit({ jsonrpc: "2.0", method: "stream.failed", params: { error: `drop-${i}` } });
+          await Bun.sleep(10);
+        }
+        const subAfterStreamFail = sent.filter((m) => m.method === "events.subscribe" && m.params?.session_id === "s-b").length;
+        expect(subAfterStreamFail - subBeforeStreamFail).toBe(3);
+        expect(store.syncState()).toBe("error");
+        expect(store.toasts().some((t) => /repeated retries/i.test(t.text))).toBe(true);
+
+      store.stop();
+        cleanup();
+      });
+      await dispose;
+    } finally {
+      (document as any).startViewTransition = origStartVT;
+    }
+  });
+
+  test("P1-1 Scenarios A & B: updateQueuedInput scopes trust to updated item only and bare queue/changed invalidates stale attachmentsKnown/localReceipts", async () => {
+    const sent: any[] = [];
+    const updatesSent: any[] = [];
+    let listQueueMode:
+      | "fail"
+      | "sibling_recovery"
+      | "q1_plain"
+      | "q1_replaced_img"
+      | "local_plain_replaced_img"
+      | "local_img_cleared_plain" = "fail";
+
+    class P1ScenariosWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "events.subscribe", "agent.get", "agent.list_queue", "agent.prompt", "agent.steer", "agent.update_queued"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-p1", session_epoch: "ep-p1", name: "P1", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-p1", name: "P1", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-p1", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 0 } }));
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          const isImg = Array.isArray(msg.params?.input);
+          const inputId = isImg ? "q-local-img" : "q-local-plain";
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { status: "queued", input_id: inputId } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          updatesSent.push(msg.params);
+          queueMicrotask(() => {
+            // Core emits bare queue/changed right before returning single queue_view_item
+            if (msg.params.input_id === "q-a") {
+              this.emit({
+                jsonrpc: "2.0",
+                method: "event",
+                params: {
+                  type: "queue/changed",
+                  seq: 10,
+                  session_id: "s-p1",
+                  data: {
+                    items: [
+                      { input_id: "q-b", client_id: "cli-b", lane: "follow_up", text: "Sibling B" },
+                      { input_id: "q-a", client_id: "cli-a", lane: msg.params.lane ?? "steer", text: "Item A" },
+                    ],
+                  },
+                },
+              });
+            }
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                input_id: msg.params.input_id,
+                lane: msg.params.lane ?? "follow_up",
+                text: typeof msg.params.input === "string" ? msg.params.input : msg.params.input_id === "q-a" ? "Item A" : "Updated",
+                images: [],
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          queueMicrotask(() => {
+            if (listQueueMode === "fail") {
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "queue failed" } });
+              return;
+            }
+            if (listQueueMode === "sibling_recovery") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    { input_id: "q-b", client_id: "cli-b", lane: "follow_up", text: "Sibling B", images: [{ mime: "image/png", path: "/b.png", size: 42 }] },
+                    { input_id: "q-a", client_id: "cli-a", lane: "steer", text: "Item A", images: [] },
+                  ],
+                },
+              });
+              return;
+            }
+            if (listQueueMode === "q1_plain") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { data: [{ input_id: "q-1", client_id: "cli-1", lane: "follow_up", text: "Shared text", images: [] }] },
+              });
+              return;
+            }
+            if (listQueueMode === "q1_replaced_img") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      input_id: "q-1",
+                      client_id: "cli-2",
+                      lane: "follow_up",
+                      text: "Shared text",
+                      images: [{ mime: "image/png", path: "/ext.png", size: 320 }],
+                    },
+                  ],
+                },
+              });
+              return;
+            }
+            if (listQueueMode === "local_plain_replaced_img") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      input_id: "q-local-plain",
+                      client_id: "cli-2",
+                      lane: "follow_up",
+                      text: "Local plain",
+                      images: [{ mime: "image/png", path: "/added.png", size: 512 }],
+                    },
+                  ],
+                },
+              });
+              return;
+            }
+            if (listQueueMode === "local_img_cleared_plain") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      input_id: "q-local-img",
+                      client_id: "cli-2",
+                      lane: "follow_up",
+                      text: "Local with img",
+                      images: [],
+                    },
+                  ],
+                },
+              });
+              return;
+            }
+          });
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: P1ScenariosWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new P1ScenariosWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // ---- Scenario A: promoting q-a MUST NOT mark unknown sibling q-b as attachmentsKnown: true ----
+      listQueueMode = "fail";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-p1",
+          data: {
+            items: [
+              { input_id: "q-a", client_id: "cli-a", lane: "follow_up", text: "Item A" },
+              { input_id: "q-b", client_id: "cli-b", lane: "follow_up", text: "Sibling B" },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue().every((q) => q.attachmentsKnown === false)).toBe(true);
+      expect(store.canEditQueuedItem(store.queue().find((q) => q.input_id === "q-b"))).toBe(false);
+
+      await store.updateQueuedInput("q-a", { lane: "steer" });
+      await Bun.sleep(20);
+      const siblingB = store.queue().find((q) => q.input_id === "q-b");
+      expect(siblingB?.attachmentsKnown).toBe(false);
+      expect(store.canEditQueuedItem(siblingB)).toBe(false);
+      await expect(store.updateQueuedInput("q-b", { text: "Overwrite B" })).rejects.toThrow(/metadata/i);
+
+      // Sibling q-b still reconciles cleanly when agent.list_queue recovers
+      listQueueMode = "sibling_recovery";
+      await store.updateQueuedInput("q-a", { text: "Edited A" });
+      await Bun.sleep(20);
+      const siblingBRecovered = store.queue().find((q) => q.input_id === "q-b");
+      expect(siblingBRecovered?.attachmentsKnown).toBe(true);
+      expect(store.canEditQueuedItem(siblingBRecovered)).toBe(false);
+      expect(store.canEditQueuedItem(store.queue().find((q) => q.input_id === "q-a"))).toBe(true);
+
+      // ---- Scenario B (part 1): confirmed q-1 externally mutated via bare queue/changed ----
+      listQueueMode = "q1_plain";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 11,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-1", client_id: "cli-1", lane: "follow_up", text: "Shared text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(true);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // Client 2 replaces q-1 with an image (same text!), Core emits bare queue/changed
+      const listBeforeFail = sent.filter((m) => m.method === "agent.list_queue").length;
+      listQueueMode = "fail";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 12,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-1", client_id: "cli-2", lane: "follow_up", text: "Shared text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeFail + 1);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(false);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await expect(store.updateQueuedInput("q-1", { text: "Would drop img" })).rejects.toThrow();
+
+      // Reconcile succeeds with byte-stripped image -> attachmentsKnown true, canEditQueuedItem still false
+      listQueueMode = "q1_replaced_img";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 13,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-1", client_id: "cli-2", lane: "follow_up", text: "Shared text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeFail + 2);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(true);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+
+      // Empty queue/changed emits ZERO agent.list_queue calls
+      const listBeforeEmpty = sent.filter((m) => m.method === "agent.list_queue").length;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 14, session_id: "s-p1", data: { items: [] } },
+      });
+      await Bun.sleep(15);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeEmpty);
+
+      // ---- Scenario B (part 2): stale local receipt invalidated on bare queue/changed + authoritative diff ----
+      await store.sendPrompt("Local plain");
+      // One-shot initial bare queue/changed works cleanly with 0 list_queue calls
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 15,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-local-plain", client_id: "c1", lane: "follow_up", text: "Local plain" }] },
+        },
+      });
+      await Bun.sleep(15);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeEmpty);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // Client 2 adds an image externally on q-local-plain -> second bare queue/changed triggers list_queue & wipes stale receipt
+      listQueueMode = "local_plain_replaced_img";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 16,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-local-plain", client_id: "c2", lane: "follow_up", text: "Local plain" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeEmpty + 1);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+
+      // Client 1 sends image -> Client 2 clears image to plain text (images: []) -> stale local image is dropped completely!
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 17, session_id: "s-p1", data: { items: [] } },
+      });
+      await Bun.sleep(5);
+      await store.sendPrompt("Local with img", "prompt", [
+        { id: "att-1", kind: "image", name: "a.png", mime: "image/png", size: 4, data: "QUJD" },
+      ]);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 18,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-local-img", client_id: "c1", lane: "follow_up", text: "Local with img" }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.queue()[0]?.images?.length).toBe(1);
+
+      listQueueMode = "local_img_cleared_plain";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 19,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-local-img", client_id: "c2", lane: "follow_up", text: "Local with img" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue()[0]?.images ?? []).toEqual([]);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+      await store.updateQueuedInput("q-local-img", { text: "Plain edit now" });
+      expect(updatesSent[updatesSent.length - 1]?.input).toBe("Plain edit now");
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("P1-1 delta2: targetIds short-circuits siblings with display prev.images across updateQueuedInput and recordLocalQueueReceipt, and update_queued authoritativeIds invalidates stale local receipts", async () => {
+    let failListQueue = false;
+    let promptSeq = 0;
+
+    class Delta2Ws {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "events.subscribe", "agent.get", "agent.list_queue", "agent.prompt", "agent.update_queued"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-d2", session_epoch: "ep-d2", name: "D2", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-d2", name: "D2", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-d2", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 0 } }));
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          queueMicrotask(() => {
+            if (failListQueue) {
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "list failed" } });
+            } else {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+            }
+          });
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          promptSeq += 1;
+          const id = promptSeq === 1 ? "q-c" : "q-lane-srv";
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { status: "queued", input_id: id } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          const iid = msg.params.input_id;
+          queueMicrotask(() => {
+            if (iid === "q-lane-srv") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  input_id: "q-lane-srv",
+                  lane: msg.params.lane ?? "steer",
+                  text: "Lane local",
+                  images: [{ mime: "image/png", path: "/srv.png", size: 222 }],
+                },
+              });
+              return;
+            }
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                input_id: iid,
+                lane: msg.params.lane ?? "steer",
+                text: "Sibling A",
+                images: [],
+              },
+            });
+          });
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: Delta2Ws;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new Delta2Ws()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // Seed q-a (plain) and q-b (with usable local/prev image bytes), then emit bare queue/changed while list_queue fails
+      // so q-b enters attachmentsKnown: false while still retaining display-only prev.images!
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-d2",
+          data: {
+            items: [
+              { input_id: "q-a", lane: "follow_up", text: "Sibling A", images: [] },
+              { input_id: "q-b", lane: "follow_up", text: "Sibling B", images: [{ mime: "image/png", data: "QUJD" }] },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.queue().every((q) => q.attachmentsKnown === true)).toBe(true);
+
+      failListQueue = true;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 3,
+          session_id: "s-d2",
+          data: {
+            items: [
+              { input_id: "q-a", lane: "follow_up", text: "Sibling A" },
+              { input_id: "q-b", lane: "follow_up", text: "Sibling B" },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(20);
+      const qBDisplay = store.queue().find((q) => q.input_id === "q-b");
+      expect(qBDisplay?.attachmentsKnown).toBe(false);
+      expect(qBDisplay?.images?.length).toBe(1);
+      expect(store.canEditQueuedItem(qBDisplay)).toBe(false);
+
+      // Case 1: updateQueuedInput(q-a, { lane: "steer" }) MUST NOT promote sibling q-b carrying display-only prev.images!
+      await store.updateQueuedInput("q-a", { lane: "steer" });
+      await Bun.sleep(15);
+      const qBAfterUpdateA = store.queue().find((q) => q.input_id === "q-b");
+      expect(qBAfterUpdateA?.attachmentsKnown).toBe(false);
+      expect(qBAfterUpdateA?.images?.length).toBe(1);
+      expect(store.canEditQueuedItem(qBAfterUpdateA)).toBe(false);
+
+      // Case 2: unrelated C receives a prompt receipt (recordLocalQueueReceipt) -> sibling q-b STILL untouched!
+      await store.sendPrompt("Unrelated C");
+      await Bun.sleep(15);
+      const qBAfterReceiptC = store.queue().find((q) => q.input_id === "q-b");
+      expect(qBAfterReceiptC?.attachmentsKnown).toBe(false);
+      expect(qBAfterReceiptC?.images?.length).toBe(1);
+      expect(store.canEditQueuedItem(qBAfterReceiptC)).toBe(false);
+
+      // Case 3: lane-only update_queued returning byte-less server images invalidates stale empty local receipt
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 4, session_id: "s-d2", data: { items: [] } },
+      });
+      await Bun.sleep(5);
+      await store.sendPrompt("Lane local");
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 5,
+          session_id: "s-d2",
+          data: { items: [{ input_id: "q-lane-srv", lane: "follow_up", text: "Lane local" }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      await store.updateQueuedInput("q-lane-srv", { lane: "steer" });
+      await Bun.sleep(10);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(true);
+      expect(store.queue()[0]?.images?.[0]?.path).toBe("/srv.png");
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await expect(store.updateQueuedInput("q-lane-srv", { text: "Would drop srv img" })).rejects.toThrow();
+
       store.stop();
       cleanup();
     });

@@ -6,6 +6,7 @@ export interface DiffViewProps {
   oldText?: string;
   newText?: string;
   path?: string;
+  hideHeader?: boolean;
   onFullDiffViewed?: () => void;
 }
 
@@ -16,25 +17,63 @@ interface DiffLine {
 }
 
 function parseUnifiedDiff(unified: string): DiffLine[] {
-  const lines = unified.split("\n");
+  const normalized = unified.endsWith("\n") ? unified.slice(0, -1) : unified;
+  if (!normalized) return [];
+  const lines = normalized.split("\n");
   const out: DiffLine[] = [];
+  let seenHunk = false;
   for (const line of lines) {
-    if (line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("Index:") || line.startsWith("===")) {
+    if (
+      !seenHunk &&
+      (line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("Index:") || line.startsWith("==="))
+    ) {
       continue;
     }
+    if (line.startsWith("diff --git ")) {
+      seenHunk = false;
+    }
     if (line.startsWith("@@")) {
-      out.push({ kind: "hunk", gutter: "@@", text: line });
+      seenHunk = true;
+      const text = line.replace(/^@@\s*/, "").replace(/\s*@@$/, "");
+      out.push({ kind: "hunk", gutter: "@@", text });
     } else if (line.startsWith("+")) {
       out.push({ kind: "add", gutter: "+", text: line.slice(1) });
     } else if (line.startsWith("-")) {
       out.push({ kind: "del", gutter: "-", text: line.slice(1) });
     } else if (line.startsWith("*** ")) {
-      out.push({ kind: "hunk", gutter: "*", text: line });
+      seenHunk = false;
+      out.push({ kind: "hunk", gutter: "*", text: line.slice(4) });
     } else {
       out.push({ kind: "ctx", gutter: " ", text: line.startsWith(" ") ? line.slice(1) : line });
     }
   }
   return out;
+}
+
+export function countDiffLines(diff: {
+  unified?: string;
+  oldText?: string;
+  newText?: string;
+  path?: string;
+}): { adds: number; dels: number } {
+  const patchText =
+    diff.unified ??
+    (diff.oldText !== undefined || diff.newText !== undefined
+      ? createTwoFilesPatch(
+          diff.path ?? "file",
+          diff.path ?? "file",
+          diff.oldText ?? "",
+          diff.newText ?? "",
+        )
+      : "");
+  if (!patchText) return { adds: 0, dels: 0 };
+  let adds = 0;
+  let dels = 0;
+  for (const line of parseUnifiedDiff(patchText)) {
+    if (line.kind === "add") adds++;
+    else if (line.kind === "del") dels++;
+  }
+  return { adds, dels };
 }
 
 export function DiffView(props: DiffViewProps) {
@@ -96,19 +135,21 @@ export function DiffView(props: DiffViewProps) {
   return (
     <Show when={lines().length > 0}>
       <div class="diff-view" data-component="diff-view">
-        <div class="diff-header">
-          <span>{props.path ?? "diff"}</span>
-          <span style={{ display: "flex", "align-items": "center", gap: "8px" }}>
-            <span>
-              +{stats().adds} / -{stats().dels}
+        <Show when={!props.hideHeader || (props.onFullDiffViewed && !reviewed())}>
+          <div class="diff-header">
+            <span>{props.path ?? "diff"}</span>
+            <span style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+              <span>
+                +{stats().adds} / -{stats().dels}
+              </span>
+              <Show when={props.onFullDiffViewed && !reviewed()}>
+                <button type="button" class="btn btn-ghost btn-sm" onClick={markReviewed}>
+                  Mark reviewed
+                </button>
+              </Show>
             </span>
-            <Show when={props.onFullDiffViewed && !reviewed()}>
-              <button type="button" class="btn btn-ghost btn-sm" onClick={markReviewed}>
-                Mark reviewed
-              </button>
-            </Show>
-          </span>
-        </div>
+          </div>
+        </Show>
         <div ref={linesRef} class="diff-lines" onScroll={checkScrollCompletion}>
           <For each={lines()}>
             {(line) => (

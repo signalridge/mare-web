@@ -2,6 +2,7 @@ import { X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "../components/ui/button";
 import { AppDialog, AppDialogBody, AppDialogHeader, AppDialogTitle } from "../components/ui/dialog";
+import { isComposingKeyEvent } from "../lib/utils";
 
 export interface PaletteItem {
   id: string;
@@ -54,6 +55,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
+    if (isComposingKeyEvent(e)) return;
     const list = filtered();
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -85,7 +87,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       onKeyDown={handleKeyDown}
     >
       <AppDialogHeader>
-        <AppDialogTitle>Command Palette & Shortcuts</AppDialogTitle>
+        <AppDialogTitle>Command palette & shortcuts</AppDialogTitle>
         <Button
           variant="ghost"
           size="sm"

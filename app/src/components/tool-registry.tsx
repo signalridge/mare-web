@@ -1,5 +1,6 @@
 import type { JSX } from "solid-js";
-import type { ToolCallView } from "../state/timeline";
+import { countDiffLines, splitMultiFileDiff } from "../lib/utils";
+import type { TimelineEntry, ToolCallView } from "../state/timeline";
 import type { DiffViewProps } from "./DiffView";
 import {
   AskUserQuestionView,
@@ -7,6 +8,7 @@ import {
   FileToolView,
   GoalToolView,
   MermaidToolView,
+  parseToolDetailsRecord,
   PeersToolView,
   PlanToolView,
   ScheduleToolView,
@@ -18,6 +20,8 @@ import {
   WebToolView,
   WorktreeToolView,
 } from "./tools/ToolRenderers";
+
+export { parseToolDetailsRecord };
 
 export interface ToolPresenter {
   summarize: (tool: ToolCallView) => string;
@@ -53,8 +57,22 @@ function extractEditDiff(tool: ToolCallView): DiffViewProps | null {
   const stored = extractStoredDiff(tool);
   if (stored) return stored;
   const args = tool.arguments;
-  if (args && typeof args.old_string === "string" && typeof args.new_string === "string") {
-    return { oldText: args.old_string, newText: args.new_string, path: getPath(tool) };
+  if (args) {
+    const oldText = args.old_string;
+    const newText = args.new_string;
+    if (typeof oldText === "string" && typeof newText === "string") {
+      return { oldText, newText, path: getPath(tool) };
+    }
+  }
+  return null;
+}
+
+function extractWriteDiff(tool: ToolCallView): DiffViewProps | null {
+  const stored = extractStoredDiff(tool);
+  if (stored) return stored;
+  const content = tool.arguments?.content;
+  if (typeof content === "string") {
+    return { oldText: "", newText: content, path: getPath(tool) };
   }
   return null;
 }
@@ -167,7 +185,7 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
   },
   write: {
     summarize: (tool) => (getPath(tool) ? `Write(${getPath(tool)})` : "Write"),
-    extractDiff: extractStoredDiff,
+    extractDiff: extractWriteDiff,
     renderBody: (tool) => <FileToolView tool={tool} diff={extractStoredDiff(tool)} />,
   },
   edit: {
@@ -290,4 +308,199 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
 
 export function resolveToolPresenter(name: string): ToolPresenter {
   return TOOL_PRESENTERS[name] ?? DEFAULT_PRESENTER;
+}
+
+export interface AggregatedFileChange {
+  path: string;
+  ops: number;
+  lastTool: string;
+  adds: number;
+  dels: number;
+  diffs: DiffViewProps[];
+}
+
+export interface DiffStatTotals {
+  adds: number;
+  dels: number;
+}
+
+interface ToolDiffContribution {
+  path: string;
+  lastTool: string;
+  adds: number;
+  dels: number;
+  diff: DiffViewProps;
+}
+
+const EMPTY_CONTRIBUTIONS: readonly ToolDiffContribution[] = [];
+const EMPTY_AGGREGATED: readonly AggregatedFileChange[] = [];
+const toolDiffCache = new WeakMap<ToolCallView, readonly ToolDiffContribution[]>();
+const entryChangesCache = new WeakMap<TimelineEntry, readonly AggregatedFileChange[]>();
+
+function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribution[] {
+  if (tool.status !== "completed" || tool.isError) return EMPTY_CONTRIBUTIONS;
+  const cached = toolDiffCache.get(tool);
+  if (cached) return cached;
+
+  const presenter = resolveToolPresenter(tool.name);
+  const diff = presenter.extractDiff?.(tool) ?? null;
+  if (!diff) {
+    toolDiffCache.set(tool, EMPTY_CONTRIBUTIONS);
+    return EMPTY_CONTRIBUTIONS;
+  }
+
+  const details = parseToolDetailsRecord(tool);
+  const argPath =
+    (typeof details?.path === "string" ? details.path : undefined) ??
+    (typeof tool.arguments?.path === "string" ? tool.arguments.path : undefined);
+
+  const contributions: ToolDiffContribution[] = [];
+  if (diff.unified && (tool.name === "apply_patch" || diff.path === "apply_patch" || !argPath)) {
+    const split = splitMultiFileDiff(diff.unified, argPath ?? "workspace patch");
+    for (const chunk of split) {
+      const chunkDiff: DiffViewProps = { path: chunk.path, unified: chunk.unified };
+      const st = countDiffLines(chunkDiff);
+      contributions.push({
+        path: chunk.path,
+        lastTool: tool.name,
+        adds: st.adds,
+        dels: st.dels,
+        diff: chunkDiff,
+      });
+    }
+  } else {
+    const path = diff.path ?? argPath ?? "workspace patch";
+    const resolvedDiff: DiffViewProps = { ...diff, path };
+    const st = countDiffLines(resolvedDiff);
+    contributions.push({
+      path,
+      lastTool: tool.name,
+      adds: st.adds,
+      dels: st.dels,
+      diff: resolvedDiff,
+    });
+  }
+
+  toolDiffCache.set(tool, contributions);
+  return contributions;
+}
+
+export function collectTimelineToolCalls(entries: TimelineEntry[]): ToolCallView[] {
+  const out: ToolCallView[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "tool_call") {
+      out.push(entry.tool);
+    } else if (entry.kind === "assistant") {
+      for (const blk of entry.blocks) {
+        if (blk.type === "tool_call") out.push(blk);
+      }
+    }
+  }
+  return out;
+}
+
+function mergeContributionsInto(
+  byPath: Map<string, AggregatedFileChange>,
+  contributions: readonly ToolDiffContribution[],
+): void {
+  for (const c of contributions) {
+    const existing = byPath.get(c.path) ?? {
+      path: c.path,
+      ops: 0,
+      lastTool: c.lastTool,
+      adds: 0,
+      dels: 0,
+      diffs: [],
+    };
+    existing.ops += 1;
+    existing.lastTool = c.lastTool;
+    existing.adds += c.adds;
+    existing.dels += c.dels;
+    existing.diffs.push(c.diff);
+    byPath.set(c.path, existing);
+  }
+}
+
+/** Aggregate per-file diff statistics across completed tool calls, deduplicated by path. */
+export function aggregateFileChangesFromTools(tools: Iterable<ToolCallView>): AggregatedFileChange[] {
+  const byPath = new Map<string, AggregatedFileChange>();
+  for (const tool of tools) {
+    mergeContributionsInto(byPath, getToolDiffContributions(tool));
+  }
+  return Array.from(byPath.values());
+}
+
+/** Cached per-entry file diff aggregation; safe across immutable streaming entry updates. */
+export function aggregateEntryFileChanges(entry: TimelineEntry): readonly AggregatedFileChange[] {
+  const cached = entryChangesCache.get(entry);
+  if (cached) return cached;
+
+  let result: readonly AggregatedFileChange[] = EMPTY_AGGREGATED;
+  if (entry.kind === "tool_call") {
+    const changes = aggregateFileChangesFromTools([entry.tool]);
+    if (changes.length > 0) result = changes;
+  } else if (entry.kind === "assistant") {
+    const byPath = new Map<string, AggregatedFileChange>();
+    for (const blk of entry.blocks) {
+      if (blk.type === "tool_call") {
+        mergeContributionsInto(byPath, getToolDiffContributions(blk));
+      }
+    }
+    if (byPath.size > 0) result = Array.from(byPath.values());
+  }
+
+  // Only cache entry-level summary when all tool calls on the entry are settled (not pending/running).
+  const hasRunningTool =
+    (entry.kind === "tool_call" &&
+      (entry.tool.status === "running" || entry.tool.status === "pending")) ||
+    (entry.kind === "assistant" &&
+      entry.blocks.some(
+        (b) => b.type === "tool_call" && (b.status === "running" || b.status === "pending"),
+      ));
+  if (!hasRunningTool) {
+    entryChangesCache.set(entry, result);
+  }
+  return result;
+}
+
+/** Cached timeline-wide file diff aggregation reusing per-entry and per-tool caches. */
+export function aggregateTimelineFileChanges(
+  entries: readonly TimelineEntry[],
+): AggregatedFileChange[] {
+  const byPath = new Map<string, AggregatedFileChange>();
+  for (const entry of entries) {
+    const changes = aggregateEntryFileChanges(entry);
+    for (const c of changes) {
+      const existing = byPath.get(c.path);
+      if (!existing) {
+        byPath.set(c.path, {
+          path: c.path,
+          ops: c.ops,
+          lastTool: c.lastTool,
+          adds: c.adds,
+          dels: c.dels,
+          diffs: c.diffs.slice(),
+        });
+      } else {
+        existing.ops += c.ops;
+        existing.lastTool = c.lastTool;
+        existing.adds += c.adds;
+        existing.dels += c.dels;
+        for (const d of c.diffs) existing.diffs.push(d);
+      }
+    }
+  }
+  return Array.from(byPath.values());
+}
+
+export function summarizeFileChangeTotals(
+  changes: Iterable<Pick<AggregatedFileChange, "adds" | "dels">>,
+): DiffStatTotals {
+  let adds = 0;
+  let dels = 0;
+  for (const item of changes) {
+    adds += item.adds;
+    dels += item.dels;
+  }
+  return { adds, dels };
 }

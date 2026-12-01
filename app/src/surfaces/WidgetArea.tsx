@@ -16,7 +16,7 @@ export function WidgetArea(props: WidgetAreaProps) {
       <div class="widget-area" data-component={`widget-area-${props.slot}`}>
         <For each={items()}>
           {(w) => (
-            <div class="widget-card" data-widget-id={w.widget_id}>
+            <div class="widget-card" data-widget-id={w.id ?? w.widget_id}>
               <NodeView node={w.node as WireNode} widthCols={props.widthCols} />
             </div>
           )}

@@ -1,6 +1,7 @@
-import { Cpu, Gauge, Shield, X } from "lucide-solid";
+import { Activity, ChevronDown, Gauge, Shield, X } from "lucide-solid";
 import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, type JSX } from "solid-js";
+import { formatCompactNum, formatWindowDuration } from "../lib/utils";
 import type {
   ModelInfo,
   PermissionPresetEntry,
@@ -8,14 +9,14 @@ import type {
   UiStatusParams,
   UsageSnapshot,
 } from "../rpc/types";
-import type { PermissionState } from "../state/store";
+import type { ModelTargetScope, PermissionState } from "../state/store";
 import { Button } from "./ui/button";
 import { AppDialog, AppDialogBody, AppDialogHeader, AppDialogTitle } from "./ui/dialog";
 
 const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
   {
     name: "read-only",
-    label: "READ",
+    label: "Read",
     desc: "Read-only sandbox; file writes and commands ask first",
     like: "read-only",
     level: "read",
@@ -23,7 +24,7 @@ const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
   },
   {
     name: "auto",
-    label: "AUTO",
+    label: "Auto",
     desc: "Workspace writable; asks before leaving sandbox",
     like: "auto",
     level: "auto",
@@ -31,7 +32,7 @@ const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
   },
   {
     name: "full-access",
-    label: "FULL",
+    label: "Full",
     desc: "No sandbox; dangerous commands still ask",
     like: "full-access",
     level: "full",
@@ -39,16 +40,16 @@ const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
   },
 ];
 
-function formatCompactNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
 export interface StatusBarProps {
+  variant?: "standalone" | "integrated";
+  leadingControl?: JSX.Element;
+  trailingControl?: JSX.Element;
   model: ModelInfo | null;
   models: ModelInfo[];
   effort: string | null;
+  modelScope?: ModelTargetScope;
+  effortScope?: ModelTargetScope;
+  onChangeModelScope?: (scope: ModelTargetScope) => void;
   usage: UsageSnapshot | null;
   permission: PermissionState;
   permissionPresets?: PermissionPresetEntry[];
@@ -56,10 +57,13 @@ export interface StatusBarProps {
   hostStatus: StatusSnapshot | null;
   busy: boolean;
   workingLabel?: string | null;
+  workingDetail?: string | null;
   canAnswerApprovals: boolean;
-  onSelectModel: (ref: string) => Promise<void>;
-  onSelectEffort: (effort: string) => Promise<void>;
+  onSelectModel: (ref: string, target?: ModelTargetScope) => Promise<void>;
+  onSelectEffort: (effort: string, target?: ModelTargetScope) => Promise<void>;
   onSelectPermission: (preset: string) => Promise<void>;
+  onDialogOpenChange?: (open: boolean) => void;
+  onOpenRuntime?: () => void;
   onRegisterTriggers?: (api: { openModel: () => void; openPermission: () => void }) => void;
 }
 
@@ -67,6 +71,22 @@ export function StatusBar(props: StatusBarProps) {
   const [modelOpen, setModelOpen] = createSignal(false);
   const [permOpen, setPermOpen] = createSignal(false);
   const [modelFilter, setModelFilter] = createSignal("");
+  const [localScope, setLocalScope] = createSignal<ModelTargetScope>(props.modelScope ?? "global");
+  let globalRadioRef: HTMLSpanElement | undefined;
+  let sessionRadioRef: HTMLSpanElement | undefined;
+
+  const isIntegrated = () => props.variant === "integrated";
+  const activeScope = () => props.modelScope ?? localScope();
+  const updateScope = (next: ModelTargetScope, moveFocus = false) => {
+    setLocalScope(next);
+    props.onChangeModelScope?.(next);
+    if (moveFocus) {
+      queueMicrotask(() => {
+        if (next === "global") globalRadioRef?.focus();
+        else sessionRadioRef?.focus();
+      });
+    }
+  };
 
   createEffect(() => {
     props.onRegisterTriggers?.({
@@ -75,14 +95,32 @@ export function StatusBar(props: StatusBarProps) {
     });
   });
 
+  createEffect(() => {
+    props.onDialogOpenChange?.(modelOpen() || permOpen());
+  });
+
   const extraLeftSegments = createMemo(() =>
     (props.statusSegments ?? []).filter(
-      (s) => s.align === "left" && s.status_id !== "left" && !isEmptyNode(s.node),
+      (s) => s.align === "left" && (s.id ?? s.status_id) !== "left" && !isEmptyNode(s.node),
     ),
   );
   const extraRightSegments = createMemo(() =>
-    (props.statusSegments ?? []).filter((s) => s.align !== "left" && !isEmptyNode(s.node)),
+    (props.statusSegments ?? []).filter((s) => {
+      if (s.align === "left" || isEmptyNode(s.node)) return false;
+      if (isIntegrated() && (s.id ?? s.status_id) === "right") return false;
+      return true;
+    }),
   );
+
+  const modelRefOf = (m: ModelInfo): string => {
+    const compat = m as ModelInfo & { id?: string; label?: string };
+    return compat.ref ?? compat.label ?? compat.id ?? "";
+  };
+
+  const modelProviderOf = (m: ModelInfo): string => {
+    const compat = m as ModelInfo & { provider_id?: string };
+    return compat.provider ?? compat.provider_id ?? "";
+  };
 
   const filteredModels = createMemo(() => {
     const q = modelFilter().trim().toLowerCase();
@@ -90,9 +128,9 @@ export function StatusBar(props: StatusBarProps) {
     if (!q) return list;
     return list.filter(
       (m) =>
-        m.ref.toLowerCase().includes(q) ||
+        modelRefOf(m).toLowerCase().includes(q) ||
         (m.name ?? "").toLowerCase().includes(q) ||
-        m.provider.toLowerCase().includes(q),
+        modelProviderOf(m).toLowerCase().includes(q),
     );
   });
 
@@ -111,14 +149,41 @@ export function StatusBar(props: StatusBarProps) {
     return null;
   });
 
-  const permBadge = createMemo(() => {
-    const p = props.permission.preset;
-    const like = props.permission.like || p;
-    if (like === "read-only") return { label: props.permission.label || "READ", color: "var(--accent)" };
-    if (like === "full-access") return { label: props.permission.label || "FULL", color: "var(--danger)" };
-    if (like === "auto") return { label: props.permission.label || "AUTO", color: "var(--success)" };
-    return { label: props.permission.label || p.toUpperCase(), color: "var(--warning)" };
+  const rateLimitSummary = createMemo(() => {
+    const map = props.usage?.rate_limits;
+    if (!map) return null;
+    let top: { label: string; pct: number; reached?: string } | null = null;
+    for (const [key, entry] of Object.entries(map)) {
+      const windows = [entry.primary, entry.secondary].filter(
+        (w): w is NonNullable<typeof w> => Boolean(w),
+      );
+      if (windows.length === 0 && entry.reached) {
+        const candidate = { label: entry.limit_name || key, pct: 100, reached: entry.reached };
+        if (!top || candidate.pct > top.pct) top = candidate;
+        continue;
+      }
+      for (const win of windows) {
+        const pct = Math.min(100, Math.max(0, Math.round(win.used_percent)));
+        const winLabel = win.window_minutes ? formatWindowDuration(win.window_minutes) : "";
+        const label = winLabel
+          ? entry.limit_name && windows.length === 1
+            ? entry.limit_name
+            : winLabel
+          : entry.limit_name || key;
+        if (!top || pct > top.pct) {
+          top = { label, pct, reached: entry.reached };
+        }
+      }
+    }
+    return top;
   });
+
+  const isRateLimited = createMemo(() => {
+    const rl = rateLimitSummary();
+    return Boolean(rl && (rl.pct >= 85 || rl.reached));
+  });
+
+  const permLabel = createMemo(() => props.permission.label || props.permission.preset);
 
   const presetOptions = createMemo(() =>
     props.permissionPresets && props.permissionPresets.length > 0
@@ -126,97 +191,283 @@ export function StatusBar(props: StatusBarProps) {
       : FALLBACK_PRESET_OPTIONS,
   );
 
+  const modelLabel = () => {
+    const m = props.model as (ModelInfo & { id?: string; label?: string }) | null;
+    return m?.ref ?? m?.label ?? m?.id ?? "No model";
+  };
+
+  const hostStateText = () =>
+    props.workingLabel
+      ? props.workingDetail
+        ? `${props.workingLabel} · ${props.workingDetail}`
+        : props.workingLabel
+      : props.busy
+        ? "working"
+        : props.hostStatus?.state ?? "idle";
+
+  const contextTooltip = createMemo(() => {
+    const parts: string[] = [];
+    const u = props.usage;
+    if (u) {
+      const win = props.model?.context_window;
+      parts.push(
+        win
+          ? `ctx ${formatCompactNum(u.context_tokens)} / ${formatCompactNum(win)}`
+          : `ctx ${formatCompactNum(u.context_tokens)}`,
+      );
+    }
+    const cost = costLabel();
+    if (cost) parts.push(cost);
+    const rl = rateLimitSummary();
+    if (rl) parts.push(`${rl.label} ${rl.pct}%`);
+    parts.push(hostStateText());
+    return parts.join(" · ");
+  });
+
+  const ringCircumference = 2 * Math.PI * 5;
+  const ringOffset = () => {
+    const pct = contextPct() ?? 0;
+    return ringCircumference * (1 - pct / 100);
+  };
+
   return (
     <>
-      <div class="statusbar" data-component="statusbar">
-        <div class="statusbar-group">
-          <button
-            type="button"
-            class="status-pill status-pill-btn"
-            onClick={() => setPermOpen(true)}
-            title="Switch permission preset"
-          >
-            <span class="status-dot" style={{ background: permBadge().color }} />
-            <Shield size={12} class="opacity-80" />
-            <span>{permBadge().label}</span>
-            <Show when={props.permission.partial}>
-              <span style={{ color: "var(--warning)" }}>PARTIAL</span>
-            </Show>
-          </button>
+      <div
+        class={isIntegrated() ? "composer-toolbar" : "statusbar"}
+        data-component="statusbar"
+      >
+        <div class={isIntegrated() ? "composer-toolbar-left" : "statusbar-group"}>
+          {props.leadingControl}
 
           <button
             type="button"
-            class="status-pill status-pill-btn"
+            class="status-trigger-btn"
             onClick={() => setModelOpen(true)}
             title="Select model and reasoning effort"
           >
-            <Cpu size={12} class="opacity-75" />
-            <span>{props.model?.ref ?? "no model"}</span>
+            <span class="truncate max-w-[200px]">{modelLabel()}</span>
             <Show when={props.effort}>
-              <span style={{ color: "var(--text-dim)" }}>· {props.effort}</span>
+              <span class="text-dim-foreground">· {props.effort}</span>
             </Show>
+            <Show when={props.modelScope === "session" || props.effortScope === "session"}>
+              <span class="text-muted-foreground">· session</span>
+            </Show>
+            <ChevronDown size={12} class="opacity-60 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            class="status-trigger-btn"
+            onClick={() => setPermOpen(true)}
+            title="Switch permission preset"
+          >
+            <Shield size={13} class="text-muted-foreground shrink-0 opacity-80" />
+            <span>{permLabel()}</span>
+            <Show when={props.permission.partial}>
+              <span class="text-warning">· partial</span>
+            </Show>
+            <ChevronDown size={12} class="opacity-60 shrink-0" />
           </button>
 
           <Show when={!props.canAnswerApprovals}>
-            <span class="status-telemetry-pill text-warning">
-              read-only responder
-            </span>
+            <span class="status-telemetry-item text-warning">Read-only</span>
           </Show>
 
           <For each={extraLeftSegments()}>
             {(seg) => (
-              <span class="status-telemetry-pill plugin-status-seg" data-status-id={seg.status_id}>
+              <span class="status-telemetry-item plugin-status-seg" data-status-id={seg.id ?? seg.status_id}>
                 <NodeView node={seg.node as WireNode} />
               </span>
             )}
           </For>
+
+          <Show when={isIntegrated() && props.workingLabel}>
+            <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
+              <span class="status-dot dot-running" />
+              <span>{hostStateText()}</span>
+            </span>
+          </Show>
         </div>
 
-        <div class="statusbar-group">
+        <div class={isIntegrated() ? "composer-toolbar-right" : "statusbar-group"}>
           <For each={extraRightSegments()}>
             {(seg) => (
-              <span class="status-telemetry-pill plugin-status-seg" data-status-id={seg.status_id}>
+              <span class="status-telemetry-item plugin-status-seg" data-status-id={seg.id ?? seg.status_id}>
                 <NodeView node={seg.node as WireNode} />
               </span>
             )}
           </For>
-          <Show when={props.usage}>
-            {(u) => (
-              <span class="status-telemetry-pill" title="Context and token usage">
-                <Gauge size={12} class="opacity-75" />
-                <span>ctx {formatCompactNum(u().context_tokens)}</span>
-                <Show when={props.model?.context_window}>
-                  <span>/ {formatCompactNum(props.model!.context_window!)}</span>
-                </Show>
-                <Show when={contextPct() !== null}>
-                  <span class="context-meter">
-                    <span class="context-meter-fill" style={{ width: `${contextPct()}%` }} />
+
+          <Show
+            when={
+              rateLimitSummary() &&
+              (!isIntegrated() || isRateLimited() || contextPct() === null)
+            }
+          >
+            {(() => {
+              const rl = () => rateLimitSummary()!;
+              return (
+                <button
+                  type="button"
+                  class="status-trigger-btn"
+                  data-component="statusbar-rate-limit"
+                  title={contextTooltip() || "View rate limit details in Runtime inspector"}
+                  onClick={() => props.onOpenRuntime?.()}
+                >
+                  <Activity size={13} class={rl().pct >= 85 ? "text-destructive" : "opacity-75"} />
+                  <span>{rl().label}</span>
+                  <span class={rl().pct >= 85 ? "text-destructive" : "text-muted-foreground"}>
+                    {rl().pct}%
                   </span>
-                  <span>{contextPct()}%</span>
-                </Show>
-                <Show when={costLabel()}>
-                  <span>· {costLabel()}</span>
-                </Show>
-              </span>
-            )}
+                </button>
+              );
+            })()}
           </Show>
 
-          <span class="status-telemetry-pill">
-            <span class={`status-dot ${props.busy || props.workingLabel ? "dot-running" : "dot-completed"}`} />
-            <span>{props.workingLabel || (props.busy ? "working" : props.hostStatus?.state ?? "idle")}</span>
-          </span>
+          <Show when={isIntegrated()} fallback={
+            <>
+              <Show when={props.usage}>
+                {(u) => (
+                  <span class="status-telemetry-item" title={contextTooltip()}>
+                    <Gauge size={13} class="opacity-75" />
+                    <span>ctx {formatCompactNum(u().context_tokens)}</span>
+                    <Show when={props.model?.context_window}>
+                      <span>/ {formatCompactNum(props.model!.context_window!)}</span>
+                    </Show>
+                    <Show when={contextPct() !== null}>
+                      <span class="context-meter">
+                        <span class="context-meter-fill" style={{ width: `${contextPct()}%` }} />
+                      </span>
+                      <span>{contextPct()}%</span>
+                    </Show>
+                    <Show when={costLabel()}>
+                      <span>· {costLabel()}</span>
+                    </Show>
+                  </span>
+                )}
+              </Show>
+
+              <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
+                <span class={`status-dot ${props.busy || props.workingLabel ? "dot-running" : "dot-completed"}`} />
+                <span>{hostStateText()}</span>
+              </span>
+            </>
+          }>
+            <Show when={contextPct() !== null}>
+              <button
+                type="button"
+                class="context-meter-btn"
+                title={contextTooltip()}
+                aria-label={`Context usage ${contextPct()}%`}
+                onClick={() => {
+                  if (isRateLimited() || props.onOpenRuntime) {
+                    props.onOpenRuntime?.();
+                  }
+                }}
+              >
+                <svg class="context-ring" viewBox="0 0 14 14" aria-hidden="true">
+                  <circle
+                    cx="7"
+                    cy="7"
+                    r="5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-opacity="0.22"
+                  />
+                  <circle
+                    cx="7"
+                    cy="7"
+                    r="5"
+                    fill="none"
+                    stroke={
+                      contextPct()! >= 85
+                        ? "var(--danger)"
+                        : contextPct()! >= 70
+                          ? "var(--warning)"
+                          : "var(--accent)"
+                    }
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-dasharray={String(ringCircumference)}
+                    stroke-dashoffset={String(ringOffset())}
+                    transform="rotate(-90 7 7)"
+                  />
+                </svg>
+                <span>{contextPct()}%</span>
+              </button>
+            </Show>
+          </Show>
+
+          {props.trailingControl}
         </div>
       </div>
 
       {/* Model & Effort Picker Dialog */}
       <AppDialog open={modelOpen()} onOpenChange={setModelOpen}>
         <AppDialogHeader>
-          <AppDialogTitle>Model & Reasoning Effort</AppDialogTitle>
+          <AppDialogTitle>Model & reasoning effort</AppDialogTitle>
           <Button variant="ghost" size="sm" onClick={() => setModelOpen(false)} aria-label="Close model picker">
             <X size={14} />
           </Button>
         </AppDialogHeader>
         <AppDialogBody>
+          <div class="flex items-center justify-between gap-3 flex-wrap">
+            <span class="text-[13px] font-medium text-muted-foreground">Apply change to</span>
+            <div class="segmented-tabs" role="radiogroup" aria-label="Model target scope">
+              <span
+                ref={globalRadioRef}
+                role="radio"
+                tabIndex={activeScope() === "global" ? 0 : -1}
+                aria-checked={activeScope() === "global"}
+                class="segmented-tab"
+                data-scope="global"
+                onClick={() => updateScope("global")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    updateScope("global");
+                  } else if (
+                    e.key === "ArrowRight" ||
+                    e.key === "ArrowDown" ||
+                    e.key === "ArrowLeft" ||
+                    e.key === "ArrowUp"
+                  ) {
+                    e.preventDefault();
+                    updateScope("session", true);
+                  }
+                }}
+              >
+                Global default
+              </span>
+              <span
+                ref={sessionRadioRef}
+                role="radio"
+                tabIndex={activeScope() === "session" ? 0 : -1}
+                aria-checked={activeScope() === "session"}
+                class="segmented-tab"
+                data-scope="session"
+                onClick={() => updateScope("session")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    updateScope("session");
+                  } else if (
+                    e.key === "ArrowRight" ||
+                    e.key === "ArrowDown" ||
+                    e.key === "ArrowLeft" ||
+                    e.key === "ArrowUp"
+                  ) {
+                    e.preventDefault();
+                    updateScope("global", true);
+                  }
+                }}
+              >
+                This session
+              </span>
+            </div>
+          </div>
+
           <Show when={(props.model?.efforts?.length ?? 0) > 0}>
             <div>
               <div class="tool-section-label">Reasoning effort</div>
@@ -226,7 +477,9 @@ export function StatusBar(props: StatusBarProps) {
                     <Button
                       size="sm"
                       variant={props.effort === eff ? "primary" : "default"}
-                      onClick={() => void props.onSelectEffort(eff)}
+                      onClick={() => {
+                        void props.onSelectEffort(eff, activeScope()).catch(() => {});
+                      }}
                     >
                       {eff}
                     </Button>
@@ -246,29 +499,37 @@ export function StatusBar(props: StatusBarProps) {
 
           <div class="flex flex-col gap-1 max-h-[340px] overflow-y-auto">
             <For each={filteredModels()}>
-              {(m) => (
+              {(m) => {
+                const ref = () => modelRefOf(m);
+                const provider = () => modelProviderOf(m);
+                const activeRef = () => (props.model ? modelRefOf(props.model) : "");
+                return (
                 <button
                   type="button"
-                  class={`session-item ${props.model?.ref === m.ref ? "active" : ""}`}
+                  class={`session-item ${activeRef() && activeRef() === ref() ? "active" : ""}`}
                   onClick={async () => {
-                    await props.onSelectModel(m.ref);
-                    setModelOpen(false);
+                    try {
+                      await props.onSelectModel(ref(), activeScope());
+                      setModelOpen(false);
+                    } catch {
+                      // Error toast handled by store
+                    }
                   }}
                 >
                   <div class="session-item-title-row">
                     <span class="session-item-title">
-                      {m.ref}
+                      {ref()}
                       <Show when={m.name && m.name !== m.model_id}>
                         <span class="text-dim-foreground ml-1.5 font-normal">({m.name})</span>
                       </Show>
                     </span>
                     <span class={`text-[13px] tabular-nums ${m.ready ? "text-success" : "text-warning"}`}>
-                      {m.ready ? "ready" : "unconfigured"}
+                      {m.ready ? "Ready" : "Unconfigured"}
                     </span>
                   </div>
                   <div class="session-item-meta">
                     <span>
-                      {m.context_window ? `${formatCompactNum(m.context_window)} ctx` : m.provider}
+                      {m.context_window ? `${formatCompactNum(m.context_window)} ctx` : provider()}
                       {m.reasoning ? " · reasoning" : ""}
                     </span>
                     <Show when={!m.ready && m.ready_reason}>
@@ -276,7 +537,8 @@ export function StatusBar(props: StatusBarProps) {
                     </Show>
                   </div>
                 </button>
-              )}
+                );
+              }}
             </For>
           </div>
         </AppDialogBody>
@@ -285,7 +547,7 @@ export function StatusBar(props: StatusBarProps) {
       {/* Permission Preset Picker Dialog */}
       <AppDialog open={permOpen()} onOpenChange={setPermOpen}>
         <AppDialogHeader>
-          <AppDialogTitle>Permission Preset</AppDialogTitle>
+          <AppDialogTitle>Permission preset</AppDialogTitle>
           <Button variant="ghost" size="sm" onClick={() => setPermOpen(false)} aria-label="Close permission picker">
             <X size={14} />
           </Button>
@@ -297,8 +559,12 @@ export function StatusBar(props: StatusBarProps) {
                 type="button"
                 class={`session-item ${props.permission.preset === opt.name ? "active" : ""}`}
                 onClick={async () => {
-                  await props.onSelectPermission(opt.name);
-                  setPermOpen(false);
+                  try {
+                    await props.onSelectPermission(opt.name);
+                    setPermOpen(false);
+                  } catch {
+                    // Error toast handled by store
+                  }
                 }}
               >
                 <div class="session-item-title">

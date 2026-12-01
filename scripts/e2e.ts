@@ -99,7 +99,9 @@ try {
   await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
   await page.waitForSelector('[data-component="mare-app"]');
   await page.waitForFunction(
-    () => document.body.innerText.includes("Connected") && document.body.innerText.includes("READ"),
+    () =>
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" && document.body.innerText.includes("READ"),
     null,
     { timeout: 10_000 },
   );
@@ -126,7 +128,7 @@ try {
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Done! Created") &&
-      document.body.innerText.includes("idle"),
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
     { timeout: 10_000 },
   );
@@ -170,7 +172,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll(".session-item").length >= 2, null, {
     timeout: 10_000,
   });
-  await page.locator(".session-item:not(.active)").first().click();
+  await page.locator(".session-item:not(.active) button.session-item-select").first().click();
   await page.waitForFunction(() => document.body.innerText.includes("Done! Created"), null, {
     timeout: 10_000,
   });
@@ -179,7 +181,7 @@ try {
     throw new Error("Expected context_disclosure message to stay hidden after session switch replay");
   }
 
-  // 6. Exercise live plugin surfaces (W1-W7): widget, status, ui/print, overlay, Nerd font & permissions.set
+  // 6. Exercise live plugin surfaces: widget, status, ui/print, overlay, Nerd font & permissions.set
   console.log("[e2e] 6. verifying plugin widgets, status, print, overlay, Nerd Font & permissions.set...");
   await textarea.fill("/e2e-surface");
   await textarea.press("Enter");
@@ -219,7 +221,7 @@ try {
     { timeout: 10_000 },
   );
 
-  // 7. Rotate token -> server closes WS with 4001 -> UI shows Login required & mare web url hint
+  // 7. Rotate token -> server closes WS with 4001 -> UI shows Login required & mare --web hint
   console.log("[e2e] 7. rotating token...");
   const rotateRes = Bun.spawnSync(
     [harness.mareBin, "token", "rotate", "--accept-partial", "fs_host_protect"],
@@ -233,7 +235,7 @@ try {
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Login required") &&
-      document.body.innerText.includes("mare web url"),
+      document.body.innerText.includes("?token="),
     null,
     { timeout: 10_000 },
   );

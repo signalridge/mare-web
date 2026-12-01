@@ -1009,7 +1009,10 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
   const textarea = page.locator("textarea.composer-textarea:not([disabled])");
   await textarea.waitFor({ state: "visible", timeout: 10_000 });
   await page.waitForFunction(
-    () => document.body.innerText.includes("Connected") && document.body.innerText.includes("idle"),
+    () =>
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" &&
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
     { timeout: 10_000 },
   );
@@ -1024,15 +1027,23 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
   await approvalCard.waitFor({ state: "visible", timeout: 10_000 });
   await approvalCard.getByRole("button", { name: "Allow once" }).click();
   await page.waitForFunction(
-    () => document.body.innerText.includes("Updated") && document.body.innerText.includes("idle"),
+    () =>
+      document.body.innerText.includes("Updated") &&
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
     { timeout: 10_000 },
   );
   await page.locator('[data-component="tool-card"] button').first().click();
   await page.waitForTimeout(220);
 
-  const darkAccent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
-  assert(darkAccent.includes("oklch("), `Expected oklch --accent on dark theme, got: ${darkAccent}`);
+  const darkTokens = await page.evaluate(() => ({
+    shellTheme: document.documentElement.dataset.mareShellTheme,
+    bodyBg: getComputedStyle(document.body).backgroundColor,
+    accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
+  }));
+  assert(darkTokens.shellTheme === "studio", `Expected studio shell theme by default, got: ${darkTokens.shellTheme}`);
+  assert(darkTokens.bodyBg === "rgb(11, 11, 13)", `Expected rgb(11, 11, 13) dark body bg, got: ${darkTokens.bodyBg}`);
+  assert(darkTokens.accent === "#3b82f6", `Expected #3b82f6 dark --accent, got: ${darkTokens.accent}`);
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "premium-after-dark-desktop.png") });
   }
@@ -1041,8 +1052,12 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
   await textarea.press("Enter");
   await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: 10_000 });
   await page.waitForTimeout(220);
-  const lightAccent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
-  assert(lightAccent.includes("oklch(") && lightAccent !== darkAccent, `Expected distinct oklch --accent on light theme, got ${lightAccent}`);
+  const lightTokens = await page.evaluate(() => ({
+    bodyBg: getComputedStyle(document.body).backgroundColor,
+    accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
+  }));
+  assert(lightTokens.bodyBg === "rgb(255, 255, 255)", `Expected rgb(255, 255, 255) light body bg, got: ${lightTokens.bodyBg}`);
+  assert(lightTokens.accent === "#2563eb", `Expected #2563eb light --accent, got: ${lightTokens.accent}`);
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "premium-after-light-desktop.png") });
   }
@@ -1054,7 +1069,8 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
   await mobPage.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
   await mobPage.waitForFunction(
     () =>
-      document.body.innerText.includes("Connected") &&
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected" &&
       document.body.innerText.includes("Updated") &&
       document.documentElement.dataset.mareAppearance === "light",
     null,
@@ -1139,9 +1155,23 @@ async function runPluginScenario(
             ],
           });
           break;
-        case "models.list":
+        case "llm.list_models":
           reply({
-            data: [{ id: "faux/echo", provider: "faux", label: "faux/echo", capabilities: { reasoning: true } }],
+            data: [
+              {
+                ref: "faux/echo",
+                provider: "faux",
+                model_id: "echo",
+                name: "faux/echo",
+                available: true,
+                ready: true,
+                reasoning: true,
+                efforts: ["low", "medium", "high"],
+                images: false,
+                defer_loading: false,
+                parameters: [],
+              },
+            ],
           });
           break;
         case "commands.list":
@@ -1228,14 +1258,29 @@ async function runPluginScenario(
             }
           });
           break;
-        case "model.get":
-          reply({ model_id: "faux/echo", effort: "high" });
+        case "llm.get_model":
+          reply({
+            ref: "faux/echo",
+            provider: "faux",
+            model_id: "echo",
+            available: true,
+            ready: true,
+            reasoning: true,
+            efforts: ["low", "medium", "high"],
+            images: false,
+            defer_loading: false,
+            parameters: [],
+          });
           break;
         case "usage.get":
-          reply({ input_tokens: 1420, output_tokens: 380, total_tokens: 1800, context_tokens: 3800, context_window: 10000 });
+          reply({
+            context_tokens: 3800,
+            totals: { input: 1420, output: 380, requests: 1 },
+            rate_limits: {},
+          });
           break;
-        case "agent.get_state":
-          reply({ is_streaming: false, queue: [] });
+        case "agent.get":
+          reply({ busy: false, effort: "high" });
           break;
         case "options.get":
           reply({ reduce_motion: false });
@@ -1252,7 +1297,13 @@ async function runPluginScenario(
   });
 
   await page.goto(`${baseUrl}/ui/?token=${encodeURIComponent(token)}`);
-  await page.waitForFunction(() => document.body.innerText.includes("Connected"), null, { timeout: 10_000 });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+      "connected",
+    null,
+    { timeout: 10_000 },
+  );
   const deadline = Date.now() + 8_000;
   while (!attachCompleted && Date.now() < deadline) {
     await page.waitForTimeout(25);

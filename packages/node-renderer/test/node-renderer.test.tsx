@@ -206,4 +206,48 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(mdRoot.querySelector("li strong")?.textContent).toBe("42,800");
     expect(mdRoot.querySelector("li code")?.textContent).toBe("main");
   });
+
+  test("DiffView strips duplicate hunk markers and trailing blank newline row, and theme stylesheet scopes app tokens", () => {
+    const diffRoot = mountNode({
+      type: "diff",
+      path: "src/app.ts",
+      unified: "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n-old\n+new\n*** Update File: src/app.ts\n",
+    });
+    const lines = Array.from(diffRoot.querySelectorAll(".diff-line"));
+    expect(lines.length).toBe(4);
+    expect(lines[0]!.textContent).not.toContain("@@ @@");
+    expect(lines[0]!.textContent).toContain("-1,2 +1,2");
+    expect(lines[3]!.textContent).toContain("Update File: src/app.ts");
+    expect(lines[3]!.textContent).not.toContain("* ***");
+
+    const sampleTheme = goldenTheme as ThemeSnapshot;
+    const css = buildThemeStylesheet(sampleTheme);
+    expect(css).toContain(':where(:root[data-mare-appearance="dark"])');
+
+    const { MareDim: _omitDim, ...partialStyles } = sampleTheme.styles;
+    const partialCss = buildThemeStylesheet({ ...sampleTheme, styles: partialStyles });
+    expect(partialCss).toContain("--text-dim: color-mix(in oklch,");
+    expect(partialCss).not.toMatch(/--text-dim:[^;]*transparent/);
+  });
+
+  test("parseUnifiedDiff treats header prefixes as file headers only before @@ hunks", async () => {
+    const { countDiffLines } = await import("../src/DiffView");
+    const hrPatch = [
+      "--- a/notes.md",
+      "+++ b/notes.md",
+      "@@ -1,3 +1,3 @@",
+      "--- removed",
+      "+++ added",
+      "-- also removed",
+      "++ also added",
+      " ctx",
+    ].join("\n");
+    expect(countDiffLines({ unified: hrPatch })).toEqual({ adds: 2, dels: 2 });
+
+    const rendered = mountNode({ type: "diff", path: "notes.md", unified: hrPatch });
+    const added = Array.from(rendered.querySelectorAll(".diff-line.add"));
+    const deleted = Array.from(rendered.querySelectorAll(".diff-line.del"));
+    expect(added.length).toBe(2);
+    expect(deleted.length).toBe(2);
+  });
 });
