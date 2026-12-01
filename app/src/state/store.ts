@@ -9,6 +9,7 @@ import type {
   BaselineActiveItem,
   CommandInfo,
   ConfigDescribeResult,
+  ContentBlock,
   FsListEntry,
   InitializeResult,
   KeymapSnapshot,
@@ -235,8 +236,16 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let queueSyncGen = 0;
   let pendingSwitchSessionId: string | null = null;
   let hasLivePermission = false;
+  type QueueMergeMode = "authoritative" | "local_patch" | "event";
+
+  interface LocalQueueEntry {
+    attachments: ComposerAttachment[];
+    submittedText: string;
+    pendingFirstEvent: boolean;
+  }
+
   let failedPromptRetry: { key: string; requestId: string } | null = null;
-  const localQueueAttachments = new Map<string, ComposerAttachment[]>();
+  const localQueueAttachments = new Map<string, LocalQueueEntry>();
   const [localQueueVersion, setLocalQueueVersion] = createSignal(0);
 
   function hasImageBytes<T extends { mime?: unknown; data?: unknown }>(
@@ -248,6 +257,132 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       typeof img?.data === "string" &&
       img.data.length > 0
     );
+  }
+
+  function filterConsumedInlineAttachments(
+    attachments: ComposerAttachment[],
+    nextText: string,
+  ): ComposerAttachment[] {
+    return attachments.filter((att) => {
+      if (att.kind === "image" || att.path) return true;
+      if (att.textContent !== undefined) {
+        return !nextText.includes(`<attached_file name="${att.name}">`);
+      }
+      return true;
+    });
+  }
+
+  function imagesMetaCompatible(
+    retained: Array<{ mime: string; path?: string; size?: number; data?: string }>,
+    server: Array<{ mime: string; path?: string; size?: number }>,
+  ): boolean {
+    if (retained.length !== server.length) return false;
+    for (let i = 0; i < retained.length; i++) {
+      const r = retained[i]!;
+      const s = server[i]!;
+      if (r.mime !== s.mime) return false;
+      if ((r.path ?? undefined) !== (s.path ?? undefined)) return false;
+      if (
+        typeof s.size === "number" &&
+        typeof r.size === "number" &&
+        s.size !== r.size &&
+        s.size !== r.data?.length
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function contentMetaCompatible(
+    retained: ContentBlock[] | undefined,
+    server: ContentBlock[],
+  ): boolean {
+    if (!retained || retained.length === 0) return false;
+    const retImages = retained.filter((b) => b.type === "image");
+    const srvImages = server.filter((b) => b.type === "image");
+    if (retImages.length !== srvImages.length) return false;
+    for (let i = 0; i < retImages.length; i++) {
+      const r = retImages[i]!;
+      const s = srvImages[i]!;
+      if (r.mime !== s.mime) return false;
+      if ((r.path ?? undefined) !== (s.path ?? undefined)) return false;
+    }
+    const retFiles = retained.filter((b) => b.type === "file" || b.type === "mention");
+    const srvFiles = server.filter((b) => b.type === "file" || b.type === "mention");
+    if (retFiles.length !== srvFiles.length) return false;
+    for (let i = 0; i < retFiles.length; i++) {
+      if (retFiles[i]!.path !== srvFiles[i]!.path) return false;
+    }
+    return true;
+  }
+
+  function localReceiptMatchesServerItem(entry: LocalQueueEntry, item: QueuedInput): boolean {
+    const localImages = entry.attachments.filter((a) => a.kind === "image");
+    const localPathFiles = entry.attachments.filter((a) => a.kind !== "image" && Boolean(a.path));
+    const localInlineFiles = entry.attachments.filter(
+      (a) => a.kind !== "image" && !a.path && a.textContent !== undefined,
+    );
+
+    if (Array.isArray(item.images)) {
+      if (item.images.length !== localImages.length) return false;
+      for (let i = 0; i < localImages.length; i++) {
+        const srv = item.images[i]!;
+        const loc = localImages[i]!;
+        if (srv.mime !== loc.mime) return false;
+        if ((srv.path ?? undefined) !== (loc.path ?? undefined)) return false;
+        if (
+          typeof srv.size === "number" &&
+          srv.size !== loc.data?.length &&
+          srv.size !== loc.size
+        ) {
+          return false;
+        }
+      }
+    } else if (localImages.length > 0) {
+      return false;
+    }
+
+    const contentBlocks = Array.isArray(item.content) ? item.content : [];
+    const srvFiles = contentBlocks.filter((b) => b.type === "file" || b.type === "mention");
+    const srvOtherNonText = contentBlocks.filter(
+      (b) => b.type !== "text" && b.type !== "image" && b.type !== "file" && b.type !== "mention",
+    );
+    if (srvOtherNonText.length > 0) return false;
+
+    const srvContentImages = contentBlocks.filter((b) => b.type === "image");
+    if (srvContentImages.length > 0) {
+      if (srvContentImages.length !== localImages.length) return false;
+      for (let i = 0; i < localImages.length; i++) {
+        const blk = srvContentImages[i]!;
+        const loc = localImages[i]!;
+        if (blk.mime !== loc.mime) return false;
+        if ((blk.path ?? undefined) !== (loc.path ?? undefined)) return false;
+      }
+    }
+
+    if (contentBlocks.length > 0) {
+      if (srvFiles.length !== localPathFiles.length) return false;
+      for (let i = 0; i < localPathFiles.length; i++) {
+        const blk = srvFiles[i]!;
+        const loc = localPathFiles[i]!;
+        if (blk.path !== loc.path) return false;
+        if (loc.mime && blk.mime && blk.mime !== loc.mime) return false;
+      }
+    } else if (localPathFiles.length > 0) {
+      return false;
+    }
+
+    if (localInlineFiles.length === 0) {
+      if (item.text !== entry.submittedText) return false;
+    } else {
+      for (const att of localInlineFiles) {
+        if (!item.text.includes(`<attached_file name="${att.name}">`)) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   function hasMethod(method: string): boolean {
@@ -264,10 +399,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   function mergeQueueWithLocal(
     items: QueuedInput[],
-    opts: { pruneMissing?: boolean; authoritative?: boolean } = {},
+    opts: { pruneMissing?: boolean; mode?: QueueMergeMode; knownIds?: ReadonlySet<string> } = {},
   ): QueuedInput[] {
     const pruneMissing = opts.pruneMissing ?? true;
-    const authoritative = opts.authoritative ?? false;
+    const mode: QueueMergeMode = opts.mode ?? "event";
     const prevById = new Map<string, QueuedInput>();
     for (const q of queue()) {
       const id = q.input_id ?? q.id;
@@ -278,14 +413,26 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const id = item.input_id ?? item.id;
       if (id) activeIds.add(id);
       const prev = id ? prevById.get(id) : undefined;
-      const localAtts = id ? localQueueAttachments.get(id) : undefined;
+      let localEntry = id ? localQueueAttachments.get(id) : undefined;
+      if (mode === "authoritative" && id && localEntry && !localReceiptMatchesServerItem(localEntry, item)) {
+        localQueueAttachments.delete(id);
+        setLocalQueueVersion((n) => n + 1);
+        localEntry = undefined;
+      }
+      const localAtts = localEntry?.attachments;
+
       const hasImages = Array.isArray(item.images) && item.images.length > 0;
+      const serverClearedImages =
+        (mode === "authoritative" || mode === "local_patch") &&
+        Array.isArray(item.images) &&
+        item.images.length === 0;
       const serverHasUsableImages =
         hasImages && item.images!.every((img) => hasImageBytes(img));
       const prevHasUsableImages =
         Array.isArray(prev?.images) &&
         prev!.images.length > 0 &&
-        prev!.images.every((img) => hasImageBytes(img));
+        prev!.images.every((img) => hasImageBytes(img)) &&
+        (!hasImages || mode === "event" || imagesMetaCompatible(prev!.images!, item.images!));
       const localImageParts = localAtts
         ?.filter((a) => a.kind === "image" && hasImageBytes(a))
         .map((a) => ({
@@ -296,22 +443,30 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         }));
       const nextImages = serverHasUsableImages
         ? item.images
-        : prevHasUsableImages
-          ? prev!.images
-          : localImageParts && localImageParts.length > 0
-            ? localImageParts
-            : hasImages
-              ? item.images
-              : prev?.images;
+        : serverClearedImages
+          ? undefined
+          : prevHasUsableImages
+            ? prev!.images
+            : localImageParts && localImageParts.length > 0
+              ? localImageParts
+              : hasImages
+                ? item.images
+                : prev?.images;
 
       const hasServerContent = Array.isArray(item.content) && item.content.length > 0;
+      const hasServerNonTextContent = Boolean(item.content?.some((b) => b.type !== "text"));
+      const serverClearedContent =
+        mode === "authoritative" &&
+        (Array.isArray(item.images) || Array.isArray(item.content)) &&
+        !hasServerNonTextContent;
       const serverContentHasUsableMedia =
         hasServerContent &&
         item.content!.every((b) => b.type !== "image" || hasImageBytes(b));
       const prevContentHasUsableMedia =
         Array.isArray(prev?.content) &&
         prev!.content.length > 0 &&
-        prev!.content.every((b) => b.type !== "image" || hasImageBytes(b));
+        prev!.content.every((b) => b.type !== "image" || hasImageBytes(b)) &&
+        (!hasServerContent || mode === "event" || contentMetaCompatible(prev!.content, item.content!));
       const localFileContent = localAtts
         ?.filter((a) => a.kind === "file" && Boolean(a.path))
         .map((a) => ({
@@ -322,18 +477,41 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         }));
       const nextContent = serverContentHasUsableMedia
         ? item.content
-        : prevContentHasUsableMedia
-          ? prev!.content
-          : localFileContent && localFileContent.length > 0
-            ? localFileContent
-            : hasServerContent
-              ? item.content
-              : prev?.content;
+        : serverClearedContent
+          ? hasServerContent
+            ? item.content
+            : undefined
+          : prevContentHasUsableMedia
+            ? prev!.content
+            : localFileContent && localFileContent.length > 0
+              ? localFileContent
+              : hasServerContent
+                ? item.content
+                : prev?.content;
 
       const itemHasExplicitMeta = Array.isArray(item.images) || Array.isArray(item.content);
-      const attachmentsKnown = Boolean(
-        authoritative || itemHasExplicitMeta || prev?.attachmentsKnown || localAtts !== undefined,
-      );
+      let attachmentsKnown = false;
+      if (mode === "authoritative") {
+        attachmentsKnown = true;
+      } else if (mode === "local_patch") {
+        attachmentsKnown = Boolean(
+          (id && opts.knownIds?.has(id)) || itemHasExplicitMeta || prev?.attachmentsKnown,
+        );
+      } else {
+        const localInlineFiles = localEntry?.attachments.filter(
+          (a) => a.kind !== "image" && !a.path && a.textContent !== undefined,
+        );
+        const matchesInitialLocal =
+          !prev &&
+          localEntry?.pendingFirstEvent === true &&
+          (localInlineFiles && localInlineFiles.length > 0
+            ? localInlineFiles.every((a) => item.text.includes(`<attached_file name="${a.name}">`))
+            : item.text === localEntry.submittedText);
+        if (localEntry) {
+          localEntry.pendingFirstEvent = false;
+        }
+        attachmentsKnown = Boolean(itemHasExplicitMeta || matchesInitialLocal);
+      }
       return {
         ...item,
         ...(nextImages && nextImages.length > 0 ? { images: nextImages } : {}),
@@ -943,7 +1121,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     const steer = retained.queue?.steer ?? [];
     const follow = retained.queue?.follow_up ?? [];
     queueSyncGen += 1;
-    setQueue(mergeQueueWithLocal([...steer, ...follow], { pruneMissing: true, authoritative: true }));
+    setQueue(mergeQueueWithLocal([...steer, ...follow], { pruneMissing: true, mode: "authoritative" }));
 
     const permEv = retained.events?.["permission/changed"] as
       | { preset?: string; label?: string; partial?: boolean }
@@ -1157,7 +1335,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     } else if (ev.type === "queue/changed") {
       queueSyncGen += 1;
       const items = Array.isArray(data.items) ? (data.items as QueuedInput[]) : [];
-      const merged = mergeQueueWithLocal(items, { pruneMissing: true, authoritative: false });
+      const merged = mergeQueueWithLocal(items, { pruneMissing: true, mode: "event" });
       setQueue(merged);
       const sid = activeSession()?.session_id;
       if (sid && merged.some((q) => q.attachmentsKnown === false) && hasMethod("agent.list_queue")) {
@@ -1680,7 +1858,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         return;
       }
       const list = Array.isArray(qRes) ? qRes : Array.isArray(qRes?.data) ? qRes.data : [];
-      setQueue(mergeQueueWithLocal(list, { pruneMissing: true, authoritative: true }));
+      setQueue(mergeQueueWithLocal(list, { pruneMissing: true, mode: "authoritative" }));
     } catch {
       // Non-fatal; attachmentsKnown === false keeps replacement editing safely blocked.
     }
@@ -1715,7 +1893,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
               return;
             }
             const list = Array.isArray(qRes) ? qRes : Array.isArray(qRes?.data) ? qRes.data : [];
-            setQueue(mergeQueueWithLocal(list, { pruneMissing: true, authoritative: true }));
+            setQueue(mergeQueueWithLocal(list, { pruneMissing: true, mode: "authoritative" }));
           } catch {
             // Non-fatal if host doesn't expose list_queue
           }
@@ -2104,6 +2282,35 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     return true;
   }
 
+  function recordLocalQueueReceipt(
+    sessionId: string,
+    transGen: number,
+    inputId: string,
+    attachments: ComposerAttachment[],
+    submittedText: string,
+  ): void {
+    const alreadyQueued = queue().some((q) => (q.input_id ?? q.id) === inputId);
+    localQueueAttachments.set(inputId, {
+      attachments,
+      submittedText,
+      pendingFirstEvent: !alreadyQueued,
+    });
+    setLocalQueueVersion((n) => n + 1);
+    queueSyncGen += 1;
+    let nextQueue: QueuedInput[] = [];
+    setQueue((prev) => {
+      nextQueue = mergeQueueWithLocal(prev, {
+        pruneMissing: false,
+        mode: "local_patch",
+        knownIds: new Set([inputId]),
+      });
+      return nextQueue;
+    });
+    if (nextQueue.some((q) => q.attachmentsKnown === false) && hasMethod("agent.list_queue")) {
+      void reconcileQueueMetadata(sessionId, transGen);
+    }
+  }
+
   async function sendPrompt(
     text: string,
     mode: "prompt" | "steer" = "prompt",
@@ -2111,6 +2318,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   ): Promise<void> {
     const s = activeSession();
     if (!s) throw new Error("No active session");
+    const gen = sessionTransitionGen;
     const trimmed = text.trim();
     const hasAttachments = Boolean(attachments && attachments.length > 0);
     if (!trimmed && !hasAttachments) return;
@@ -2152,10 +2360,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           source: "web",
         });
         failedPromptRetry = null;
-        if (res?.input_id) {
-          localQueueAttachments.set(res.input_id, attachments ?? []);
-          setLocalQueueVersion((n) => n + 1);
-          setQueue((prev) => mergeQueueWithLocal(prev, { pruneMissing: false }));
+        if (res?.input_id && gen === sessionTransitionGen && activeSession()?.session_id === s.session_id) {
+          recordLocalQueueReceipt(s.session_id, gen, res.input_id, attachments ?? [], trimmed);
         }
         return;
       }
@@ -2168,10 +2374,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         source: "web",
       });
       failedPromptRetry = null;
-      if (res?.input_id) {
-        localQueueAttachments.set(res.input_id, attachments ?? []);
-        setLocalQueueVersion((n) => n + 1);
-        setQueue((prev) => mergeQueueWithLocal(prev, { pruneMissing: false }));
+      if (res?.input_id && gen === sessionTransitionGen && activeSession()?.session_id === s.session_id) {
+        recordLocalQueueReceipt(s.session_id, gen, res.input_id, attachments ?? [], trimmed);
       }
     } catch (err) {
       if (retryKey && isRetriableSendError(err)) {
@@ -2212,8 +2416,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     inputId: string,
     nextText: string,
   ): string | Array<Record<string, unknown>> {
-    const localAtts = localQueueAttachments.get(inputId);
-    if (localAtts !== undefined) {
+    const existing = queue().find((q) => (q.input_id ?? q.id) === inputId);
+    if (existing?.attachmentsKnown === false) {
+      throw new Error(
+        "Queued attachment metadata is not confirmed yet; promote to steer or remove and resend.",
+      );
+    }
+    const localEntry = localQueueAttachments.get(inputId);
+    if (localEntry !== undefined) {
+      const localAtts = localEntry.attachments;
       if (localAtts.length === 0) {
         return nextText;
       }
@@ -2222,20 +2433,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           "Queued image attachments cannot be preserved without image data; promote to steer or remove and resend.",
         );
       }
-      const remainingAtts = localAtts.filter((att) => {
-        if (att.kind === "image" || att.path) return true;
-        if (att.textContent !== undefined) {
-          return !nextText.includes(`<attached_file name="${att.name}">`);
-        }
-        return true;
-      });
+      const remainingAtts = filterConsumedInlineAttachments(localAtts, nextText);
       return buildPromptInput(nextText, remainingAtts);
-    }
-    const existing = queue().find((q) => (q.input_id ?? q.id) === inputId);
-    if (existing?.attachmentsKnown === false) {
-      throw new Error(
-        "Queued attachment metadata is not confirmed yet; promote to steer or remove and resend.",
-      );
     }
     const nonTextBlocks = (existing?.content ?? []).filter((b) => b.type !== "text");
     const hasImages = Boolean(existing?.images && existing.images.length > 0);
@@ -2290,15 +2489,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   function canEditQueuedItem(item: QueuedInput | undefined): boolean {
     void localQueueVersion();
     if (!item) return true;
+    if (item.attachmentsKnown === false) {
+      return false;
+    }
     const id = item.input_id ?? item.id;
-    const localAtts = id ? localQueueAttachments.get(id) : undefined;
+    const localAtts = id ? localQueueAttachments.get(id)?.attachments : undefined;
     if (localAtts !== undefined) {
       return localAtts.every((att) =>
         att.kind === "image" ? hasImageBytes(att) : Boolean(att.path || att.textContent !== undefined),
       );
-    }
-    if (item.attachmentsKnown === false) {
-      return false;
     }
     const nonTextBlocks = (item.content ?? []).filter((b) => b.type !== "text");
     if (nonTextBlocks.length > 0) {
@@ -2334,13 +2533,31 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       });
       if (sessionTransitionGen !== gen || activeSession()?.session_id !== s.session_id) return;
       if (updated?.input_id ?? updated?.id) {
+        const localEntry = localQueueAttachments.get(inputId);
+        if (opts.text !== undefined && localEntry) {
+          localQueueAttachments.set(inputId, {
+            attachments: filterConsumedInlineAttachments(localEntry.attachments, opts.text),
+            submittedText: typeof updated.text === "string" ? updated.text : opts.text,
+            pendingFirstEvent: false,
+          });
+          setLocalQueueVersion((n) => n + 1);
+        }
+        const updatedHasMeta =
+          Array.isArray(updated.images) || Array.isArray(updated.content);
+        const knownIds =
+          opts.text !== undefined || updatedHasMeta ? new Set([inputId]) : undefined;
         queueSyncGen += 1;
-        setQueue((prev) =>
-          mergeQueueWithLocal(
+        let nextQueue: QueuedInput[] = [];
+        setQueue((prev) => {
+          nextQueue = mergeQueueWithLocal(
             prev.map((q) => ((q.input_id ?? q.id) === inputId ? { ...q, ...updated } : q)),
-            { pruneMissing: false, authoritative: true },
-          ),
-        );
+            { pruneMissing: false, mode: "local_patch", knownIds },
+          );
+          return nextQueue;
+        });
+        if (nextQueue.some((q) => q.attachmentsKnown === false) && hasMethod("agent.list_queue")) {
+          void reconcileQueueMetadata(s.session_id, gen);
+        }
       }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");

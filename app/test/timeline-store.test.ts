@@ -4180,13 +4180,394 @@ describe("createMareStore baseline + callbacks", () => {
         expect(store.syncState()).toBe("error");
         expect(store.toasts().some((t) => /repeated retries/i.test(t.text))).toBe(true);
 
-        store.stop();
+      store.stop();
         cleanup();
       });
       await dispose;
     } finally {
       (document as any).startViewTransition = origStartVT;
     }
+  });
+
+  test("P1-1 Scenarios A & B: updateQueuedInput scopes trust to updated item only and bare queue/changed invalidates stale attachmentsKnown/localReceipts", async () => {
+    const sent: any[] = [];
+    const updatesSent: any[] = [];
+    let listQueueMode:
+      | "fail"
+      | "sibling_recovery"
+      | "q1_plain"
+      | "q1_replaced_img"
+      | "local_plain_replaced_img"
+      | "local_img_cleared_plain" = "fail";
+
+    class P1ScenariosWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "events.subscribe", "agent.get", "agent.list_queue", "agent.prompt", "agent.steer", "agent.update_queued"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-p1", session_epoch: "ep-p1", name: "P1", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-p1", name: "P1", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-p1", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 0 } }));
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          const isImg = Array.isArray(msg.params?.input);
+          const inputId = isImg ? "q-local-img" : "q-local-plain";
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { status: "queued", input_id: inputId } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          updatesSent.push(msg.params);
+          queueMicrotask(() => {
+            // Core emits bare queue/changed right before returning single queue_view_item
+            if (msg.params.input_id === "q-a") {
+              this.emit({
+                jsonrpc: "2.0",
+                method: "event",
+                params: {
+                  type: "queue/changed",
+                  seq: 10,
+                  session_id: "s-p1",
+                  data: {
+                    items: [
+                      { input_id: "q-b", client_id: "cli-b", lane: "follow_up", text: "Sibling B" },
+                      { input_id: "q-a", client_id: "cli-a", lane: msg.params.lane ?? "steer", text: "Item A" },
+                    ],
+                  },
+                },
+              });
+            }
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                input_id: msg.params.input_id,
+                lane: msg.params.lane ?? "follow_up",
+                text: typeof msg.params.input === "string" ? msg.params.input : msg.params.input_id === "q-a" ? "Item A" : "Updated",
+                images: [],
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          queueMicrotask(() => {
+            if (listQueueMode === "fail") {
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "queue failed" } });
+              return;
+            }
+            if (listQueueMode === "sibling_recovery") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    { input_id: "q-b", client_id: "cli-b", lane: "follow_up", text: "Sibling B", images: [{ mime: "image/png", path: "/b.png", size: 42 }] },
+                    { input_id: "q-a", client_id: "cli-a", lane: "steer", text: "Item A", images: [] },
+                  ],
+                },
+              });
+              return;
+            }
+            if (listQueueMode === "q1_plain") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { data: [{ input_id: "q-1", client_id: "cli-1", lane: "follow_up", text: "Shared text", images: [] }] },
+              });
+              return;
+            }
+            if (listQueueMode === "q1_replaced_img") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      input_id: "q-1",
+                      client_id: "cli-2",
+                      lane: "follow_up",
+                      text: "Shared text",
+                      images: [{ mime: "image/png", path: "/ext.png", size: 320 }],
+                    },
+                  ],
+                },
+              });
+              return;
+            }
+            if (listQueueMode === "local_plain_replaced_img") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      input_id: "q-local-plain",
+                      client_id: "cli-2",
+                      lane: "follow_up",
+                      text: "Local plain",
+                      images: [{ mime: "image/png", path: "/added.png", size: 512 }],
+                    },
+                  ],
+                },
+              });
+              return;
+            }
+            if (listQueueMode === "local_img_cleared_plain") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      input_id: "q-local-img",
+                      client_id: "cli-2",
+                      lane: "follow_up",
+                      text: "Local with img",
+                      images: [],
+                    },
+                  ],
+                },
+              });
+              return;
+            }
+          });
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: P1ScenariosWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new P1ScenariosWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // ---- Scenario A: promoting q-a MUST NOT mark unknown sibling q-b as attachmentsKnown: true ----
+      listQueueMode = "fail";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-p1",
+          data: {
+            items: [
+              { input_id: "q-a", client_id: "cli-a", lane: "follow_up", text: "Item A" },
+              { input_id: "q-b", client_id: "cli-b", lane: "follow_up", text: "Sibling B" },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue().every((q) => q.attachmentsKnown === false)).toBe(true);
+      expect(store.canEditQueuedItem(store.queue().find((q) => q.input_id === "q-b"))).toBe(false);
+
+      await store.updateQueuedInput("q-a", { lane: "steer" });
+      await Bun.sleep(20);
+      const siblingB = store.queue().find((q) => q.input_id === "q-b");
+      expect(siblingB?.attachmentsKnown).toBe(false);
+      expect(store.canEditQueuedItem(siblingB)).toBe(false);
+      await expect(store.updateQueuedInput("q-b", { text: "Overwrite B" })).rejects.toThrow(/metadata/i);
+
+      // Sibling q-b still reconciles cleanly when agent.list_queue recovers
+      listQueueMode = "sibling_recovery";
+      await store.updateQueuedInput("q-a", { text: "Edited A" });
+      await Bun.sleep(20);
+      const siblingBRecovered = store.queue().find((q) => q.input_id === "q-b");
+      expect(siblingBRecovered?.attachmentsKnown).toBe(true);
+      expect(store.canEditQueuedItem(siblingBRecovered)).toBe(false);
+      expect(store.canEditQueuedItem(store.queue().find((q) => q.input_id === "q-a"))).toBe(true);
+
+      // ---- Scenario B (part 1): confirmed q-1 externally mutated via bare queue/changed ----
+      listQueueMode = "q1_plain";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 11,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-1", client_id: "cli-1", lane: "follow_up", text: "Shared text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(true);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // Client 2 replaces q-1 with an image (same text!), Core emits bare queue/changed
+      const listBeforeFail = sent.filter((m) => m.method === "agent.list_queue").length;
+      listQueueMode = "fail";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 12,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-1", client_id: "cli-2", lane: "follow_up", text: "Shared text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeFail + 1);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(false);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await expect(store.updateQueuedInput("q-1", { text: "Would drop img" })).rejects.toThrow();
+
+      // Reconcile succeeds with byte-stripped image -> attachmentsKnown true, canEditQueuedItem still false
+      listQueueMode = "q1_replaced_img";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 13,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-1", client_id: "cli-2", lane: "follow_up", text: "Shared text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeFail + 2);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(true);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+
+      // Empty queue/changed emits ZERO agent.list_queue calls
+      const listBeforeEmpty = sent.filter((m) => m.method === "agent.list_queue").length;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 14, session_id: "s-p1", data: { items: [] } },
+      });
+      await Bun.sleep(15);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeEmpty);
+
+      // ---- Scenario B (part 2): stale local receipt invalidated on bare queue/changed + authoritative diff ----
+      await store.sendPrompt("Local plain");
+      // One-shot initial bare queue/changed works cleanly with 0 list_queue calls
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 15,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-local-plain", client_id: "c1", lane: "follow_up", text: "Local plain" }] },
+        },
+      });
+      await Bun.sleep(15);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeEmpty);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // Client 2 adds an image externally on q-local-plain -> second bare queue/changed triggers list_queue & wipes stale receipt
+      listQueueMode = "local_plain_replaced_img";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 16,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-local-plain", client_id: "c2", lane: "follow_up", text: "Local plain" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(sent.filter((m) => m.method === "agent.list_queue").length).toBe(listBeforeEmpty + 1);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+
+      // Client 1 sends image -> Client 2 clears image to plain text (images: []) -> stale local image is dropped completely!
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 17, session_id: "s-p1", data: { items: [] } },
+      });
+      await Bun.sleep(5);
+      await store.sendPrompt("Local with img", "prompt", [
+        { id: "att-1", kind: "image", name: "a.png", mime: "image/png", size: 4, data: "QUJD" },
+      ]);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 18,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-local-img", client_id: "c1", lane: "follow_up", text: "Local with img" }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.queue()[0]?.images?.length).toBe(1);
+
+      listQueueMode = "local_img_cleared_plain";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 19,
+          session_id: "s-p1",
+          data: { items: [{ input_id: "q-local-img", client_id: "c2", lane: "follow_up", text: "Local with img" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue()[0]?.images ?? []).toEqual([]);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+      await store.updateQueuedInput("q-local-img", { text: "Plain edit now" });
+      expect(updatesSent[updatesSent.length - 1]?.input).toBe("Plain edit now");
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
   });
 });
 
