@@ -974,3 +974,24 @@ export interface WebCatalogChangedEvent {
   prefix?: string;
   dist_digest?: string;
 }
+
+export interface ServiceMethodDescriptor {
+  doc?: string;
+  expose?: string;
+  access?: string;
+  scope?: "host" | "workspace" | "session" | string;
+  parameters?: {
+    properties?: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export interface ServiceCatalogEntry {
+  name: string;
+  doc?: string;
+  methods?: Record<string, ServiceMethodDescriptor>;
+}
+
+export interface ServicesListResult {
+  data: ServiceCatalogEntry[];
+}

@@ -131,7 +131,15 @@ export function PanelHost(props: PanelHostProps) {
 
     const mountAc = new AbortController();
     let mountedBridge: PanelHostBridge | null = null;
+    let openedInstanceId: string | null = null;
+    let closedOpenedInstance = false;
     let cleanedUp = false;
+
+    const closeOpenedInstance = (reason: string) => {
+      if (!openedInstanceId || closedOpenedInstance) return;
+      closedOpenedInstance = true;
+      void props.closePanel?.(openedInstanceId, reason);
+    };
 
     setErrorInfo(null);
     setBridgeState("handshaking");
@@ -147,6 +155,9 @@ export function PanelHost(props: PanelHostProps) {
         b.iframe.style.display = "none";
         b.iframe.setAttribute("aria-hidden", "true");
         void b.dispose("unmounted");
+        closeOpenedInstance("unmounted");
+      } else {
+        closeOpenedInstance("aborted_before_mount");
       }
       props.onStatusChange?.("disposed");
     });
@@ -157,10 +168,11 @@ export function PanelHost(props: PanelHostProps) {
         let opened: OpenPanelResult;
         if (props.openPanel) {
           opened = await props.openPanel(panel, mountAc.signal);
+          if (opened?.instance_id) {
+            openedInstanceId = opened.instance_id;
+          }
           if (cleanedUp || mountAc.signal.aborted) {
-            if (opened?.instance_id) {
-              void props.closePanel?.(opened.instance_id, "aborted_before_mount");
-            }
+            closeOpenedInstance("aborted_before_mount");
             return;
           }
         } else {
@@ -172,6 +184,7 @@ export function PanelHost(props: PanelHostProps) {
             dist_digest: panel.dist_digest,
             methods: panel.methods ?? deriveAllowedMethodsFromRequires(panel.requires_services),
           };
+          openedInstanceId = opened.instance_id;
         }
 
         if (opened.mount_generation && opened.mount_generation !== expectedMountGen) {
@@ -183,7 +196,7 @@ export function PanelHost(props: PanelHostProps) {
 
         const safeEntryUrl = validatePanelEntryUrl(opened.entry_url, exactOrigin);
         if (!frameHostRef || cleanedUp || mountAc.signal.aborted) {
-          void props.closePanel?.(opened.instance_id, "aborted_before_mount");
+          closeOpenedInstance("aborted_before_mount");
           return;
         }
 
@@ -249,6 +262,9 @@ export function PanelHost(props: PanelHostProps) {
             props.onStatusChange?.("error");
           },
           onCloseInstance: ({ instanceId, reason }) => {
+            if (instanceId === openedInstanceId) {
+              closedOpenedInstance = true;
+            }
             void props.closePanel?.(instanceId, reason);
           },
           onFocusRestored: (target) => {
@@ -259,14 +275,16 @@ export function PanelHost(props: PanelHostProps) {
         if (cleanedUp || mountAc.signal.aborted) {
           created.iframe.style.display = "none";
           void created.dispose("aborted_after_create");
+          closeOpenedInstance("aborted_after_create");
           return;
         }
 
         mountedBridge = created;
         setActiveBridge(created);
       } catch (err) {
-        if (cleanedUp || mountAc.signal.aborted) return;
         const code = err instanceof PanelSdkError ? err.code : "open_failed";
+        closeOpenedInstance(code);
+        if (cleanedUp || mountAc.signal.aborted) return;
         const message = err instanceof Error ? err.message : "Failed to open panel";
         setErrorInfo({ code, message });
         setBridgeState("error");

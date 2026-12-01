@@ -1165,4 +1165,195 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(panelRoot.dataset.panelDisposed).toBe("true");
     expect(mounted.context.signal.aborted).toBe(true);
   });
+
+  test("bounds request-id bookkeeping across long-lived calls while blocking old and custom ID replays (#16)", async () => {
+    const container = createContainer();
+    const bridge = createPanelHostBridge({
+      container,
+      entryUrl: "/panels/bounded.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      requestSeqWindowSize: 8,
+      maxTrackedRequestIds: 4,
+      binding: {
+        scope: "host",
+        plugin: "bounded-plugin",
+        panel_id: "main",
+        instance_id: "inst-bounded",
+        mount_generation: "mg-1",
+      },
+      methods: ["status.get"],
+      onCall: async () => ({ ok: true }),
+    });
+    bridgesToCleanup.push(bridge);
+
+    const ch = new MessageChannel();
+    const { nonce } = readFragmentParams(bridge.iframe);
+    const messages: unknown[] = [];
+    ch.port1.onmessage = (ev) => messages.push(ev.data);
+    ch.port1.start();
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO", nonce },
+        origin: "null",
+        source: bridge.iframe.contentWindow,
+        ports: [ch.port2],
+      }),
+    );
+    await Bun.sleep(10);
+    ch.port1.postMessage({ protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "READY" });
+    await bridge.ready;
+
+    // 1. Send 30 sequential canonical client calls (> window size 8)
+    for (let seq = 1; seq <= 30; seq += 1) {
+      ch.port1.postMessage({
+        protocol: MARE_PANEL_PROTOCOL,
+        v: MARE_PANEL_VERSION,
+        type: "CALL",
+        id: `inst-bounded:${seq}`,
+        method: "status.get",
+      });
+    }
+    await Bun.sleep(20);
+
+    const okResults = messages.filter(
+      (m) => (m as { type?: string; result?: unknown }).type === "RESULT",
+    );
+    expect(okResults.length).toBe(30);
+
+    // 2. Old evicted sequence ID (below watermark: 30 - 8 = 22) and recent ID (inside window) BOTH reject replay
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "inst-bounded:1",
+      method: "status.get",
+    });
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "inst-bounded:29",
+      method: "status.get",
+    });
+
+    // 3. Out-of-order seq within active window (e.g. jump to 35, then send 31 once) works, replay rejects
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "inst-bounded:35",
+      method: "status.get",
+    });
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "inst-bounded:31",
+      method: "status.get",
+    });
+    await Bun.sleep(10);
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "inst-bounded:31",
+      method: "status.get",
+    });
+
+    // 4. Custom non-canonical IDs fill bounded set (cap = 4), never evict "custom-1", and reject 5th custom ID
+    for (const cid of ["custom-1", "custom-2", "custom-3", "custom-4"]) {
+      ch.port1.postMessage({
+        protocol: MARE_PANEL_PROTOCOL,
+        v: MARE_PANEL_VERSION,
+        type: "CALL",
+        id: cid,
+        method: "status.get",
+      });
+    }
+    await Bun.sleep(10);
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "custom-1",
+      method: "status.get",
+    });
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "custom-5",
+      method: "status.get",
+    });
+    // Canonical sequence IDs continue unaffected even after custom ID table reaches cap
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "inst-bounded:36",
+      method: "status.get",
+    });
+    await Bun.sleep(20);
+
+    const errForId = (id: string) =>
+      messages.find(
+        (m) => (m as { type?: string; id?: string }).type === "ERROR" && (m as { id?: string }).id === id,
+      ) as { error?: { code?: string } } | undefined;
+
+    expect(errForId("inst-bounded:1")?.error?.code).toBe("duplicate_request_id");
+    expect(errForId("inst-bounded:29")?.error?.code).toBe("duplicate_request_id");
+    expect(errForId("inst-bounded:31")?.error?.code).toBe("duplicate_request_id");
+    expect(errForId("custom-1")?.error?.code).toBe("duplicate_request_id");
+    expect(errForId("custom-5")?.error?.code).toBe("invalid_request_id");
+    expect(
+      messages.some(
+        (m) => (m as { type?: string; id?: string }).type === "RESULT" && (m as { id?: string }).id === "inst-bounded:36",
+      ),
+    ).toBe(true);
+
+    ch.port1.close();
+  });
+
+  test("client settles pending call with response_too_large when host reply exceeds maxMessageBytes", async () => {
+    const container = createContainer();
+    const bridge = createPanelHostBridge({
+      container,
+      entryUrl: "/panels/oversized-reply.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      binding: {
+        scope: "host",
+        plugin: "size-test",
+        panel_id: "main",
+        instance_id: "inst-size",
+        mount_generation: "mg-size",
+      },
+      methods: ["status.get"],
+      onCall: async () => ({ blob: "a".repeat(2048) }),
+    });
+    bridgesToCleanup.push(bridge);
+
+    const fakeChild = createFakeChildWindow(bridge.iframe);
+    const mounted = await mountMarePanel(
+      () => {},
+      {
+        windowObj: fakeChild as unknown as Window,
+        maxMessageBytes: 1024,
+      },
+    );
+    await bridge.ready;
+
+    let caught: unknown = null;
+    try {
+      await mounted.context.call("status.get", {});
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toMatchObject({ code: "response_too_large" });
+    mounted.dispose();
+  });
 });

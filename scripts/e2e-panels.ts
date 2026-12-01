@@ -392,6 +392,7 @@ try {
   await page.waitForSelector('[data-component="mare-app"]');
   await page.waitForFunction(() => document.body.innerText.includes("Connected"), null, { timeout: 10_000 });
 
+  await page.locator('button[aria-label="Toggle workbench inspector"]').click();
   await page.locator("#inspector-tab-runtime").click();
   await page.waitForSelector('[data-panel-entry="ci-fixture-panel:overview"]', { timeout: 8_000 });
   await page.waitForSelector('[data-panel-entry="gated-plugin:admin"]', { timeout: 8_000 });

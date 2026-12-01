@@ -2,13 +2,17 @@ import {
   Activity,
   BarChart3,
   Blocks,
+  Clock,
   Cpu,
   Globe,
   Layers,
+  ListChecks,
   ListTodo,
   Puzzle,
   Shield,
   Terminal,
+  Users,
+  Workflow,
 } from "lucide-solid";
 import { Show } from "solid-js";
 import { shortDigest, type ProvenanceDisplay } from "@mare-web/panel-sdk/provenance";
@@ -28,6 +32,14 @@ export function PanelIcon(props: { icon?: string; size?: number }) {
       return <Layers size={size()} class="text-primary shrink-0" />;
     case "list":
       return <ListTodo size={size()} class="text-primary shrink-0" />;
+    case "checklist":
+      return <ListChecks size={size()} class="text-primary shrink-0" />;
+    case "clock":
+      return <Clock size={size()} class="text-primary shrink-0" />;
+    case "users":
+      return <Users size={size()} class="text-primary shrink-0" />;
+    case "workflow":
+      return <Workflow size={size()} class="text-primary shrink-0" />;
     case "shield":
       return <Shield size={size()} class="text-primary shrink-0" />;
     case "blocks":

@@ -7,6 +7,7 @@ import { App } from "../src/App";
 import { InspectorPane } from "../src/components/InspectorPane";
 import { resolvePanelProvenance } from "../src/components/panel-helpers";
 import { PanelHost } from "../src/components/PanelHost";
+import { PanelIcon } from "../src/components/PanelProvenance";
 import type { WebSocketLike } from "../src/rpc/client";
 import type { PanelView, WebAssetInfo } from "../src/rpc/types";
 import { createMareStore } from "../src/state/store";
@@ -478,7 +479,11 @@ describe("createMareStore panel & asset RPC integration", () => {
               snapshot: { widgets: [], statuses: [], overlays: [] },
             });
           } else if (msg.method === "events.subscribe") {
-            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+            reply({
+              mode: "live",
+              session_epoch: msg.params?.session_id === "s2" ? "ep2" : "ep1",
+              seq: 1,
+            });
           } else if (msg.method === "session.list_items") {
             reply({ data: [] });
           } else if (msg.method === "webserver.list_assets") {
@@ -798,7 +803,11 @@ describe("createMareStore panel & asset RPC integration", () => {
           } else if (msg.method === "ui.attach") {
             reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
           } else if (msg.method === "events.subscribe") {
-            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+            reply({
+              mode: "live",
+              session_epoch: msg.params?.session_id === "s2" ? "ep2" : "ep1",
+              seq: 1,
+            });
           } else if (msg.method === "webserver.list_panels") {
             emit({
               jsonrpc: "2.0",
@@ -890,7 +899,11 @@ describe("createMareStore panel & asset RPC integration", () => {
           } else if (msg.method === "ui.attach") {
             reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
           } else if (msg.method === "events.subscribe") {
-            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+            reply({
+              mode: "live",
+              session_epoch: msg.params?.session_id === "s2" ? "ep2" : "ep1",
+              seq: 1,
+            });
           } else if (msg.method === "session.list_items") {
             reply({ data: [] });
           } else if (msg.method === "webserver.list_panels") {
@@ -1232,7 +1245,11 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
           } else if (msg.method === "ui.attach") {
             reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
           } else if (msg.method === "events.subscribe") {
-            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+            reply({
+              mode: "live",
+              session_epoch: msg.params?.session_id === "s2" ? "ep2" : "ep1",
+              seq: 1,
+            });
           } else if (msg.method === "session.list_items") {
             reply({ data: [] });
           } else {
@@ -1286,7 +1303,11 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
           } else if (msg.method === "ui.attach") {
             reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
           } else if (msg.method === "events.subscribe") {
-            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+            reply({
+              mode: "live",
+              session_epoch: msg.params?.session_id === "s2" ? "ep2" : "ep1",
+              seq: 1,
+            });
           } else if (msg.method === "session.list_items") {
             reply({ data: [] });
           } else if (msg.method === "webserver.list_panels") {
@@ -1485,5 +1506,427 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
     closeBtnB?.click();
     await Bun.sleep(10);
     expect(document.activeElement).toBe(launcherB);
+  });
+
+  test("PanelHost closes opened instance on post-open errors, stale_mount, createBridge throw, and abort before mount (#10)", async () => {
+    const closed: Array<{ instanceId: string; reason: string }> = [];
+
+    // 1. validatePanelEntryUrl failure after openPanel resolves closes the opened instance
+    mount(() => (
+      <PanelHost
+        panel={makePanel({ entry_url: "/panels/ok.html" })}
+        sessionId="s1"
+        sessionEpoch="ep1"
+        connectionGeneration={1}
+        exactParentOrigin={ORIGIN}
+        openPanel={async () => ({
+          instance_id: "leak-url-1",
+          mount_generation: "mg-1",
+          entry_url: "javascript:alert(1)",
+          methods: ["usage.get"],
+        })}
+        closePanel={(instanceId, reason) => {
+          closed.push({ instanceId, reason });
+        }}
+      />
+    ));
+    await Bun.sleep(20);
+    expect(closed).toContainEqual({ instanceId: "leak-url-1", reason: "invalid_entry_url" });
+
+    // 2. Mount generation mismatch after openPanel resolves closes the opened instance
+    mount(() => (
+      <PanelHost
+        panel={makePanel({ mount_generation: "mg-expected" })}
+        sessionId="s1"
+        sessionEpoch="ep1"
+        connectionGeneration={1}
+        exactParentOrigin={ORIGIN}
+        openPanel={async () => ({
+          instance_id: "leak-gen-1",
+          mount_generation: "mg-wrong",
+          entry_url: "/panels/ok.html",
+          methods: ["usage.get"],
+        })}
+        closePanel={(instanceId, reason) => {
+          closed.push({ instanceId, reason });
+        }}
+      />
+    ));
+    await Bun.sleep(20);
+    expect(closed).toContainEqual({ instanceId: "leak-gen-1", reason: "stale_mount" });
+
+    // 3. createBridge throw after openPanel resolves closes the opened instance
+    mount(() => (
+      <PanelHost
+        panel={makePanel()}
+        sessionId="s1"
+        sessionEpoch="ep1"
+        connectionGeneration={1}
+        exactParentOrigin={ORIGIN}
+        openPanel={async () => ({
+          instance_id: "leak-bridge-1",
+          mount_generation: "mg-1",
+          entry_url: "/panels/ok.html",
+          methods: ["usage.get"],
+        })}
+        createBridge={() => {
+          throw new Error("bridge boom");
+        }}
+        closePanel={(instanceId, reason) => {
+          closed.push({ instanceId, reason });
+        }}
+      />
+    ));
+    await Bun.sleep(20);
+    expect(closed).toContainEqual({ instanceId: "leak-bridge-1", reason: "open_failed" });
+
+    // 4. Unmount/abort while openPanel is in-flight closes the resolved instance once openPanel settles
+    let resolveInflight!: (res: {
+      instance_id: string;
+      mount_generation: string;
+      entry_url: string;
+      methods: string[];
+    }) => void;
+    const [show, setShow] = createSignal(true);
+    mount(() => (
+      <>
+        {show() ? (
+          <PanelHost
+            panel={makePanel()}
+            sessionId="s1"
+            sessionEpoch="ep1"
+            connectionGeneration={1}
+            exactParentOrigin={ORIGIN}
+            openPanel={() =>
+              new Promise((resolve) => {
+                resolveInflight = resolve;
+              })
+            }
+            closePanel={(instanceId, reason) => {
+              closed.push({ instanceId, reason });
+            }}
+          />
+        ) : null}
+      </>
+    ));
+    await Bun.sleep(5);
+    setShow(false);
+    resolveInflight({
+      instance_id: "leak-abort-1",
+      mount_generation: "mg-1",
+      entry_url: "/panels/ok.html",
+      methods: ["usage.get"],
+    });
+    await Bun.sleep(20);
+    expect(closed).toContainEqual({ instanceId: "leak-abort-1", reason: "aborted_before_mount" });
+  });
+
+  test("PanelIcon renders crisp distinct icons for clock, users, checklist, and workflow (#20)", () => {
+    const defaultRoot = mount(() => <PanelIcon />);
+    const defaultSvg = defaultRoot.querySelector("svg")?.outerHTML ?? "";
+    expect(defaultSvg).not.toBe("");
+
+    for (const iconName of ["clock", "users", "checklist", "workflow", "list"]) {
+      const root = mount(() => <PanelIcon icon={iconName} size={16} />);
+      const svg = root.querySelector("svg");
+      expect(svg, `PanelIcon(${iconName})`).not.toBeNull();
+      expect(svg!.outerHTML, `PanelIcon(${iconName}) should not fall back to Puzzle`).not.toBe(
+        defaultSvg,
+      );
+    }
+  });
+});
+
+describe("Dynamic services.list panel RPC routing (#6)", () => {
+  test("derives session_id and expected_epoch dynamically from services.list across official & mixed-scope plugin services", async () => {
+    let ws!: MockSocket;
+    let reloadDynamicAdded = false;
+    const calledRpcs: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.2.0" },
+              capabilities: {
+                methods: [
+                  "services.list",
+                  "webserver.list_panels",
+                  "todo.snapshot",
+                  "workflows.snapshot",
+                  "workflows.inspect",
+                  "workflows.tool_name",
+                  "terminals.snapshot",
+                  "terminals.list",
+                  "team.snapshot",
+                  "schedule.snapshot",
+                  "schedule.control",
+                  "schedule.view",
+                  "schedule.history",
+                  "schedule.toggle_durable",
+                  "custom.host_sid_only",
+                  "dynamic.inspect",
+                ],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: {
+                session_id: "s1",
+                session_epoch: "ep1",
+                cwd: "/repo",
+                loaded: true,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+              },
+            });
+          } else if (msg.method === "ui.attach") {
+            reply({
+              session_id: "s1",
+              session_epoch: "ep1",
+              responder: true,
+              takeover: [],
+              snapshot: { widgets: [], statuses: [], overlays: [] },
+            });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+          } else if (msg.method === "services.list") {
+            reply({
+              data: [
+                {
+                  name: "todo",
+                  methods: {
+                    snapshot: {
+                      scope: "session",
+                      parameters: {
+                        type: "object",
+                        properties: {
+                          session_id: { type: "string" },
+                          expected_epoch: { type: "string" },
+                        },
+                      },
+                    },
+                  },
+                },
+                {
+                  name: "workflows",
+                  methods: {
+                    tool_name: {
+                      scope: "host",
+                      parameters: { type: "object", properties: {} },
+                    },
+                    snapshot: {
+                      scope: "session",
+                      parameters: { type: "object", properties: {} },
+                    },
+                    inspect: {
+                      scope: "session",
+                      parameters: {
+                        type: "object",
+                        properties: {
+                          run_id: { type: "string" },
+                          session_id: { type: "string" },
+                          expected_epoch: { type: "string" },
+                        },
+                      },
+                    },
+                  },
+                },
+                {
+                  name: "terminals",
+                  methods: {
+                    list: { scope: "host", parameters: { type: "object", properties: {} } },
+                    snapshot: { scope: "session", parameters: { type: "object", properties: {} } },
+                  },
+                },
+                {
+                  name: "team",
+                  methods: {
+                    snapshot: { scope: "session", parameters: { type: "object", properties: {} } },
+                  },
+                },
+                {
+                  name: "schedule",
+                  methods: {
+                    snapshot: { scope: "session", parameters: { type: "object", properties: {} } },
+                    control: { scope: "session", parameters: { type: "object", properties: {} } },
+                    view: { scope: "host", parameters: { type: "object", properties: { request: { type: "object" } } } },
+                    history: { scope: "host", parameters: { type: "object", properties: { request: { type: "object" } } } },
+                    toggle_durable: { scope: "host", parameters: { type: "object", properties: { id: { type: "string" } } } },
+                  },
+                },
+                {
+                  name: "custom",
+                  methods: {
+                    host_sid_only: {
+                      scope: "host",
+                      parameters: {
+                        type: "object",
+                        properties: { session_id: { type: "string" } },
+                      },
+                    },
+                  },
+                },
+                ...(reloadDynamicAdded
+                  ? [
+                      {
+                        name: "dynamic",
+                        methods: {
+                          inspect: {
+                            scope: "session",
+                            parameters: {
+                              type: "object",
+                              properties: {
+                                session_id: { type: "string" },
+                                expected_epoch: { type: "string" },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            });
+          } else if (msg.method === "webserver.list_panels") {
+            reply({
+              data: [
+                makePanel({
+                  plugin: "official-panels",
+                  panel_id: "hub",
+                  slot: "main",
+                  scope: "session",
+                  mount_generation: undefined,
+                  asset_epoch: "ep-hub-1",
+                  methods: [
+                    "todo.snapshot",
+                    "workflows.tool_name",
+                    "workflows.snapshot",
+                    "workflows.inspect",
+                    "terminals.list",
+                    "terminals.snapshot",
+                    "team.snapshot",
+                    "schedule.snapshot",
+                    "schedule.control",
+                    "schedule.view",
+                    "schedule.history",
+                    "schedule.toggle_durable",
+                    "custom.host_sid_only",
+                    ...(reloadDynamicAdded ? ["dynamic.inspect"] : []),
+                  ],
+                }),
+              ],
+            });
+          } else if (
+            msg.method.startsWith("todo.") ||
+            msg.method.startsWith("workflows.") ||
+            msg.method.startsWith("terminals.") ||
+            msg.method.startsWith("team.") ||
+            msg.method.startsWith("schedule.") ||
+            msg.method.startsWith("custom.") ||
+            msg.method.startsWith("dynamic.")
+          ) {
+            calledRpcs.push({ method: msg.method, params: msg.params });
+            reply({ ok: true });
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(40);
+
+    let panel = store.sessionPanels()[0]!;
+    const ac = new AbortController();
+    const makeCtx = (instanceId: string) => ({
+      signal: ac.signal,
+      instanceId,
+      connectionGeneration: store.connectionGeneration(),
+      viewGeneration: 0,
+      mountGeneration: "ep-hub-1",
+      binding: {
+        scope: "session" as const,
+        plugin: panel.plugin,
+        panel_id: panel.panel_id,
+        instance_id: instanceId,
+        mount_generation: "ep-hub-1",
+        session_id: "s1",
+        session_epoch: "ep1",
+      },
+    });
+
+    const opened = await store.openPanel(panel);
+    const ctx = makeCtx(opened.instance_id);
+
+    // Session-scoped service methods inject both session_id and expected_epoch
+    for (const sessionMethod of [
+      "todo.snapshot",
+      "workflows.snapshot",
+      "workflows.inspect",
+      "terminals.snapshot",
+      "team.snapshot",
+      "schedule.snapshot",
+      "schedule.control",
+    ]) {
+      await store.callPanelMethod(opened.instance_id, sessionMethod, { probe: 1 }, ctx, panel);
+      expect(calledRpcs.at(-1), sessionMethod).toEqual({
+        method: sessionMethod,
+        params: { probe: 1, session_id: "s1", expected_epoch: "ep1" },
+      });
+    }
+
+    // Host-scoped methods in mixed services keep host scope (no session_id/expected_epoch)
+    for (const hostMethod of [
+      "workflows.tool_name",
+      "terminals.list",
+      "schedule.view",
+      "schedule.history",
+      "schedule.toggle_durable",
+    ]) {
+      await store.callPanelMethod(opened.instance_id, hostMethod, { arg: "x" }, ctx, panel);
+      expect(calledRpcs.at(-1), hostMethod).toEqual({
+        method: hostMethod,
+        params: { arg: "x" },
+      });
+    }
+
+    // Host-scoped method declaring session_id in parameters.properties injects session_id ONLY
+    await store.callPanelMethod(opened.instance_id, "custom.host_sid_only", { q: 1 }, ctx, panel);
+    expect(calledRpcs.at(-1)).toEqual({
+      method: "custom.host_sid_only",
+      params: { q: 1, session_id: "s1" },
+    });
+
+    // Dynamic catalog update after plugin reload resolves newly added session service
+    reloadDynamicAdded = true;
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 2, session_id: "s1", reason: "reload" },
+    });
+    await Bun.sleep(40);
+    panel = store.sessionPanels()[0]!;
+    const reopened = await store.openPanel(panel);
+    await store.callPanelMethod(
+      reopened.instance_id,
+      "dynamic.inspect",
+      { id: "run-1" },
+      makeCtx(reopened.instance_id),
+      panel,
+    );
+    expect(calledRpcs.at(-1)).toEqual({
+      method: "dynamic.inspect",
+      params: { id: "run-1", session_id: "s1", expected_epoch: "ep1" },
+    });
+
+    store.stop();
   });
 });

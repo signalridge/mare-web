@@ -55,6 +55,10 @@ export interface PanelCallContext {
   binding: PanelBinding;
 }
 
+const DEFAULT_REQUEST_SEQ_WINDOW = 1024;
+const DEFAULT_MAX_OPAQUE_REQUEST_IDS = 1024;
+const CANONICAL_SEQ_RE = /^(?:0|[1-9]\d*)$/;
+
 export interface PanelHostBridgeOptions {
   container?: HTMLElement | null;
   iframe?: HTMLIFrameElement;
@@ -71,6 +75,8 @@ export interface PanelHostBridgeOptions {
   disposeAckTimeoutMs?: number;
   maxConcurrentCalls?: number;
   maxMessageBytes?: number;
+  requestSeqWindowSize?: number;
+  maxTrackedRequestIds?: number;
   windowObj?: Window;
   documentObj?: Document;
   onCall: (method: string, params: unknown, ctx: PanelCallContext) => Promise<unknown> | unknown;
@@ -143,6 +149,14 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   const disposeAckTimeoutMs = Math.max(1, options.disposeAckTimeoutMs ?? DEFAULT_DISPOSE_ACK_TIMEOUT_MS);
   const maxConcurrentCalls = Math.max(1, options.maxConcurrentCalls ?? DEFAULT_MAX_CONCURRENT_CALLS);
   const maxMessageBytes = Math.max(256, options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES);
+  const requestSeqWindowSize = Math.max(
+    1,
+    options.requestSeqWindowSize ?? DEFAULT_REQUEST_SEQ_WINDOW,
+  );
+  const maxOpaqueRequestIds = Math.max(
+    1,
+    options.maxTrackedRequestIds ?? DEFAULT_MAX_OPAQUE_REQUEST_IDS,
+  );
 
   const iframe = options.iframe ?? doc.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");
@@ -159,8 +173,49 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   let currentTheme = sanitizeThemeSnapshot(options.theme ?? null);
   let lastThemeRevision = currentTheme ? currentTheme.revision : -Infinity;
 
-  const usedRequestIds = new Set<string>();
+  const instanceSeqPrefix = `${binding.instance_id}:`;
+  let seqWatermark = -1;
+  let maxInstanceSeq = -1;
+  const recentInstanceSeqs = new Set<number>();
+  const usedOpaqueRequestIds = new Set<string>();
   const pendingCalls = new Map<string, AbortController>();
+
+  const parseInstanceSeq = (id: string): number | null => {
+    if (!id.startsWith(instanceSeqPrefix)) return null;
+    const rawSeq = id.slice(instanceSeqPrefix.length);
+    if (!CANONICAL_SEQ_RE.test(rawSeq)) return null;
+    const n = Number(rawSeq);
+    return Number.isSafeInteger(n) ? n : null;
+  };
+
+  const isRequestIdSeen = (id: string): boolean => {
+    const seq = parseInstanceSeq(id);
+    if (seq !== null) {
+      return seq <= seqWatermark || recentInstanceSeqs.has(seq);
+    }
+    return usedOpaqueRequestIds.has(id);
+  };
+
+  const recordAcceptedRequestId = (id: string): void => {
+    const seq = parseInstanceSeq(id);
+    if (seq !== null) {
+      recentInstanceSeqs.add(seq);
+      if (seq > maxInstanceSeq) {
+        maxInstanceSeq = seq;
+      }
+      const targetWatermark = maxInstanceSeq - requestSeqWindowSize;
+      if (targetWatermark > seqWatermark) {
+        seqWatermark = targetWatermark;
+        for (const seen of recentInstanceSeqs) {
+          if (seen <= seqWatermark) {
+            recentInstanceSeqs.delete(seen);
+          }
+        }
+      }
+      return;
+    }
+    usedOpaqueRequestIds.add(id);
+  };
 
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let disposeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -214,7 +269,8 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
     if (typeof id !== "string" || id.length === 0) {
       return;
     }
-    if (usedRequestIds.has(id)) {
+    const instanceSeq = parseInstanceSeq(id);
+    if (isRequestIdSeen(id)) {
       try {
         postToPort({
           protocol: MARE_PANEL_PROTOCOL,
@@ -259,7 +315,25 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       return;
     }
 
-    usedRequestIds.add(id);
+    if (instanceSeq === null && usedOpaqueRequestIds.size >= maxOpaqueRequestIds) {
+      try {
+        postToPort({
+          protocol: MARE_PANEL_PROTOCOL,
+          v: MARE_PANEL_VERSION,
+          type: "ERROR",
+          id,
+          error: {
+            code: "invalid_request_id",
+            message: "Custom request id limit reached; use monotonic instance sequence ids",
+          },
+        });
+      } catch {
+        // Port may already be closing.
+      }
+      return;
+    }
+
+    recordAcceptedRequestId(id);
 
     const callController = new AbortController();
     pendingCalls.set(id, callController);
@@ -594,6 +668,8 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       ctrl.abort();
     }
     pendingCalls.clear();
+    recentInstanceSeqs.clear();
+    usedOpaqueRequestIds.clear();
     rejectReady(new PanelSdkError("disposed", `Panel bridge disposed (${reason})`));
 
     if (!instanceCloseNotified) {

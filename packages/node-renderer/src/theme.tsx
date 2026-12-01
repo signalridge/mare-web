@@ -129,8 +129,8 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
 
     const decls: string[] = [];
     if (entry.reverse) {
-      decls.push(`color: ${bg ?? "var(--mare-bg, var(--bg-app, #0c0e13))"};`);
-      decls.push(`background-color: ${fg ?? "var(--mare-fg, var(--text, #e6e9f0))"};`);
+      decls.push(`color: ${bg ?? "var(--mare-bg, var(--bg-app))"};`);
+      decls.push(`background-color: ${fg ?? "var(--mare-fg, var(--text))"};`);
     } else {
       if (fg) decls.push(`color: var(--mare-${key}-fg);`);
       if (bg) decls.push(`background-color: var(--mare-${key}-bg);`);

@@ -109,8 +109,8 @@ export function resolveWireStyle(
   const fg = resolveColorValue(tbl.fg);
   const bg = resolveColorValue(tbl.bg);
   if (tbl.reverse) {
-    css.color = bg ?? "var(--mare-bg, var(--bg, #111318))";
-    css["background-color"] = fg ?? "var(--mare-fg, var(--text, #e6edf3))";
+    css.color = bg ?? "var(--mare-bg, var(--bg-app))";
+    css["background-color"] = fg ?? "var(--mare-fg, var(--text, currentColor))";
   } else {
     if (fg) css.color = fg;
     if (bg) css["background-color"] = bg;

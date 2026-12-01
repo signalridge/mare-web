@@ -2,7 +2,7 @@
   font-family: var(--font-sans, "Geist Variable", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   font-size: 14px;
   line-height: 1.55;
-  color: var(--mare-text, var(--text, currentColor));
+  color: var(--mare-MareText-fg, var(--mare-fg, var(--text, currentColor)));
   min-width: 0;
 }
 
