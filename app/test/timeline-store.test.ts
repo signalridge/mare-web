@@ -4569,5 +4569,213 @@ describe("createMareStore baseline + callbacks", () => {
     });
     await dispose;
   });
+
+  test("P1-1 delta2: targetIds short-circuits siblings with display prev.images across updateQueuedInput and recordLocalQueueReceipt, and update_queued authoritativeIds invalidates stale local receipts", async () => {
+    let failListQueue = false;
+    let promptSeq = 0;
+
+    class Delta2Ws {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "events.subscribe", "agent.get", "agent.list_queue", "agent.prompt", "agent.update_queued"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-d2", session_epoch: "ep-d2", name: "D2", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-d2", name: "D2", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-d2", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 0 } }));
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          queueMicrotask(() => {
+            if (failListQueue) {
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "list failed" } });
+            } else {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+            }
+          });
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          promptSeq += 1;
+          const id = promptSeq === 1 ? "q-c" : "q-lane-srv";
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { status: "queued", input_id: id } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          const iid = msg.params.input_id;
+          queueMicrotask(() => {
+            if (iid === "q-lane-srv") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  input_id: "q-lane-srv",
+                  lane: msg.params.lane ?? "steer",
+                  text: "Lane local",
+                  images: [{ mime: "image/png", path: "/srv.png", size: 222 }],
+                },
+              });
+              return;
+            }
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                input_id: iid,
+                lane: msg.params.lane ?? "steer",
+                text: "Sibling A",
+                images: [],
+              },
+            });
+          });
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: Delta2Ws;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new Delta2Ws()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // Seed q-a (plain) and q-b (with usable local/prev image bytes), then emit bare queue/changed while list_queue fails
+      // so q-b enters attachmentsKnown: false while still retaining display-only prev.images!
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-d2",
+          data: {
+            items: [
+              { input_id: "q-a", lane: "follow_up", text: "Sibling A", images: [] },
+              { input_id: "q-b", lane: "follow_up", text: "Sibling B", images: [{ mime: "image/png", data: "QUJD" }] },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.queue().every((q) => q.attachmentsKnown === true)).toBe(true);
+
+      failListQueue = true;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 3,
+          session_id: "s-d2",
+          data: {
+            items: [
+              { input_id: "q-a", lane: "follow_up", text: "Sibling A" },
+              { input_id: "q-b", lane: "follow_up", text: "Sibling B" },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(20);
+      const qBDisplay = store.queue().find((q) => q.input_id === "q-b");
+      expect(qBDisplay?.attachmentsKnown).toBe(false);
+      expect(qBDisplay?.images?.length).toBe(1);
+      expect(store.canEditQueuedItem(qBDisplay)).toBe(false);
+
+      // Case 1: updateQueuedInput(q-a, { lane: "steer" }) MUST NOT promote sibling q-b carrying display-only prev.images!
+      await store.updateQueuedInput("q-a", { lane: "steer" });
+      await Bun.sleep(15);
+      const qBAfterUpdateA = store.queue().find((q) => q.input_id === "q-b");
+      expect(qBAfterUpdateA?.attachmentsKnown).toBe(false);
+      expect(qBAfterUpdateA?.images?.length).toBe(1);
+      expect(store.canEditQueuedItem(qBAfterUpdateA)).toBe(false);
+
+      // Case 2: unrelated C receives a prompt receipt (recordLocalQueueReceipt) -> sibling q-b STILL untouched!
+      await store.sendPrompt("Unrelated C");
+      await Bun.sleep(15);
+      const qBAfterReceiptC = store.queue().find((q) => q.input_id === "q-b");
+      expect(qBAfterReceiptC?.attachmentsKnown).toBe(false);
+      expect(qBAfterReceiptC?.images?.length).toBe(1);
+      expect(store.canEditQueuedItem(qBAfterReceiptC)).toBe(false);
+
+      // Case 3: lane-only update_queued returning byte-less server images invalidates stale empty local receipt
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 4, session_id: "s-d2", data: { items: [] } },
+      });
+      await Bun.sleep(5);
+      await store.sendPrompt("Lane local");
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 5,
+          session_id: "s-d2",
+          data: { items: [{ input_id: "q-lane-srv", lane: "follow_up", text: "Lane local" }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      await store.updateQueuedInput("q-lane-srv", { lane: "steer" });
+      await Bun.sleep(10);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(true);
+      expect(store.queue()[0]?.images?.[0]?.path).toBe("/srv.png");
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await expect(store.updateQueuedInput("q-lane-srv", { text: "Would drop srv img" })).rejects.toThrow();
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
 });
 

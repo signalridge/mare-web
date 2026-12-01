@@ -399,7 +399,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   function mergeQueueWithLocal(
     items: QueuedInput[],
-    opts: { pruneMissing?: boolean; mode?: QueueMergeMode; knownIds?: ReadonlySet<string> } = {},
+    opts: {
+      pruneMissing?: boolean;
+      mode?: QueueMergeMode;
+      targetIds?: ReadonlySet<string>;
+      authoritativeIds?: ReadonlySet<string>;
+      knownIds?: ReadonlySet<string>;
+    } = {},
   ): QueuedInput[] {
     const pruneMissing = opts.pruneMissing ?? true;
     const mode: QueueMergeMode = opts.mode ?? "event";
@@ -412,9 +418,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     const merged = items.map((item) => {
       const id = item.input_id ?? item.id;
       if (id) activeIds.add(id);
+      if (mode === "local_patch" && (!id || !opts.targetIds?.has(id))) {
+        return item;
+      }
+      const isAuthoritativeItem =
+        mode === "authoritative" || Boolean(id && opts.authoritativeIds?.has(id));
       const prev = id ? prevById.get(id) : undefined;
       let localEntry = id ? localQueueAttachments.get(id) : undefined;
-      if (mode === "authoritative" && id && localEntry && !localReceiptMatchesServerItem(localEntry, item)) {
+      if (isAuthoritativeItem && id && localEntry && !localReceiptMatchesServerItem(localEntry, item)) {
         localQueueAttachments.delete(id);
         setLocalQueueVersion((n) => n + 1);
         localEntry = undefined;
@@ -423,7 +434,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
       const hasImages = Array.isArray(item.images) && item.images.length > 0;
       const serverClearedImages =
-        (mode === "authoritative" || mode === "local_patch") &&
+        isAuthoritativeItem &&
         Array.isArray(item.images) &&
         item.images.length === 0;
       const serverHasUsableImages =
@@ -456,7 +467,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const hasServerContent = Array.isArray(item.content) && item.content.length > 0;
       const hasServerNonTextContent = Boolean(item.content?.some((b) => b.type !== "text"));
       const serverClearedContent =
-        mode === "authoritative" &&
+        isAuthoritativeItem &&
         (Array.isArray(item.images) || Array.isArray(item.content)) &&
         !hasServerNonTextContent;
       const serverContentHasUsableMedia =
@@ -491,12 +502,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
       const itemHasExplicitMeta = Array.isArray(item.images) || Array.isArray(item.content);
       let attachmentsKnown = false;
-      if (mode === "authoritative") {
+      if (isAuthoritativeItem) {
         attachmentsKnown = true;
       } else if (mode === "local_patch") {
-        attachmentsKnown = Boolean(
-          (id && opts.knownIds?.has(id)) || itemHasExplicitMeta || prev?.attachmentsKnown,
-        );
+        if (id && opts.knownIds?.has(id)) {
+          attachmentsKnown = true;
+        } else {
+          attachmentsKnown = Boolean(prev?.attachmentsKnown && (!prev || item.text === prev.text));
+        }
       } else {
         const localInlineFiles = localEntry?.attachments.filter(
           (a) => a.kind !== "image" && !a.path && a.textContent !== undefined,
@@ -2302,6 +2315,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       nextQueue = mergeQueueWithLocal(prev, {
         pruneMissing: false,
         mode: "local_patch",
+        targetIds: new Set([inputId]),
         knownIds: new Set([inputId]),
       });
       return nextQueue;
@@ -2544,14 +2558,22 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         }
         const updatedHasMeta =
           Array.isArray(updated.images) || Array.isArray(updated.content);
-        const knownIds =
-          opts.text !== undefined || updatedHasMeta ? new Set([inputId]) : undefined;
+        const knownIds = opts.text !== undefined ? new Set([inputId]) : undefined;
         queueSyncGen += 1;
         let nextQueue: QueuedInput[] = [];
         setQueue((prev) => {
           nextQueue = mergeQueueWithLocal(
-            prev.map((q) => ((q.input_id ?? q.id) === inputId ? { ...q, ...updated } : q)),
-            { pruneMissing: false, mode: "local_patch", knownIds },
+            prev.map((q) => {
+              if ((q.input_id ?? q.id) !== inputId) return q;
+              return q.id && !updated.id ? { ...updated, id: q.id } : updated;
+            }),
+            {
+              pruneMissing: false,
+              mode: "local_patch",
+              targetIds: new Set([inputId]),
+              authoritativeIds: updatedHasMeta ? new Set([inputId]) : undefined,
+              knownIds,
+            },
           );
           return nextQueue;
         });
