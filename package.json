@@ -15,7 +15,8 @@
     "smoke": "bun run scripts/smoke.ts",
     "e2e": "bun run scripts/e2e.ts",
     "e2e:polish": "bun run scripts/e2e-polish.ts",
-    "e2e:plugins": "bun run scripts/e2e-plugins.ts"
+    "e2e:plugins": "bun run scripts/e2e-plugins.ts",
+    "e2e:panels": "bun run scripts/e2e-panels.ts"
   },
   "devDependencies": {
     "@babel/core": "^7.29.13",

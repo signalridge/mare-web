@@ -2179,6 +2179,170 @@
   background: var(--danger);
 }
 
+/* Sandboxed PanelHost & provenance badges */
+.panel-meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.panel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.panel-pill-success {
+  color: var(--success);
+  background: var(--success-bg);
+  border-color: color-mix(in oklch, var(--success) 35%, var(--border));
+}
+
+.panel-pill-info {
+  color: var(--info);
+  background: var(--accent-bg);
+  border-color: color-mix(in oklch, var(--info) 35%, var(--border));
+}
+
+.panel-pill-warn {
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-color: color-mix(in oklch, var(--warning) 35%, var(--border));
+}
+
+.panel-pill-danger {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: color-mix(in oklch, var(--danger) 35%, var(--border));
+}
+
+.panel-pill-muted {
+  color: var(--text-dim);
+}
+
+.panel-unavailable-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklch, var(--warning) 35%, var(--border));
+  background: var(--warning-bg);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.inspector-panel-slot {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 240px;
+}
+
+.panel-slot-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.main-panel-slot {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+}
+
+.main-panel-slot-header {
+  padding: 8px 16px;
+}
+
+.main-panel-slot-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-host-root {
+  position: relative;
+  flex: 1;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+.panel-host-root:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.panel-host-frame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.panel-host-frame iframe {
+  width: 100%;
+  height: 100%;
+  min-height: 200px;
+  border: 0;
+  display: block;
+  background: transparent;
+}
+
+.panel-host-loading {
+  padding: 10px 12px;
+  font-size: var(--text-sm);
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-host-fallback {
+  margin: 12px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in oklch, var(--warning) 35%, var(--border));
+  background: var(--warning-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.panel-host-fallback.error {
+  border-color: color-mix(in oklch, var(--danger) 35%, var(--border));
+  background: var(--danger-bg);
+}
+
+.panel-host-fallback-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
 /* Modal / Popover / Command Palette */
 .dialog-overlay {
   position: fixed;

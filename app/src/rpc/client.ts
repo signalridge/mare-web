@@ -151,7 +151,7 @@ export class MareRpcClient {
 
   private pending = new Map<
     RequestId,
-    { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+    { resolve: (v: unknown) => void; reject: (e: unknown) => void; cleanupAbort?: () => void }
   >();
   private inflightCallbacks = new Map<string, AbortController>();
   private notifications = new Map<string, Set<(params: any) => void>>();
@@ -330,7 +330,32 @@ export class MareRpcClient {
     };
   }
 
-  call<T = unknown>(method: string, params?: unknown): Promise<T> {
+  notify(method: string, params?: unknown): boolean {
+    if (!this.ws || !this.initialized) return false;
+    const payload: JsonRpcEnvelope = { jsonrpc: "2.0", method };
+    if (params !== undefined) payload.params = params;
+    try {
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  call<T = unknown>(
+    method: string,
+    params?: unknown,
+    opts?: { signal?: AbortSignal },
+  ): Promise<T> {
+    if (opts?.signal?.aborted) {
+      return Promise.reject(
+        new RpcCallError({
+          code: -32000,
+          message: "Request aborted",
+          data: { code: "aborted" },
+        }),
+      );
+    }
     if (!this.ws || (!this.initialized && method !== "initialize")) {
       return Promise.reject(
         new RpcCallError({
@@ -349,9 +374,29 @@ export class MareRpcClient {
       return Promise.reject(err);
     }
     return new Promise<T>((resolve, reject) => {
+      let cleanupAbort: (() => void) | undefined;
+      if (opts?.signal) {
+        const onAbort = () => {
+          const entry = this.pending.get(id);
+          if (!entry) return;
+          this.pending.delete(id);
+          entry.cleanupAbort?.();
+          this.notify("$/cancel_request", { id });
+          reject(
+            new RpcCallError({
+              code: -32000,
+              message: "Request aborted",
+              data: { code: "aborted" },
+            }),
+          );
+        };
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+        cleanupAbort = () => opts.signal?.removeEventListener("abort", onAbort);
+      }
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
+        cleanupAbort,
       });
     });
   }
@@ -415,6 +460,7 @@ export class MareRpcClient {
 
   private rejectAllPending(rpcCode: string, message: string): void {
     for (const [, p] of this.pending) {
+      p.cleanupAbort?.();
       p.reject(new RpcCallError({ code: -32000, message, data: { code: rpcCode } }));
     }
     this.pending.clear();
@@ -635,6 +681,7 @@ export class MareRpcClient {
       const p = this.pending.get(msg.id);
       if (!p) return;
       this.pending.delete(msg.id);
+      p.cleanupAbort?.();
       if (msg.error) {
         p.reject(new RpcCallError(msg.error));
       } else {

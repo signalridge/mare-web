@@ -1,0 +1,1489 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { createSignal } from "solid-js";
+import { render } from "solid-js/web";
+import { mountMarePanel, type MountedMarePanel, type SanitizedThemeSnapshot } from "@mare-web/panel-sdk/client";
+import type { ThemeSnapshot } from "@mare-web/node-renderer";
+import { App } from "../src/App";
+import { InspectorPane } from "../src/components/InspectorPane";
+import { resolvePanelProvenance } from "../src/components/panel-helpers";
+import { PanelHost } from "../src/components/PanelHost";
+import type { WebSocketLike } from "../src/rpc/client";
+import type { PanelView, WebAssetInfo } from "../src/rpc/types";
+import { createMareStore } from "../src/state/store";
+import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
+
+const ORIGIN = "https://mare.local:7432";
+const DIGEST_A = `sha256:${"a".repeat(64)}`;
+const DIGEST_B = `sha256:${"b".repeat(64)}`;
+const COMMIT_A = "1111111111111111111111111111111111111111";
+const COMMIT_B = "2222222222222222222222222222222222222222";
+const SOURCE_COMMIT = "abcdef0123456789abcdef0123456789abcdef01";
+
+let cleanupFns: Array<() => void> = [];
+
+afterEach(() => {
+  for (const fn of cleanupFns.splice(0)) fn();
+  document.body.innerHTML = "";
+});
+
+function mount(ui: () => any): HTMLDivElement {
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  cleanupFns.push(render(ui, root));
+  return root;
+}
+
+function createFakeChildWindow(iframe: HTMLIFrameElement) {
+  const hash = new URL(iframe.src, ORIGIN).hash;
+  const mockLocation = {
+    hash,
+    pathname: "/panels/ci-fixture.html",
+    search: "",
+  } as Location;
+
+  return {
+    location: mockLocation,
+    history: {
+      replaceState(_data: unknown, _unused: string, url?: string | URL | null) {
+        const str = String(url ?? "");
+        const idx = str.indexOf("#");
+        mockLocation.hash = idx >= 0 ? str.slice(idx) : "";
+      },
+    } as History,
+    MessageChannel,
+    parent: {
+      postMessage(data: unknown, _targetOrigin: string, transfer?: Transferable[]) {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data,
+            origin: "null",
+            source: iframe.contentWindow,
+            ports: (transfer ?? []) as MessagePort[],
+          }),
+        );
+      },
+    } as Pick<Window, "postMessage">,
+  } as unknown as Window;
+}
+
+function makePanel(overrides: Partial<PanelView> = {}): PanelView {
+  return {
+    plugin: "ci-fixture-panel",
+    panel_id: "overview",
+    title: "CI Fixture",
+    icon: "chart",
+    slot: "inspector",
+    entry_url: "/panels/ci-fixture.html",
+    scope: "session",
+    requires_services: [{ service: "usage", methods: ["get"] }],
+    order: 10,
+    mount_generation: "mg-1",
+    asset_id: "asset-1",
+    dist_digest: DIGEST_A,
+    methods: ["usage.get"],
+    ready: true,
+    ...overrides,
+  };
+}
+
+function makeTheme(revision: number, appearance: "dark" | "light" = "dark"): ThemeSnapshot {
+  return {
+    active: appearance === "dark" ? "mare-dark" : "mare-light",
+    appearance,
+    revision,
+    styles: {
+      MarePanel: { bg: appearance === "dark" ? "#141824" : "#f8fafc" },
+      MareText: { fg: appearance === "dark" ? "#e2e8f0" : "#0f172a" },
+      MareAccent: { fg: appearance === "dark" ? "#7aa2f7" : "#1d4ed8" },
+    },
+  };
+}
+
+class MockSocket implements WebSocketLike {
+  readyState = 1;
+  sent: Array<{ jsonrpc: string; id?: number | string; method?: string; params?: any }> = [];
+  private listeners: MockListenerMap = new Map();
+
+  constructor(
+    private readonly onSend: (
+      msg: { jsonrpc: string; id?: number | string; method?: string; params?: any },
+      emit: (payload: unknown) => void,
+    ) => void,
+  ) {}
+
+  send(data: string): void {
+    const parsed = JSON.parse(data);
+    this.sent.push(parsed);
+    queueMicrotask(() => {
+      this.onSend(parsed, (payload) => this.emit(payload));
+    });
+  }
+
+  close(): void {
+    this.readyState = 3;
+  }
+
+  addEventListener(type: "open" | "close" | "error" | "message", listener: (ev: any) => void): void {
+    addMockListener(this.listeners, type, listener);
+  }
+
+  removeEventListener(type: "open" | "close" | "error" | "message", listener: (ev: any) => void): void {
+    removeMockListener(this.listeners, type, listener);
+  }
+
+  emit(payload: unknown): void {
+    const ev = { data: JSON.stringify(payload) };
+    for (const fn of this.listeners.get("message") ?? []) fn(ev);
+  }
+
+  emitOpen(): void {
+    for (const fn of this.listeners.get("open") ?? []) fn({});
+  }
+
+  emitClose(code = 1006, reason = "drop"): void {
+    this.readyState = 3;
+    for (const fn of this.listeners.get("close") ?? []) fn({ code, reason });
+  }
+}
+
+describe("PanelHost sandboxed lifecycle & isolation", () => {
+  test("handshakes with sandbox='allow-scripts', pushes ThemeSnapshot, restores focus, and runs DISPOSE->remount on session/generation/ready transitions", async () => {
+    const [panel, setPanel] = createSignal<PanelView>(makePanel());
+    const [sessionId, setSessionId] = createSignal("s1");
+    const [sessionEpoch, setSessionEpoch] = createSignal("ep1");
+    const [theme, setTheme] = createSignal<ThemeSnapshot>(makeTheme(1, "dark"));
+
+    const trigger = document.createElement("button");
+    trigger.textContent = "Launch";
+    document.body.appendChild(trigger);
+
+    const mountEvents: Array<{ type: string; instanceId?: string; sessionId?: string; gen?: string }> = [];
+    const themeRevisions: number[] = [];
+    const mountedClients: MountedMarePanel[] = [];
+    const callSignals: AbortSignal[] = [];
+    const closedInstances: Array<{ instanceId: string; reason: string }> = [];
+
+    const root = mount(() => (
+      <PanelHost
+        panel={panel()}
+        sessionId={sessionId()}
+        sessionEpoch={sessionEpoch()}
+        theme={theme()}
+        connectionGeneration={1}
+        exactParentOrigin={ORIGIN}
+        triggerElement={trigger}
+        openPanel={async (p) => ({
+          instance_id: `inst-${mountEvents.length + 1}`,
+          mount_generation: p.mount_generation,
+          entry_url: p.entry_url!,
+          dist_digest: p.dist_digest,
+          methods: p.methods ?? ["usage.get"],
+        })}
+        callPanel={async (_instId, _method, params, ctx) => {
+          callSignals.push(ctx.signal);
+          if ((params as { hang?: boolean } | undefined)?.hang) {
+            await new Promise((_resolve, reject) => {
+              ctx.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+            });
+          }
+          return { context_tokens: 123 };
+        }}
+        closePanel={(instanceId, reason) => {
+          closedInstances.push({ instanceId, reason });
+        }}
+      />
+    ));
+
+    const connectCurrentIframe = async (): Promise<MountedMarePanel> => {
+      await Bun.sleep(10);
+      const iframe = root.querySelector("iframe") as HTMLIFrameElement;
+      expect(iframe).not.toBeNull();
+      expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+      expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
+
+      const mounted = await mountMarePanel(
+        (ctx) => {
+          mountEvents.push({
+            type: "mount",
+            instanceId: ctx.binding.instance_id,
+            sessionId: ctx.binding.scope === "session" ? ctx.binding.session_id : undefined,
+            gen: ctx.binding.mount_generation,
+          });
+          if (ctx.theme) themeRevisions.push(ctx.theme.revision);
+          const stop = ctx.onThemeChange((next: SanitizedThemeSnapshot) => {
+            themeRevisions.push(next.revision);
+          });
+          return () => {
+            stop();
+            mountEvents.push({
+              type: "dispose",
+              instanceId: ctx.binding.instance_id,
+            });
+          };
+        },
+        { windowObj: createFakeChildWindow(iframe) },
+      );
+      mountedClients.push(mounted);
+      await Bun.sleep(10);
+      return mounted;
+    };
+
+    // 1. Initial mount & handshake
+    const client1 = await connectCurrentIframe();
+    expect(mountEvents).toEqual([
+      { type: "mount", instanceId: "inst-1", sessionId: "s1", gen: "mg-1" },
+    ]);
+    expect(themeRevisions).toEqual([1]);
+
+    // 2. Live theme update pushed to mounted panel
+    setTheme(makeTheme(2, "light"));
+    await Bun.sleep(10);
+    expect(themeRevisions).toEqual([1, 2]);
+    expect(client1.context.theme?.appearance).toBe("light");
+
+    // 3. Focus release restores triggerElement when focus is inside iframe
+    const iframe1 = root.querySelector("iframe")!;
+    iframe1.focus();
+    client1.context.releaseFocus("escape");
+    await Bun.sleep(10);
+    expect(document.activeElement).toBe(trigger);
+
+    // 4. Start an in-flight RPC call, then switch session -> aborts call & disposes old before remounting new
+    const hangingCall = client1.context.call("usage.get", { hang: true }).catch((e) => e);
+    await Bun.sleep(10);
+    expect(callSignals.length).toBe(1);
+    expect(callSignals[0]!.aborted).toBe(false);
+
+    setSessionId("s2");
+    setSessionEpoch("ep2");
+    const errRes = await hangingCall;
+    expect(errRes.code).toBe("disposed");
+    expect(callSignals[0]!.aborted).toBe(true);
+    expect(closedInstances.some((c) => c.instanceId === "inst-1")).toBe(true);
+
+    const client2 = await connectCurrentIframe();
+    expect(mountEvents.some((e) => e.type === "dispose" && e.instanceId === "inst-1")).toBe(true);
+    expect(mountEvents.some((e) => e.type === "mount" && e.sessionId === "s2")).toBe(true);
+
+    // 5. mount_generation bump triggers full DISPOSE -> remount
+    setPanel(makePanel({ mount_generation: "mg-2", dist_digest: DIGEST_B }));
+    await connectCurrentIframe();
+    expect(mountEvents.some((e) => e.type === "dispose" && e.instanceId === client2.context.binding.instance_id)).toBe(true);
+    expect(mountEvents.some((e) => e.type === "mount" && e.gen === "mg-2")).toBe(true);
+
+    // 6. ready: true -> false unmounts iframe completely and shows unavailable badge
+    setPanel(
+      makePanel({
+        mount_generation: "mg-3",
+        ready: false,
+        unavailable_reason: { code: "service_missing", service: "usage" },
+      }),
+    );
+    await Bun.sleep(20);
+    expect(root.querySelector("iframe")).toBeNull();
+    expect(root.querySelector("[data-component='panel-unavailable']")?.textContent).toContain("service_missing");
+  });
+
+  test("rejects opaque parent origin, unsafe entry URLs, and never mounts iframe when ready=false", async () => {
+    // Opaque parent origin ("null")
+    const rootBadOrigin = mount(() => (
+      <PanelHost
+        panel={makePanel({ scope: "host" })}
+        theme={null}
+        connectionGeneration={1}
+        exactParentOrigin="null"
+      />
+    ));
+    await Bun.sleep(10);
+    expect(rootBadOrigin.querySelector("iframe")).toBeNull();
+    expect(rootBadOrigin.querySelector("[data-component='panel-error']")?.getAttribute("data-panel-error-code")).toBe(
+      "invalid_origin",
+    );
+
+    // Cross-origin / javascript: entry URL
+    const rootBadUrl = mount(() => (
+      <PanelHost
+        panel={makePanel({ scope: "host", entry_url: "javascript:alert(1)" })}
+        theme={null}
+        connectionGeneration={1}
+        exactParentOrigin={ORIGIN}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(rootBadUrl.querySelector("iframe")).toBeNull();
+    expect(rootBadUrl.querySelector("[data-component='panel-error']")?.getAttribute("data-panel-error-code")).toBe(
+      "invalid_entry_url",
+    );
+
+    // ready=false with entry_url still populated never mounts iframe
+    const rootUnavailable = mount(() => (
+      <PanelHost
+        panel={makePanel({
+          scope: "host",
+          ready: false,
+          unavailable_reason: { code: "remote_admin_required" },
+        })}
+        theme={null}
+        connectionGeneration={1}
+        exactParentOrigin={ORIGIN}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(rootUnavailable.querySelector("iframe")).toBeNull();
+    expect(rootUnavailable.textContent).toContain("remote_admin_required");
+  });
+
+  test("rejects reserved shell routes (/, /ui/, /rpc) without mounting an iframe", async () => {
+    const states: string[] = [];
+    const root = mount(() => (
+      <PanelHost
+        panel={makePanel({
+          scope: "host",
+          entry_url: "/ui/index.html",
+          mount_generation: undefined,
+          asset_epoch: "ep-shell-1",
+          provenance: { status: "local_dev", local: true, dirty: true },
+        })}
+        theme={null}
+        connectionGeneration={1}
+        exactParentOrigin={ORIGIN}
+        onStatusChange={(s) => states.push(s)}
+      />
+    ));
+    await Bun.sleep(15);
+    expect(root.querySelector("iframe")).toBeNull();
+    expect(states).toContain("error");
+    expect(root.textContent).toContain("invalid_entry_url");
+    expect(root.querySelector("[data-component='panel-host']")?.getAttribute("data-mount-generation")).toBe("ep-shell-1");
+  });
+
+  test("capability signature change on dynamic panel triggers DISPOSE and remount even with same asset_epoch", async () => {
+    const [panel, setPanel] = createSignal<PanelView>(
+      makePanel({
+        scope: "host",
+        mount_generation: undefined,
+        asset_epoch: "ep-cap-1",
+        requires_services: [{ service: "usage", methods: ["get"] }],
+        methods: ["usage.get"],
+      }),
+    );
+    const closed: string[] = [];
+    const openedGrants: string[][] = [];
+
+    const root = mount(() => (
+      <PanelHost
+        panel={panel()}
+        theme={null}
+        connectionGeneration={1}
+        exactParentOrigin={ORIGIN}
+        openPanel={async (p) => {
+          const methods = p.methods ?? [];
+          openedGrants.push(methods);
+          return {
+            instance_id: `cap-inst-${openedGrants.length}`,
+            mount_generation: "ep-cap-1",
+            entry_url: p.entry_url!,
+            dist_digest: p.dist_digest,
+            methods,
+          };
+        }}
+        closePanel={(id, reason) => closed.push(`${id}:${reason}`)}
+      />
+    ));
+
+    await Bun.sleep(15);
+    const iframe1 = root.querySelector("iframe") as HTMLIFrameElement;
+    expect(iframe1).not.toBeNull();
+    const client1 = await mountMarePanel(() => () => {}, {
+      windowObj: createFakeChildWindow(iframe1),
+      documentObj: document,
+    });
+    expect(client1.context.binding.scope).toBe("host");
+
+    // Narrow capabilities without changing asset_epoch or dist_digest -> must DISPOSE + remount
+    setPanel(
+      makePanel({
+        scope: "host",
+        mount_generation: undefined,
+        asset_epoch: "ep-cap-1",
+        requires_services: [{ service: "usage", methods: ["totals"] }],
+        methods: ["usage.totals"],
+      }),
+    );
+    await Bun.sleep(25);
+    expect(closed.some((c) => c.startsWith("cap-inst-1:"))).toBe(true);
+    expect(openedGrants).toEqual([["usage.get"], ["usage.totals"]]);
+  });
+});
+
+describe("createMareStore panel & asset RPC integration", () => {
+  test("uses strict list_panels params/envelope, processes top-level notifications, enforces fail-closed authorization, and guards session transitions", async () => {
+    let ws!: MockSocket;
+    let hostEpoch = "h-1";
+    let sessionS1Epoch = "s1-ep-1";
+    let currentAssetDigest = DIGEST_A;
+    let holdSessionLoad: (() => void) | null = null;
+    const calledRpcs: Array<{ method: string; params: any }> = [];
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.1.0" },
+              capabilities: {
+                methods: [
+                  "webserver.list_panels",
+                  "webserver.list_assets",
+                  "usage.get",
+                  "webserver.get",
+                ],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            });
+          } else if (msg.method === "session.list") {
+            reply({
+              data: [
+                { session_id: "s1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+                { session_id: "s2", cwd: "/repo", loaded: false, created_at_ms: 2, updated_at_ms: 2 },
+              ],
+              next_cursor: null,
+            });
+          } else if (msg.method === "session.load") {
+            const sid = msg.params.session_id;
+            const finish = () =>
+              reply({
+                session_id: sid,
+                session_epoch: sid === "s2" ? "ep2" : "ep1",
+                cwd: "/repo",
+                loaded: true,
+                created_at_ms: 1,
+                updated_at_ms: 2,
+              });
+            if (sid === "s2") {
+              holdSessionLoad = finish;
+            } else {
+              finish();
+            }
+          } else if (msg.method === "ui.attach") {
+            reply({
+              session_id: msg.params.session_id,
+              session_epoch: msg.params.session_id === "s2" ? "ep2" : "ep1",
+              responder: true,
+              takeover: [],
+              snapshot: { widgets: [], statuses: [], overlays: [] },
+            });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+          } else if (msg.method === "session.list_items") {
+            reply({ data: [] });
+          } else if (msg.method === "webserver.list_assets") {
+            reply({
+              data: [
+                {
+                  prefix: "/_mare/assets/v1/ci",
+                  plugin: "ci-fixture-panel",
+                  asset_epoch: sessionS1Epoch,
+                  dist_digest: currentAssetDigest,
+                  provenance_status: "release_verified",
+                  release_tag: "v0.1.0",
+                  source_commit: SOURCE_COMMIT,
+                  commit: COMMIT_A,
+                  locked_commit: COMMIT_A,
+                  dirty: false,
+                  local: false,
+                },
+              ],
+            });
+          } else if (msg.method === "webserver.list_panels") {
+            // Enforce strict list_panels contract: no `target` wrapper allowed
+            expect(msg.params?.target).toBeUndefined();
+            const sid = typeof msg.params?.session_id === "string" ? msg.params.session_id : undefined;
+            const hostPanel = makePanel({
+              plugin: "host-diag",
+              panel_id: "status",
+              title: "Host Status",
+              slot: "inspector",
+              scope: "host",
+              order: 20,
+              mount_generation: undefined,
+              asset_epoch: hostEpoch,
+              requires_services: [{ service: "webserver", methods: ["get"] }],
+              methods: undefined,
+              ready: true,
+            });
+            if (!sid) {
+              reply({ data: [hostPanel] });
+            } else {
+              const epoch = sid === "s1" ? sessionS1Epoch : `${sid}-ep-1`;
+              reply({
+                data: [
+                  hostPanel,
+                  makePanel({
+                    plugin: "ci-fixture-panel",
+                    panel_id: "overview",
+                    title: `Session Usage (${sid})`,
+                    slot: "main",
+                    scope: "session",
+                    order: 10,
+                    mount_generation: undefined,
+                    asset_epoch: epoch,
+                    dist_digest: currentAssetDigest,
+                    requires_services: [{ service: "usage", methods: ["get"] }],
+                    methods: undefined,
+                    ready: true,
+                  }),
+                ],
+              });
+            }
+          } else if (msg.method === "usage.get" || msg.method === "webserver.get") {
+            calledRpcs.push({ method: msg.method, params: msg.params });
+            if (!msg.params?.hang) {
+              reply({ context_tokens: 777, method: msg.method });
+            }
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(40);
+
+    // Must not overwrite events.subscribe filter with a separate webserver/panels-changed subscription
+    const subscribeCalls = ws.sent.filter((m) => m.method === "events.subscribe");
+    const globalSubscribes = subscribeCalls.filter((c) => c.params?.scope === "all");
+    expect(globalSubscribes.length).toBe(1);
+    expect(globalSubscribes[0]?.params?.include).toEqual(["theme/changed", "option/changed"]);
+
+    expect(store.panelsSupported()).toBe(true);
+    expect(store.panelsError()).toBeNull();
+    expect(store.webAssets().length).toBe(1);
+    expect(store.hostPanels().map((p) => `${p.plugin}:${p.asset_epoch}`)).toEqual(["host-diag:h-1"]);
+    expect(store.sessionPanels().map((p) => `${p.plugin}:${p.asset_epoch}`)).toEqual(["ci-fixture-panel:s1-ep-1"]);
+
+    // Equal-revision notifications must NOT be dropped (same-rev refresh coalescing/update),
+    // while strictly lower stale revision (< current) must be ignored.
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 2, session_id: "s1", reason: "init", asset_epoch: "s1-ep-1" },
+    });
+    await Bun.sleep(20);
+    const listCountAfterFirstRev2 = ws.sent.filter((m) => m.method === "webserver.list_panels").length;
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 2, session_id: "s1", reason: "same_rev_followup", asset_epoch: "s1-ep-1" },
+    });
+    await Bun.sleep(20);
+    expect(ws.sent.filter((m) => m.method === "webserver.list_panels").length).toBeGreaterThan(
+      listCountAfterFirstRev2,
+    );
+    const listCountBeforeStale = ws.sent.filter((m) => m.method === "webserver.list_panels").length;
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 1, session_id: "s1", reason: "strictly_stale", asset_epoch: "s1-ep-1" },
+    });
+    await Bun.sleep(20);
+    expect(ws.sent.filter((m) => m.method === "webserver.list_panels").length).toBe(listCountBeforeStale);
+
+    // Newer revision triggers refresh and updates asset_epoch & dist_digest
+    sessionS1Epoch = "s1-ep-2";
+    currentAssetDigest = DIGEST_B;
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/assets-changed",
+      params: { revision: 2, plugin: "ci-fixture-panel", asset_epoch: "s1-ep-2", dist_digest: DIGEST_B, reason: "rebuild" },
+    });
+    await Bun.sleep(30);
+    expect(store.webAssets()[0]?.dist_digest).toBe(DIGEST_B);
+    expect(store.sessionPanels()[0]?.asset_epoch).toBe("s1-ep-2");
+
+    // Host-mediated panel RPC injects session_id/expected_epoch ONLY on session-scoped service methods
+    const sessionPanel = store.sessionPanels()[0]!;
+    const ac = new AbortController();
+    const okRes = await store.callPanelMethod(
+      "local-inst-1",
+      "usage.get",
+      { detail: true },
+      {
+        signal: ac.signal,
+        instanceId: "local-inst-1",
+        connectionGeneration: store.connectionGeneration(),
+        viewGeneration: 0,
+        mountGeneration: "s1-ep-2",
+        binding: {
+          scope: "session",
+          plugin: sessionPanel.plugin,
+          panel_id: sessionPanel.panel_id,
+          instance_id: "local-inst-1",
+          mount_generation: "s1-ep-2",
+          session_id: "s1",
+          session_epoch: "ep1",
+        },
+      },
+      sessionPanel,
+    );
+    expect(okRes).toEqual({ context_tokens: 777, method: "usage.get" });
+    expect(calledRpcs.at(-1)).toEqual({
+      method: "usage.get",
+      params: { detail: true, session_id: "s1", expected_epoch: "ep1" },
+    });
+
+    // Host panel calling webserver.get MUST NOT receive unsolicited expected_epoch
+    const hostPanel = store.hostPanels()[0]!;
+    await store.callPanelMethod(
+      "local-host-1",
+      "webserver.get",
+      {},
+      {
+        signal: ac.signal,
+        instanceId: "local-host-1",
+        connectionGeneration: store.connectionGeneration(),
+        viewGeneration: 0,
+        mountGeneration: "h-1",
+        binding: {
+          scope: "host",
+          plugin: hostPanel.plugin,
+          panel_id: hostPanel.panel_id,
+          instance_id: "local-host-1",
+          mount_generation: "h-1",
+        },
+      },
+      hostPanel,
+    );
+    expect(calledRpcs.at(-1)).toEqual({ method: "webserver.get", params: {} });
+
+    // Unlisted method rejected before hitting RPC
+    await expect(
+      store.callPanelMethod(
+        "local-inst-1",
+        "secrets.get",
+        {},
+        {
+          signal: ac.signal,
+          instanceId: "local-inst-1",
+          connectionGeneration: store.connectionGeneration(),
+          viewGeneration: 0,
+          mountGeneration: "s1-ep-2",
+          binding: {
+            scope: "session",
+            plugin: sessionPanel.plugin,
+            panel_id: sessionPanel.panel_id,
+            instance_id: "local-inst-1",
+            mount_generation: "s1-ep-2",
+            session_id: "s1",
+            session_epoch: "ep1",
+          },
+        },
+        sessionPanel,
+      ),
+    ).rejects.toMatchObject({ code: "method_not_allowed" });
+
+    // Fail-closed: empty methods list (`requires_services: [{ service: "usage" }]` or `methods: []`) must reject
+    await expect(
+      store.callPanelMethod(
+        "local-empty-1",
+        "usage.get",
+        {},
+        {
+          signal: ac.signal,
+          instanceId: "local-empty-1",
+          connectionGeneration: store.connectionGeneration(),
+          viewGeneration: 0,
+          mountGeneration: "s1-ep-2",
+          binding: {
+            scope: "session",
+            plugin: sessionPanel.plugin,
+            panel_id: sessionPanel.panel_id,
+            instance_id: "local-empty-1",
+            mount_generation: "s1-ep-2",
+            session_id: "s1",
+            session_epoch: "ep1",
+          },
+        },
+        makePanel({
+          asset_epoch: "s1-ep-2",
+          mount_generation: undefined,
+          requires_services: [{ service: "usage" }],
+          methods: undefined,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "method_not_allowed" });
+
+    // Hanging call cancelled via AbortController sends $/cancel_request
+    const hangAc = new AbortController();
+    const hangPromise = store.callPanelMethod(
+      "local-inst-1",
+      "usage.get",
+      { hang: true },
+      {
+        signal: hangAc.signal,
+        instanceId: "local-inst-1",
+        connectionGeneration: store.connectionGeneration(),
+        viewGeneration: 0,
+        mountGeneration: "s1-ep-2",
+        binding: {
+          scope: "session",
+          plugin: sessionPanel.plugin,
+          panel_id: sessionPanel.panel_id,
+          instance_id: "local-inst-1",
+          mount_generation: "s1-ep-2",
+          session_id: "s1",
+          session_epoch: "ep1",
+        },
+      },
+      sessionPanel,
+    );
+    await Bun.sleep(10);
+    hangAc.abort();
+    await expect(hangPromise).rejects.toMatchObject({ code: "aborted" });
+    expect(ws.sent.some((m) => m.method === "$/cancel_request")).toBe(true);
+
+    // Switching session clears sessionPanels synchronously; mid-transition panels-changed for old session must be ignored
+    const switchPromise = store.switchSession("s2");
+    expect(store.sessionPanels()).toEqual([]);
+    expect(store.hostPanels().length).toBe(1);
+    const listBeforeStaleNotify = ws.sent.filter((m) => m.method === "webserver.list_panels").length;
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 3, session_id: "s1", reason: "stale_during_switch" },
+    });
+    await Bun.sleep(15);
+    expect(ws.sent.filter((m) => m.method === "webserver.list_panels").length).toBe(listBeforeStaleNotify);
+
+    holdSessionLoad?.();
+    await switchPromise;
+    await Bun.sleep(30);
+    expect(store.activeSession()?.session_id).toBe("s2");
+    expect(store.sessionPanels()[0]?.title).toContain("(s2)");
+
+    // Deleting active session clears sessionPanels immediately before session.delete resolves
+    const deletePromise = store.deleteSession("s2");
+    expect(store.sessionPanels()).toEqual([]);
+    await deletePromise;
+
+    store.stop();
+  });
+
+  test("surfaces non-method_not_found list_panels errors and enforces openPanel narrowed methods", async () => {
+    let ws!: MockSocket;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.1.0" },
+              capabilities: {
+                methods: ["webserver.list_panels", "webserver.open_panel", "usage.get", "usage.reset"],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            });
+          } else if (msg.method === "ui.attach") {
+            reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+          } else if (msg.method === "webserver.list_panels") {
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32602, message: "unexpected parameter target", data: { code: "invalid_params" } },
+            });
+          } else if (msg.method === "webserver.open_panel") {
+            reply({
+              instance_id: "srv-narrow-1",
+              mount_generation: "ep-1",
+              entry_url: "/panels/ci-fixture.html",
+              methods: ["usage.get"],
+            });
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(30);
+
+    expect(store.panelsError()).toContain("unexpected parameter target");
+
+    const panel = makePanel({
+      asset_epoch: "ep-1",
+      mount_generation: undefined,
+      methods: ["usage.get", "usage.reset"],
+    });
+    const opened = await store.openPanel(panel);
+    expect(opened.instance_id).toBe("srv-narrow-1");
+
+    const ac = new AbortController();
+    await expect(
+      store.callPanelMethod(
+        opened.instance_id,
+        "usage.reset",
+        {},
+        {
+          signal: ac.signal,
+          instanceId: opened.instance_id,
+          connectionGeneration: store.connectionGeneration(),
+          viewGeneration: 0,
+          mountGeneration: "ep-1",
+          binding: {
+            scope: "session",
+            plugin: panel.plugin,
+            panel_id: panel.panel_id,
+            instance_id: opened.instance_id,
+            mount_generation: "ep-1",
+            session_id: "s1",
+            session_epoch: "ep1",
+          },
+        },
+        panel,
+      ),
+    ).rejects.toMatchObject({ code: "method_not_allowed" });
+
+    store.stop();
+  });
+
+  test("applies per-method session_id/expected_epoch scoping and restores active sessionPanels if deleteSession fails", async () => {
+    let ws!: MockSocket;
+    let sessionDeletePendingResolve: (() => void) | null = null;
+    const sentMethods: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
+
+    let catalogMethods = ["mcp.list_servers", "options.get", "usage.get", "spill.read", "message.append"];
+    let catalogRemoved = false;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.1.0" },
+              capabilities: {
+                methods: ["webserver.list_panels", "mcp.list_servers", "options.get", "usage.get", "spill.read", "message.append"],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            });
+          } else if (msg.method === "ui.attach") {
+            reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+          } else if (msg.method === "session.list_items") {
+            reply({ data: [] });
+          } else if (msg.method === "webserver.list_panels") {
+            reply({
+              data: catalogRemoved
+                ? []
+                : [
+                    makePanel({
+                      plugin: "multi-cap",
+                      panel_id: "main",
+                      slot: "main",
+                      scope: "session",
+                      mount_generation: undefined,
+                      asset_epoch: "ep-mc-1",
+                      methods: catalogMethods,
+                    }),
+                  ],
+            });
+          } else if (msg.method === "session.load") {
+            // Leave pending to test disconnect resetting sessionLoading
+            return;
+          } else if (msg.method === "session.delete") {
+            sessionDeletePendingResolve = () =>
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "session busy", data: { code: "session_busy" } },
+              });
+          } else if (
+            msg.method === "mcp.list_servers" ||
+            msg.method === "options.get" ||
+            msg.method === "usage.get" ||
+            msg.method === "spill.read" ||
+            msg.method === "message.append"
+          ) {
+            sentMethods.push({ method: msg.method, params: msg.params });
+            reply({ ok: true });
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(30);
+
+    const panel = store.sessionPanels()[0]!;
+    const opened = await store.openPanel(panel);
+    const ac = new AbortController();
+    const ctx = {
+      signal: ac.signal,
+      instanceId: opened.instance_id,
+      connectionGeneration: store.connectionGeneration(),
+      viewGeneration: 0,
+      mountGeneration: "ep-mc-1",
+      binding: {
+        scope: "session" as const,
+        plugin: panel.plugin,
+        panel_id: panel.panel_id,
+        instance_id: opened.instance_id,
+        mount_generation: "ep-mc-1",
+        session_id: "s1",
+        session_epoch: "ep1",
+      },
+    };
+
+    // Scope::Host method (mcp.list_servers): neither session_id nor expected_epoch
+    await store.callPanelMethod(opened.instance_id, "mcp.list_servers", { include_tools: true }, ctx, panel);
+    expect(sentMethods.at(-1)).toEqual({
+      method: "mcp.list_servers",
+      params: { include_tools: true },
+    });
+
+    // Session-named method without expected_epoch (options.get): session_id ONLY
+    await store.callPanelMethod(opened.instance_id, "options.get", { keys: ["theme"] }, ctx, panel);
+    expect(sentMethods.at(-1)).toEqual({
+      method: "options.get",
+      params: { keys: ["theme"], session_id: "s1" },
+    });
+
+    // Epoch-guarded Scope::Session methods (usage.get, spill.read, message.append): both session_id and expected_epoch
+    for (const m of ["usage.get", "spill.read", "message.append"] as const) {
+      await store.callPanelMethod(opened.instance_id, m, {}, ctx, panel);
+      expect(sentMethods.at(-1)).toEqual({
+        method: m,
+        params: { session_id: "s1", expected_epoch: "ep1" },
+      });
+    }
+
+    // Live catalog narrowing must revoke expired grants even with old instance lease
+    catalogMethods = ["usage.get"];
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 2, session_id: "s1", reason: "grants_narrowed", asset_epoch: "ep-mc-1" },
+    });
+    await Bun.sleep(25);
+    await expect(
+      store.callPanelMethod(opened.instance_id, "spill.read", {}, ctx, panel),
+    ).rejects.toMatchObject({ code: "method_not_allowed" });
+
+    // Failed active deleteSession keeps activeSession non-null while in-flight and restores sessionPanels on error
+    const delPromise = store.deleteSession("s1");
+    expect(store.activeSession()?.session_id).toBe("s1");
+    expect(store.sessionPanels()).toEqual([]);
+    await Bun.sleep(5);
+    sessionDeletePendingResolve?.();
+    await delPromise;
+    await Bun.sleep(25);
+    expect(store.activeSession()?.session_id).toBe("s1");
+    expect(store.sessionPanels().length).toBe(1);
+
+    // Removing the panel from the live catalog causes callPanelMethod to reject with panel_unavailable
+    catalogRemoved = true;
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 3, session_id: "s1", reason: "panel_unregistered" },
+    });
+    await Bun.sleep(25);
+    await expect(
+      store.callPanelMethod(opened.instance_id, "usage.get", {}, ctx, panel),
+    ).rejects.toMatchObject({ code: "panel_unavailable" });
+
+    // Disconnecting mid-switchSession must reset sessionLoading cleanly to false
+    const pendingSwitch = store.switchSession("s2");
+    expect(store.sessionLoading()).toBe(true);
+    ws.emitClose();
+    await pendingSwitch;
+    expect(store.sessionLoading()).toBe(false);
+
+    // store.stop() mid-switchSession must also reset sessionLoading cleanly to false
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(25);
+    const pendingStopSwitch = store.switchSession("s2");
+    expect(store.sessionLoading()).toBe(true);
+    store.stop();
+    await pendingStopSwitch;
+    expect(store.sessionLoading()).toBe(false);
+  });
+});
+
+describe("InspectorPane & App panel provenance/gating UI", () => {
+  test("renders ready and unavailable panels with nested provenance, prose unavailable reasons, panelsError, persistent Open/Close button, and region focus return", async () => {
+    const assets: WebAssetInfo[] = [
+      {
+        prefix: "/_mare/assets/v1/pin",
+        plugin: "pin-plugin",
+        asset_epoch: "ep-pin-1",
+        provenance_status: "commit_pin",
+        commit: COMMIT_A,
+        locked_commit: COMMIT_A,
+        dist_digest: DIGEST_A,
+        dirty: false,
+        local: false,
+      },
+      {
+        prefix: "/_mare/assets/v1/dev",
+        plugin: "dev-plugin",
+        asset_epoch: "ep-dev-1",
+        provenance_status: "local_dev",
+        local: true,
+        dirty: true,
+        commit: COMMIT_A,
+        dist_digest: DIGEST_B,
+      },
+      {
+        prefix: "/_mare/assets/v1/bad",
+        plugin: "bad-plugin",
+        asset_epoch: "ep-bad-1",
+        provenance_status: "mismatch",
+        commit: COMMIT_A,
+        locked_commit: COMMIT_B,
+        content_hash_status: "mismatch",
+        dist_digest: DIGEST_B,
+      },
+    ];
+
+    const panels: PanelView[] = [
+      makePanel({
+        plugin: "rel-plugin",
+        panel_id: "usage",
+        title: "Session Usage",
+        slot: "inspector",
+        scope: "session",
+        asset_id: undefined,
+        mount_generation: undefined,
+        asset_epoch: "ep-rel-1",
+        dist_digest: DIGEST_A,
+        provenance: {
+          status: "release_verified",
+          release_tag: "v1.2.3",
+          source_commit: SOURCE_COMMIT,
+          commit: COMMIT_A,
+          locked_commit: COMMIT_A,
+          dirty: false,
+          local: false,
+        },
+        ready: true,
+      }),
+      makePanel({
+        plugin: "pin-plugin",
+        panel_id: "pin",
+        title: "Pinned Tool",
+        slot: "main",
+        scope: "host",
+        mount_generation: undefined,
+        asset_epoch: "ep-pin-1",
+        ready: false,
+        unavailable_reason: "missing active session kernel for required service 'metrics'",
+      }),
+      makePanel({
+        plugin: "dev-plugin",
+        panel_id: "admin",
+        title: "Dev Admin",
+        slot: "inspector",
+        scope: "host",
+        mount_generation: undefined,
+        asset_epoch: "ep-dev-1",
+        dist_digest: DIGEST_B,
+        ready: false,
+        unavailable_reason: "requires remote_admin privilege",
+      }),
+      makePanel({
+        plugin: "bad-plugin",
+        panel_id: "broken",
+        title: "Drifted Panel",
+        slot: "inspector",
+        scope: "host",
+        mount_generation: undefined,
+        asset_epoch: "ep-bad-1",
+        dist_digest: DIGEST_B,
+        ready: false,
+        unavailable_reason: "integrity_failed: digest mismatch",
+      }),
+    ];
+
+    const [activeInspectorKey, setActiveInspectorKey] = createSignal<string | null>(null);
+    const root = mount(() => (
+      <InspectorPane
+        open={true}
+        activeTab="runtime"
+        onTabChange={() => {}}
+        onClose={() => {}}
+        entries={[]}
+        subagents={[]}
+        pendingApprovalsCount={0}
+        usage={null}
+        model={null}
+        effort={null}
+        modelScope="global"
+        effortScope="global"
+        permission={{ preset: "auto" }}
+        uiResponder={true}
+        session={{
+          session_id: "s1",
+          session_epoch: "ep1",
+          cwd: "/repo",
+          loaded: true,
+        }}
+        hostStatus={null}
+        serverInfo={{ name: "mare", version: "1.1.0" }}
+        protocolVersion="3.1"
+        panelsSupported={true}
+        panelsError="Catalog refresh failed: invalid_params"
+        panels={panels}
+        webAssets={assets}
+        activeInspectorPanel={panels.find((p) => `${p.plugin}:${p.panel_id}` === activeInspectorKey()) ?? null}
+        selectedInspectorPanel={panels.find((p) => `${p.plugin}:${p.panel_id}` === activeInspectorKey()) ?? null}
+        onOpenPanel={(p) => setActiveInspectorKey(`${p.plugin}:${p.panel_id}`)}
+        onCloseInspectorPanel={() => setActiveInspectorKey(null)}
+      />
+    ));
+
+    // Panels error alert renders cleanly
+    expect(root.querySelector("[data-component='panels-error']")?.textContent).toContain("invalid_params");
+
+    // Verify all provenance badges, asset_epoch gen pill, dist_digest, and unavailable reasons appear
+    const statuses = Array.from(root.querySelectorAll("[data-provenance-status]")).map((el) =>
+      el.getAttribute("data-provenance-status"),
+    );
+    expect(statuses).toContain("release_verified");
+    expect(statuses).toContain("commit_pin");
+    expect(statuses).toContain("local_dev");
+    expect(statuses).toContain("mismatch");
+
+    expect(root.textContent).toContain("v1.2.3");
+    expect(root.textContent).toContain("ep-rel-1");
+    expect(root.textContent).toContain("missing active session kernel");
+    expect(root.textContent).toContain("requires remote_admin privilege");
+    expect(root.textContent).toContain("integrity_failed: digest mismatch");
+
+    // Only the ready panel has an Open button; unavailable panels never mount iframes
+    const openBtns = root.querySelectorAll("[data-action='open-panel-entry']");
+    expect(openBtns.length).toBe(1);
+    expect(root.querySelectorAll("iframe").length).toBe(0);
+
+    // Clicking Open keeps the SAME DOM <button> element connected as Close (for releaseFocus target preservation)
+    const persistentBtn = openBtns[0] as HTMLButtonElement;
+    persistentBtn.click();
+    await Bun.sleep(10);
+    expect(persistentBtn.isConnected).toBe(true);
+    expect(persistentBtn.getAttribute("data-action")).toBe("close-panel-entry");
+
+    // Inspector slot has accessible region semantics and returns focus to persistentBtn when closed
+    const slotRegion = root.querySelector("[data-panel-slot='inspector']");
+    expect(slotRegion?.getAttribute("role")).toBe("region");
+    expect(slotRegion?.getAttribute("aria-label")).toContain("Session Usage");
+
+    const slotCloseBtn = slotRegion?.querySelector("button[aria-label='Close inspector panel']") as HTMLButtonElement | null;
+    expect(slotCloseBtn).not.toBeNull();
+    slotCloseBtn?.click();
+    await Bun.sleep(10);
+    expect(document.activeElement).toBe(persistentBtn);
+    expect(persistentBtn.getAttribute("data-action")).toBe("open-panel-entry");
+  });
+
+  test("App shows panel runtime unavailable message gracefully on legacy hosts without webserver.list_panels", async () => {
+    let ws!: MockSocket;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.0",
+              server: { name: "mare", version: "1.0.0" },
+              capabilities: { methods: ["session.list"], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            });
+          } else if (msg.method === "ui.attach") {
+            reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+          } else if (msg.method === "session.list_items") {
+            reply({ data: [] });
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(30);
+
+    // Must not call webserver.list_panels when host doesn't advertise it
+    expect(ws.sent.some((m) => m.method === "webserver.list_panels")).toBe(false);
+    expect(store.panelsSupported()).toBe(false);
+
+    // Open Runtime tab in Inspector
+    const runtimeTab = root.querySelector("#inspector-tab-runtime") as HTMLElement | null;
+    if (runtimeTab) {
+      runtimeTab.click();
+      await Bun.sleep(10);
+      expect(root.querySelector("[data-component='panels-empty']")?.textContent).toContain(
+        "Panel runtime is unavailable",
+      );
+    }
+    store.stop();
+  });
+
+  test("App unkeyed main panel Show keeps active PanelHost DOM intact across unrelated catalog refreshes", async () => {
+    let ws!: MockSocket;
+    let includeExtraPanel = false;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.1.0" },
+              capabilities: {
+                methods: ["webserver.list_panels"],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            });
+          } else if (msg.method === "ui.attach") {
+            reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+          } else if (msg.method === "session.list_items") {
+            reply({ data: [] });
+          } else if (msg.method === "webserver.list_panels") {
+            const list = [
+              makePanel({
+                plugin: "ci-fixture-panel",
+                panel_id: "overview",
+                title: "Stable Main Panel",
+                slot: "main",
+                scope: "session",
+                mount_generation: undefined,
+                asset_epoch: "ep-stable-1",
+              }),
+            ];
+            if (includeExtraPanel) {
+              list.push(
+                makePanel({
+                  plugin: "other-plugin",
+                  panel_id: "extra",
+                  title: "Sibling Panel",
+                  slot: "inspector",
+                  scope: "host",
+                  mount_generation: undefined,
+                  asset_epoch: "ep-extra-1",
+                }),
+              );
+            }
+            reply({ data: list });
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(30);
+
+    store.openPanelInSlot(store.sessionPanels()[0]!);
+    await Bun.sleep(20);
+    const slotBefore = root.querySelector("[data-panel-slot='main']");
+    const hostBefore = root.querySelector("[data-panel-slot='main'] [data-component='panel-host']");
+    expect(slotBefore).not.toBeNull();
+    expect(hostBefore).not.toBeNull();
+
+    // Trigger unrelated catalog refresh replacing PanelView references without changing mountIdentity
+    includeExtraPanel = true;
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "webserver/panels-changed",
+      params: { revision: 2, reason: "sibling_added" },
+    });
+    await Bun.sleep(30);
+
+    const slotAfter = root.querySelector("[data-panel-slot='main']");
+    const hostAfter = root.querySelector("[data-panel-slot='main'] [data-component='panel-host']");
+    expect(store.panels().length).toBe(2);
+    expect(slotAfter === slotBefore).toBe(true);
+    expect(hostAfter === hostBefore).toBe(true);
+
+    store.stop();
+  });
+
+  test("InspectorPane preserves launcher button across catalog refresh for releaseFocus, and resolvePanelProvenance prefers matching asset_epoch", async () => {
+    const multiAssets: WebAssetInfo[] = [
+      {
+        prefix: "/panels/old",
+        plugin: "shared-plugin",
+        asset_epoch: "ep-old",
+        provenance_status: "local_dev",
+        local: true,
+        dirty: true,
+      },
+      {
+        prefix: "/panels/rel",
+        plugin: "shared-plugin",
+        asset_epoch: "ep-rel",
+        provenance_status: "release_verified",
+        release_tag: "v2.0.0",
+        source_commit: SOURCE_COMMIT,
+        commit: COMMIT_A,
+        locked_commit: COMMIT_A,
+        dirty: false,
+        local: false,
+      },
+    ];
+    const [panels, setPanels] = createSignal<PanelView[]>([
+      makePanel({
+        plugin: "shared-plugin",
+        panel_id: "multi",
+        title: "Multi Mount Panel",
+        slot: "inspector",
+        scope: "host",
+        asset_id: undefined,
+        mount_generation: undefined,
+        asset_epoch: "ep-rel",
+      }),
+      makePanel({
+        plugin: "pluginB",
+        panel_id: "panelB",
+        title: "Second Inspector Panel",
+        slot: "inspector",
+        scope: "host",
+        asset_id: undefined,
+        mount_generation: undefined,
+        asset_epoch: "ep-old",
+      }),
+    ]);
+
+    expect(resolvePanelProvenance(panels()[0]!, multiAssets).status).toBe("release_verified");
+    expect(resolvePanelProvenance(panels()[0]!, multiAssets).summary).toContain("v2.0.0");
+
+    const [activeKey, setActiveKey] = createSignal<string | null>(null);
+    const root = mount(() => (
+      <InspectorPane
+        open={true}
+        activeTab="runtime"
+        onTabChange={() => {}}
+        onClose={() => {}}
+        entries={[]}
+        subagents={[]}
+        pendingApprovalsCount={0}
+        usage={null}
+        model={null}
+        effort={null}
+        modelScope="global"
+        effortScope="global"
+        permission={{ preset: "auto" }}
+        uiResponder={true}
+        session={null}
+        hostStatus={null}
+        serverInfo={{ name: "mare", version: "1.1.0" }}
+        protocolVersion="3.1"
+        panelsSupported={true}
+        panels={panels()}
+        webAssets={multiAssets}
+        activeInspectorPanel={panels().find((p) => `${p.plugin}:${p.panel_id}` === activeKey()) ?? null}
+        selectedInspectorPanel={panels().find((p) => `${p.plugin}:${p.panel_id}` === activeKey()) ?? null}
+        onOpenPanel={(p) => setActiveKey(`${p.plugin}:${p.panel_id}`)}
+        onCloseInspectorPanel={() => setActiveKey(null)}
+      />
+    ));
+
+    const launcherBefore = root.querySelector("[data-panel-launcher='shared-plugin:multi']") as HTMLButtonElement | null;
+    expect(launcherBefore).not.toBeNull();
+    launcherBefore!.click();
+    await Bun.sleep(10);
+
+    // Replace PanelView array with a brand-new object reference for the same panel
+    setPanels([
+      makePanel({
+        plugin: "shared-plugin",
+        panel_id: "multi",
+        title: "Multi Mount Panel Refreshed",
+        slot: "inspector",
+        scope: "host",
+        asset_id: undefined,
+        mount_generation: undefined,
+        asset_epoch: "ep-rel",
+      }),
+      makePanel({
+        plugin: "pluginB",
+        panel_id: "panelB",
+        title: "Second Inspector Panel",
+        slot: "inspector",
+        scope: "host",
+        asset_id: undefined,
+        mount_generation: undefined,
+        asset_epoch: "ep-old",
+      }),
+    ]);
+    await Bun.sleep(15);
+
+    const launcherAfter = root.querySelector("[data-panel-launcher='shared-plugin:multi']") as HTMLButtonElement | null;
+    expect(launcherAfter === launcherBefore).toBe(true);
+    expect(launcherBefore!.isConnected).toBe(true);
+    expect(root.textContent).toContain("Multi Mount Panel Refreshed");
+
+    // Closing the inspector panel slot focuses the live launcher button
+    const closeBtn = root.querySelector("button[aria-label='Close inspector panel']") as HTMLButtonElement | null;
+    closeBtn?.click();
+    await Bun.sleep(10);
+    expect(document.activeElement).toBe(launcherBefore);
+
+    // Opening Panel B externally (e.g. via Command Palette) must clear Panel A's stale trigger
+    // and focus Panel B's launcher on close rather than Panel A's
+    setActiveKey("pluginB:panelB");
+    await Bun.sleep(15);
+    const launcherB = root.querySelector("[data-panel-launcher='pluginB:panelB']") as HTMLButtonElement | null;
+    expect(launcherB).not.toBeNull();
+    const closeBtnB = root.querySelector("button[aria-label='Close inspector panel']") as HTMLButtonElement | null;
+    closeBtnB?.click();
+    await Bun.sleep(10);
+    expect(document.activeElement).toBe(launcherB);
+  });
+});

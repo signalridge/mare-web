@@ -17,6 +17,9 @@ import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
 import { InteractionDialog } from "./components/InteractionDialog";
 import { McpView, PluginsView, SettingsView } from "./components/ManagementViews";
 import { MareLogoMark } from "./components/MareLogoMark";
+import { PanelHost } from "./components/PanelHost";
+import { PanelIcon, PanelMetadataBadges } from "./components/PanelProvenance";
+import { resolvePanelProvenance } from "./components/panel-helpers";
 import { Sidebar, type StudioView } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
@@ -78,6 +81,8 @@ export function App(props: AppProps) {
   const [renameDraft, setRenameDraft] = createSignal("");
   const [appearanceOverride, setAppearanceOverride] = createSignal<"dark" | "light" | null>(null);
   const [shellTheme, setShellTheme] = createSignal<"studio" | "tui">(readStoredShellTheme());
+  const [appearanceOverrideRev, setAppearanceOverrideRev] = createSignal(0);
+  const [mainPanelTriggerEl, setMainPanelTriggerEl] = createSignal<HTMLElement | null>(null);
   const [selectedScope, setSelectedScope] = createSignal<ModelTargetScope>("global");
 
   createEffect(() => {
@@ -164,8 +169,22 @@ export function App(props: AppProps) {
 
   const toggleAppearance = () => {
     const next = effectiveAppearance() === "dark" ? "light" : "dark";
+    const baseRev = store.theme()?.revision ?? 0;
+    setAppearanceOverrideRev((prev) => Math.max(prev, baseRev) + 1);
     setAppearanceOverride(next);
   };
+
+  const effectivePanelTheme = createMemo(() => {
+    const base = store.theme();
+    const manual = appearanceOverride();
+    if (!manual) return base;
+    const rev = Math.max(base?.revision ?? 0, appearanceOverrideRev());
+    return {
+      ...(base ?? { styles: {} }),
+      appearance: manual,
+      revision: rev,
+    };
+  });
 
   let prevNarrowSidebar = false;
   createEffect(() => {
@@ -491,6 +510,22 @@ export function App(props: AppProps) {
           } else {
             void store.sendPrompt(`/${cmd.name}`, "prompt").catch(() => {});
           }
+        },
+      });
+    }
+    for (const panel of store.panels()) {
+      items.push({
+        id: `panel:${panel.plugin}:${panel.panel_id}`,
+        category: "Panel",
+        title: `Open panel: ${panel.title}`,
+        subtitle: `${panel.plugin}/${panel.panel_id} · ${panel.scope} · ${panel.slot}${panel.ready ? "" : " (unavailable)"}`,
+        run: () => {
+          setMainPanelTriggerEl(null);
+          if (panel.slot === "main") {
+            setActiveView("thread");
+          }
+          openInspectorTab("runtime");
+          store.openPanelInSlot(panel);
         },
       });
     }
@@ -1098,30 +1133,105 @@ export function App(props: AppProps) {
                   </div>
                 }
               >
-                <main id="main-timeline" class="timeline-main" aria-label="Conversation">
-                  <Timeline
-                    entries={store.timeline()}
-                    loading={store.sessionLoading()}
-                    workspaceCwd={store.activeSession()?.cwd}
-                    widthCols={store.viewport().width}
-                    presentations={store.markdownPresentations()}
-                    onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
-                    onForkEntry={(itemId) => {
-                      const sid = store.activeSession()?.session_id;
-                      if (sid) void store.forkSession(sid, itemId);
-                    }}
-                    onInspectChanges={openInspectorChanges}
-                    subagents={store.subagents()}
-                    onPeekSubagent={peekSubagent}
-                    onSteerSubagent={(id, text) => store.steerSubagent(id, text)}
-                    onCancelSubagent={(id) => store.cancelSubagent(id)}
-                    hasPendingApproval={hasInlineApproval()}
-                    searchOpen={searchOpen()}
-                    searchFocusSeq={searchFocusSeq()}
-                    onCloseSearch={() => setSearchOpen(false)}
-                    expandSignal={expandSignal()}
-                  />
-                </main>
+                <Show
+                  when={store.selectedMainPanel()}
+                  fallback={
+                    <main id="main-timeline" class="timeline-main" aria-label="Conversation">
+                      <Timeline
+                        entries={store.timeline()}
+                        loading={store.sessionLoading()}
+                        workspaceCwd={store.activeSession()?.cwd}
+                        widthCols={store.viewport().width}
+                        presentations={store.markdownPresentations()}
+                        onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
+                        onForkEntry={(itemId) => {
+                          const sid = store.activeSession()?.session_id;
+                          if (sid) void store.forkSession(sid, itemId);
+                        }}
+                        onInspectChanges={openInspectorChanges}
+                        subagents={store.subagents()}
+                        onPeekSubagent={peekSubagent}
+                        onSteerSubagent={(id, text) => store.steerSubagent(id, text)}
+                        onCancelSubagent={(id) => store.cancelSubagent(id)}
+                        hasPendingApproval={hasInlineApproval()}
+                        searchOpen={searchOpen()}
+                        searchFocusSeq={searchFocusSeq()}
+                        onCloseSearch={() => setSearchOpen(false)}
+                        expandSignal={expandSignal()}
+                      />
+                    </main>
+                  }
+                >
+                  {(panel) => {
+                    const prov = createMemo(() =>
+                      resolvePanelProvenance(panel(), store.webAssets()),
+                    );
+                    return (
+                      <section
+                        class="main-panel-slot"
+                        data-panel-slot="main"
+                        aria-label={panel().title}
+                      >
+                        <div class="panel-slot-header main-panel-slot-header">
+                          <div class="flex items-center gap-2 min-w-0">
+                            <PanelIcon icon={panel().icon} size={15} />
+                            <span class="text-[14px] font-semibold text-foreground truncate">
+                              {panel().title}
+                            </span>
+                            <PanelMetadataBadges
+                              panel={panel()}
+                              provenance={prov()}
+                              showSlot={false}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            data-action="close-main-panel"
+                            onClick={() => {
+                              const trig = mainPanelTriggerEl();
+                              const launcherKey = `${panel().plugin}:${panel().panel_id}`;
+                              store.closePanelSlot("main");
+                              queueMicrotask(() => {
+                                const liveTrig =
+                                  trig && trig.isConnected
+                                    ? trig
+                                    : Array.from(
+                                        document.querySelectorAll<HTMLElement>("[data-panel-launcher]"),
+                                      ).find(
+                                        (el) => el.getAttribute("data-panel-launcher") === launcherKey,
+                                      );
+                                if (liveTrig) {
+                                  liveTrig.focus();
+                                } else {
+                                  composerApi?.focus();
+                                }
+                              });
+                            }}
+                          >
+                            <X size={13} />
+                            <span>Back to conversation</span>
+                          </button>
+                        </div>
+                        <div class="main-panel-slot-body">
+                          <PanelHost
+                            panel={panel()}
+                            sessionId={store.activeSession()?.session_id}
+                            sessionEpoch={store.activeSession()?.session_epoch}
+                            theme={effectivePanelTheme()}
+                            connectionGeneration={store.connectionGeneration()}
+                            triggerElement={mainPanelTriggerEl()}
+                            openPanel={(p, sig) => store.openPanel(p, sig)}
+                            callPanel={(instId, method, params, ctx, p) =>
+                              store.callPanelMethod(instId, method, params, ctx, p)
+                            }
+                            closePanel={(instId, reason) => store.closePanel(instId, reason)}
+                          />
+                        </div>
+                      </section>
+                    );
+                  }}
+                </Show>
 
                 <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
                   {store.busy() ? "Assistant is working" : `${connLabel()} · ${sessionTitle()}`}
@@ -1240,6 +1350,30 @@ export function App(props: AppProps) {
               hostStatus={store.hostStatus()}
               serverInfo={store.serverInfo()}
               protocolVersion={store.protocolVersion()}
+              panelsSupported={store.panelsSupported()}
+              panelsError={store.panelsError()}
+              panels={store.panels()}
+              webAssets={store.webAssets()}
+              activeMainPanel={store.activeMainPanel()}
+              activeInspectorPanel={store.activeInspectorPanel()}
+              selectedInspectorPanel={store.selectedInspectorPanel()}
+              theme={effectivePanelTheme()}
+              connectionGeneration={store.connectionGeneration()}
+              onOpenPanel={(panel, triggerEl) => {
+                if (panel.slot === "main") {
+                  setMainPanelTriggerEl(triggerEl ?? null);
+                  setActiveView("thread");
+                }
+                store.openPanelInSlot(panel);
+              }}
+              onCloseMainPanel={() => store.closePanelSlot("main")}
+              onCloseInspectorPanel={() => store.closePanelSlot("inspector")}
+              onRefreshPanels={() => void store.refreshPanels()}
+              openPanelRpc={(panel, sig) => store.openPanel(panel, sig)}
+              callPanelRpc={(instId, method, params, ctx, p) =>
+                store.callPanelMethod(instId, method, params, ctx, p)
+              }
+              closePanelRpc={(instId, reason) => store.closePanel(instId, reason)}
             />
           </div>
         </div>

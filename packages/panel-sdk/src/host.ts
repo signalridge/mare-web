@@ -14,6 +14,7 @@ import {
   isPlainObject,
   sanitizePanelBinding,
   validateExactParentOrigin,
+  validatePanelEntryUrl,
   type FocusReleaseDirection,
   type PanelBinding,
   type PanelInitMessage,
@@ -64,7 +65,7 @@ export interface PanelHostBridgeOptions {
   theme?: PanelThemeSnapshotInput | SanitizedThemeSnapshot | null;
   connectionGeneration: number;
   viewGeneration: number;
-  triggerElement?: HTMLElement | null;
+  triggerElement?: HTMLElement | null | (() => HTMLElement | null | undefined);
   slotContainer?: HTMLElement | null;
   handshakeTimeoutMs?: number;
   disposeAckTimeoutMs?: number;
@@ -117,7 +118,12 @@ function toPanelErrorPayload(err: unknown): { code: string; message: string; dat
 }
 
 function isFocusableAttached(el: HTMLElement | null | undefined, doc: Document): el is HTMLElement {
-  return Boolean(el && el.isConnected && doc.contains(el));
+  if (!el || !el.isConnected || !doc.contains(el)) return false;
+  if ((el as HTMLButtonElement).disabled === true) return false;
+  if (typeof el.closest === "function" && el.closest("[inert], [hidden], [aria-hidden='true']")) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -129,6 +135,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   const win = options.windowObj ?? window;
   const doc = options.documentObj ?? win.document;
   const exactParentOrigin = validateExactParentOrigin(options.exactParentOrigin);
+  const safeEntryUrl = validatePanelEntryUrl(options.entryUrl, exactParentOrigin);
   const binding = sanitizePanelBinding(options.binding);
   const allowedMethods = new Set(options.methods.filter((m) => typeof m === "string" && m.length > 0));
 
@@ -334,14 +341,18 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
     if (!focusInsideIframe) {
       return;
     }
-    const target = isFocusableAttached(options.triggerElement, doc)
-      ? options.triggerElement
-      : isFocusableAttached(options.slotContainer, doc)
-        ? options.slotContainer
-        : null;
-    if (target) {
-      target.focus();
-      options.onFocusRestored?.(target);
+    const resolvedTrigger =
+      typeof options.triggerElement === "function"
+        ? options.triggerElement()
+        : options.triggerElement;
+    const candidates = [resolvedTrigger, options.slotContainer];
+    for (const candidate of candidates) {
+      if (!isFocusableAttached(candidate, doc)) continue;
+      candidate.focus();
+      if (doc.activeElement === candidate) {
+        options.onFocusRestored?.(candidate);
+        return;
+      }
     }
   };
 
@@ -634,13 +645,13 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   };
 
   win.addEventListener("message", onWindowMessage);
+  iframe.src = buildPanelEntryUrl(safeEntryUrl, nonce, exactParentOrigin);
   iframe.addEventListener("load", onIframeLoad);
 
   if (options.container && !iframe.isConnected) {
     options.container.appendChild(iframe);
   }
   expectedContentWindow = iframe.contentWindow;
-  iframe.src = buildPanelEntryUrl(options.entryUrl, nonce, exactParentOrigin);
 
   handshakeTimer = setTimeout(() => {
     handshakeTimer = undefined;
