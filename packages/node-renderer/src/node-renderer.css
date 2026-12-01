@@ -1,19 +1,30 @@
 .mare-node-root {
-  font-family: var(--font-mono, "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, "Symbols Nerd Font Mono", monospace);
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--mare-text, var(--text, #e6edf3));
+  font-family: var(--font-sans, "Geist Variable", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--mare-text, var(--text, currentColor));
   min-width: 0;
 }
 
 .mare-node-text-line,
 .mare-node-line {
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-size: 13px;
+  line-height: 1.48;
   white-space: pre;
   overflow-x: auto;
 }
 
-.mare-node-line.wrap,
+.mare-node-line.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .mare-node-paragraph {
+  font-family: var(--font-sans, "Geist Variable", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 65ch;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -32,7 +43,7 @@
 }
 
 .mare-node-link {
-  color: var(--mare-MareLink-fg, var(--accent, #58a6ff));
+  color: var(--mare-MareLink-fg, var(--accent));
   text-decoration: underline;
 }
 
@@ -49,6 +60,8 @@
 }
 
 .mare-node-indent-prefix {
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-size: 13px;
   white-space: pre;
 }
 
@@ -62,6 +75,8 @@
   gap: 0;
   min-width: 0;
   overflow: hidden;
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-size: 13px;
 }
 
 .mare-node-row-cell {
@@ -77,8 +92,9 @@
   margin-top: 4px;
   background: transparent;
   border: none;
-  color: var(--mare-MareMuted-fg, var(--text-muted, #94a3b8));
+  color: var(--mare-MareMuted-fg, var(--text-muted));
   font: inherit;
+  font-size: 13px;
   cursor: pointer;
   padding: 0;
 }
@@ -89,10 +105,10 @@
 
 .mare-node-block {
   position: relative;
-  border: 1px solid var(--border, #283142);
-  border-radius: 6px;
-  padding: 10px 12px 8px;
-  background: var(--bg-elevated, rgba(255, 255, 255, 0.02));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 12px 10px;
+  background: var(--bg-surface);
 }
 
 .mare-node-block.border-double {
@@ -113,16 +129,19 @@
   top: -0.75em;
   left: 10px;
   padding: 0 6px;
-  background: var(--bg, #0d1117);
-  font-size: 12px;
+  background: var(--bg-surface, var(--bg-app));
+  font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .mare-node-block-footer {
   margin-top: 6px;
   text-align: right;
-  font-size: 11.5px;
-  color: var(--mare-MareMuted-fg, var(--text-muted, #94a3b8));
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--mare-MareMuted-fg, var(--text-muted));
 }
 
 .mare-node-list {
@@ -133,16 +152,16 @@
 }
 
 .mare-node-list-item {
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 4px;
 }
 
 .mare-node-list-item.selected {
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .mare-node-list.focused .mare-node-list-item.selected {
-  background: var(--mare-MareSelection-bg, rgba(88, 166, 255, 0.16));
+  background: var(--mare-MareSelection-bg, var(--accent-bg));
 }
 
 .mare-node-split {
@@ -168,7 +187,7 @@
 
 .mare-node-image-fallback,
 .mare-node-unknown {
-  color: var(--mare-MareMuted-fg, var(--text-muted, #94a3b8));
+  color: var(--mare-MareMuted-fg, var(--text-muted));
   font-style: italic;
 }
 
@@ -203,7 +222,7 @@
 .mare-node-checklist {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .mare-checklist-row {
@@ -216,18 +235,19 @@
   width: 14px;
   text-align: center;
   flex-shrink: 0;
-  font-weight: 700;
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-weight: 600;
 }
 
 .mare-checklist-row.done .mare-checklist-glyph {
-  color: var(--mare-MareSuccess-fg, var(--success, #4ade80));
+  color: var(--mare-MareSuccess-fg, var(--success));
 }
 
 .mare-checklist-row.done .mare-checklist-text {
-  color: var(--mare-MareMuted-fg, var(--text-muted, #94a3b8));
+  color: var(--mare-MareMuted-fg, var(--text-muted));
   text-decoration: line-through;
 }
 
 .mare-checklist-row.active .mare-checklist-glyph {
-  color: var(--mare-MareWarning-fg, var(--warning, #fbbf24));
+  color: var(--mare-MareWarning-fg, var(--warning));
 }

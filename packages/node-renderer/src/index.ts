@@ -10,6 +10,6 @@ export {
   useThemeAppearance,
 } from "./theme";
 export { highlightCodeTokens, type ThemeAppearance } from "./highlight";
-export { DiffView, type DiffViewProps } from "./DiffView";
+export { DiffView, countDiffLines, type DiffViewProps } from "./DiffView";
 export { Markdown, CodeBlock, isSafeHref } from "./Markdown";
 export { NodeView, type NodeViewProps } from "./NodeView";

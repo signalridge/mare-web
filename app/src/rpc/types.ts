@@ -47,22 +47,37 @@ export interface SessionSummary {
   path?: string;
   parent_session_id?: string;
   source_leaf_entry_id?: string;
+  source_leaf_id?: string;
   leaf_entry_id?: string;
+  leaf_id?: string;
   loaded: boolean;
   status?: "idle" | "busy";
   ephemeral?: boolean;
   archived?: boolean;
-  created_at_ms: number;
-  updated_at_ms: number;
+  created_at_ms?: number;
+  updated_at_ms?: number;
+  created_at?: number;
+  updated_at?: number;
 }
 
 export interface LiveSession extends SessionSummary {
   session_epoch: string;
 }
 
+export interface ServerInfo {
+  name: string;
+  version: string;
+  commit?: string;
+  locked_commit?: string;
+  branch?: string;
+  dist_digest?: string;
+  local?: boolean;
+  dirty?: boolean;
+}
+
 export interface InitializeResult {
   protocol_version: string;
-  server: { name: string; version: string };
+  server: ServerInfo;
   capabilities: {
     methods: string[];
     callbacks: Required<ClientCapabilities>;
@@ -70,11 +85,31 @@ export interface InitializeResult {
   session?: LiveSession | null;
 }
 
+export interface SubagentSummary {
+  subagent_id: string;
+  parent_session_id?: string;
+  run_id?: string;
+  name?: string;
+  label?: string;
+  task?: string;
+  status: "running" | "completed" | "failed" | "cancelled" | string;
+  started_at_ms: number;
+  ended_at_ms?: number;
+  error?: string;
+}
+
+export interface FsListEntry {
+  file_name: string;
+  is_file: boolean;
+  is_directory: boolean;
+}
+
 export interface ContentBlock {
   type: string;
   text?: string;
   reasoning?: string;
   id?: string;
+  call_id?: string;
   name?: string;
   arguments?: Record<string, unknown>;
   hosted?: boolean;
@@ -97,6 +132,7 @@ export interface WireMessage {
   error_code?: string;
   error?: string;
   tool_call_id?: string;
+  call_id?: string;
   tool_name?: string;
   is_error?: boolean;
   details?: Record<string, unknown>;
@@ -116,6 +152,7 @@ export interface SessionItem {
   result_entry_id?: string;
   type: "user_message" | "assistant_message" | "tool_call" | "custom" | "compaction" | string;
   tool_call_id?: string;
+  call_id?: string;
   name?: string;
   arguments?: Record<string, unknown>;
   status?: string;
@@ -131,7 +168,8 @@ export interface SessionItem {
 }
 
 export interface QueuedInput {
-  input_id: string;
+  input_id?: string;
+  id?: string;
   lane: "steer" | "follow_up";
   text: string;
   images?: Array<{ data?: string; mime: string; path?: string; size?: number }>;
@@ -139,10 +177,13 @@ export interface QueuedInput {
 }
 
 export interface BaselineActiveBlock {
-  kind: "text" | "reasoning" | "tool_call" | "tool_output" | string;
-  offset: number;
+  kind: "text" | "reasoning" | "thinking" | "tool_call" | "tool_output" | string;
+  offset?: number;
+  byte_offset?: number;
   text?: string;
   id?: string;
+  call_id?: string;
+  tool_call_id?: string;
   name?: string;
 }
 
@@ -236,6 +277,7 @@ export interface RateLimitWindow {
   used_percent: number;
   window_minutes?: number;
   reset_at_ms?: number;
+  reset_at?: number;
 }
 
 export interface UsageSnapshot {
@@ -249,7 +291,8 @@ export interface UsageSnapshot {
       primary?: RateLimitWindow;
       secondary?: RateLimitWindow;
       reached?: string;
-      received_at_ms: number;
+      received_at_ms?: number;
+      at?: number;
     }
   >;
 }
@@ -289,6 +332,7 @@ export interface PermissionProfile {
 export interface ApprovalRequestParams {
   kind: "tool" | "network" | string;
   approval_id?: string | null;
+  call_id?: string | null;
   tool_call_id?: string | null;
   tool?: string | null;
   arguments?: unknown;
@@ -333,13 +377,38 @@ export interface UiEditorParams {
 }
 
 export interface UiSelectItem {
+  id?: string | null;
   item_id?: string | null;
+  value?: unknown;
   label: string;
   detail?: string | null;
-  header?: string | null;
+  header?: boolean | string | null;
   preview?: unknown;
   disabled?: boolean | null;
   checked?: boolean;
+  lines?: unknown[];
+}
+
+export interface UiSelectResult {
+  index: number | null;
+  selected_indices?: number[];
+  item_id?: string | null;
+  value?: unknown;
+  tab?: number;
+  key?: string;
+  filter?: string;
+  reason?: string;
+}
+
+export interface UiSelectTab {
+  name: string;
+  items: UiSelectItem[];
+  selected?: number | boolean;
+}
+
+export interface UiSelectKey {
+  key: string;
+  label?: string | null;
 }
 
 export interface UiSelectParams {
@@ -354,14 +423,28 @@ export interface UiSelectParams {
   accept_label?: string | null;
   allow_search?: boolean | null;
   filter?: string | null;
-  tabs?: Array<{ label: string }>;
+  tabs?: UiSelectTab[];
   tab?: number;
   kind?: "list" | "confirm" | string | null;
+  keys?: UiSelectKey[];
+  vim?: boolean | null;
+  has_highlight?: boolean | null;
+}
+
+export interface UiSelectUpdateParams {
+  select_id: string;
+  items?: UiSelectItem[];
+  tabs?: UiSelectTab[];
+}
+
+export interface UiSelectCloseParams {
+  select_id: string;
 }
 
 export interface UiWidgetParams {
   session_id?: string | null;
-  widget_id: string;
+  id?: string;
+  widget_id?: string;
   slot: "above-editor" | "below-editor" | string;
   order?: number;
   node?: unknown;
@@ -369,7 +452,8 @@ export interface UiWidgetParams {
 
 export interface UiStatusParams {
   session_id?: string | null;
-  status_id: string;
+  id?: string;
+  status_id?: string;
   align: "left" | "right" | string;
   order?: number;
   keep?: boolean;
@@ -390,12 +474,60 @@ export interface UiComponentUpdateParams {
   payload?: unknown;
 }
 
+export interface UiSetEditorParams {
+  session_id?: string | null;
+  text: string;
+  keep_draft?: boolean;
+  prepend?: boolean;
+}
+
+export interface UiEditorHintParams {
+  session_id?: string | null;
+  text: string;
+}
+
+export interface UiEditorConfigParams {
+  session_id?: string | null;
+  prompt?: string | null;
+  placeholder?: string | null;
+  busy_placeholder?: string | null;
+  border?: string | null;
+}
+
+export interface UiEditorAttachment {
+  id?: string;
+  attachment_id?: string;
+  label?: string | null;
+  mime_type?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface UiEditorStateParams {
+  session_id?: string | null;
+  text: string;
+  cursor: number;
+  shell_mode?: boolean;
+  image_markers?: string[];
+  attachments?: UiEditorAttachment[];
+  external_editor_running?: boolean;
+  revision: number;
+}
+
+export interface UiWorkingSnapshot {
+  label?: string | null;
+  detail?: string | null;
+  background?: boolean;
+}
+
 export interface UiShellSnapshot {
   widgets?: UiWidgetParams[];
   statuses?: UiStatusParams[];
   overlays?: UiOverlayParams[];
-  working?: { label?: string | null; detail?: string | null; background?: boolean } | null;
+  working?: UiWorkingSnapshot | null;
+  editor_config?: UiEditorConfigParams | null;
   editor_hint?: string | null;
+  editor_state?: UiEditorStateParams | null;
   flags?: Record<string, boolean>;
 }
 
@@ -458,14 +590,24 @@ export interface MarkdownPresentationSnapshot {
   expanded_node?: unknown;
 }
 
+export interface UiQuestionOption {
+  label: string;
+  description?: string | null;
+  recommended?: boolean | null;
+}
+
 export interface UiQuestionItem {
   id?: string;
-  header?: string;
+  question_id?: string;
+  header?: string | null;
   question: string;
-  options?: Array<{ label: string; description?: string }>;
-  multi_select?: boolean;
+  options?: UiQuestionOption[];
+  multi_select?: boolean | null;
   multiple?: boolean;
+  allow_custom?: boolean | null;
   allow_other?: boolean;
+  allow_skip?: boolean | null;
+  preview?: unknown;
   secret?: boolean;
 }
 
@@ -473,6 +615,19 @@ export interface UiQuestionsParams {
   session_id?: string | null;
   title?: string | null;
   questions: UiQuestionItem[];
+}
+
+export interface UiQuestionAnswer {
+  selected: string[];
+  custom?: string;
+  skipped?: boolean;
+}
+
+export interface UiQuestionsResult {
+  answers: Record<string, UiQuestionAnswer>;
+  dismissed?: boolean;
+  reason?: "cancelled" | "interrupted" | string;
+  note?: string;
 }
 
 export interface McpElicitationParams {

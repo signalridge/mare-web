@@ -432,16 +432,26 @@ describe("createMareStore baseline + callbacks", () => {
       expect(store.theme()?.styles?.MareAccent?.fg).toBe("#0969da");
       expect(store.sessions().map((s) => s.session_id)).toEqual(["s1"]);
 
-      // W3: ui.widget, ui.status (non-left), ui.overlay, ui/print, ui/component-updated
+      // Plugin UI surfaces: ui.widget, ui.status (left & right), ui.overlay, ui/print, ui.component.update
       ws.emit({
         jsonrpc: "2.0",
         method: "ui.widget",
-        params: { session_id: "s1", widget_id: "plan", slot: "above-editor", order: 2, node: "Plan active" },
+        params: { session_id: "s1", id: "plan", slot: "above-editor", order: 2, node: "Plan active" },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.widget",
+        params: { session_id: "s1", id: "todos", slot: "above-editor", order: 1, node: "Todos active" },
       });
       ws.emit({
         jsonrpc: "2.0",
         method: "ui.status",
-        params: { session_id: "s1", status_id: "btw", align: "right", node: { type: "span", text: "btw:1" } },
+        params: { session_id: "s1", id: "btw", align: "right", node: { type: "span", text: "btw:1" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.status",
+        params: { session_id: "s1", id: "left", align: "left", node: { type: "span", text: "FULL PARTIAL" } },
       });
       ws.emit({
         jsonrpc: "2.0",
@@ -461,20 +471,22 @@ describe("createMareStore baseline + callbacks", () => {
       });
       await Bun.sleep(15);
 
-      expect(store.widgets().length).toBe(1);
-      expect(store.widgets()[0]!.widget_id).toBe("plan");
-      expect(store.statusSegments().some((s) => s.status_id === "btw")).toBe(true);
+      expect(store.widgets().length).toBe(2);
+      expect(store.widgets().map((w) => w.id)).toEqual(["todos", "plan"]);
+      expect(store.statusSegments().some((s) => s.id === "btw")).toBe(true);
+      expect(store.permission().preset).toBe("full-access");
+      expect(store.permission().partial).toBe(true);
       expect(store.overlay()?.title).toBe("Panel");
       expect(store.timeline().some((e) => e.kind === "print")).toBe(true);
 
-      // Update widget via ui/component-updated and clear overlay
+      // Update widget via ui.component.update and clear overlay
       ws.emit({
         jsonrpc: "2.0",
-        method: "ui/component-updated",
+        method: "ui.component.update",
         params: {
           session_id: "s1",
           component: "widget:plan",
-          payload: { session_id: "s1", widget_id: "plan", slot: "above-editor", order: 2, node: "Plan updated" },
+          payload: { session_id: "s1", id: "plan", slot: "above-editor", order: 2, node: "Plan updated" },
         },
       });
       ws.emit({
@@ -483,7 +495,7 @@ describe("createMareStore baseline + callbacks", () => {
         params: { session_id: "s1", title: "Panel", open: false, node: null },
       });
       await Bun.sleep(10);
-      expect(store.widgets()[0]!.node).toBe("Plan updated");
+      expect(store.widgets().find((w) => w.id === "plan")?.node).toBe("Plan updated");
       expect(store.overlay()).toBeNull();
       expect(store.timeline().length).toBe(3);
       const assistant = store.timeline()[1]!;
@@ -654,7 +666,7 @@ describe("createMareStore baseline + callbacks", () => {
       expect(store.activeSession()?.session_id).toBe("s1");
       expect(store.timeline().length).toBe(1);
       expect(store.timeline()[0]?.kind === "user" ? store.timeline()[0]!.text : "").toBe("restored history");
-      expect(store.widgets().some((w) => w.widget_id === "attached-w")).toBe(true);
+      expect(store.widgets().some((w) => w.id === "attached-w")).toBe(true);
 
       // Verify first post-live-subscribe event at seq === subscribeResult.seq (5) is accepted
       ws.emit({
@@ -705,7 +717,7 @@ describe("createMareStore baseline + callbacks", () => {
     await dispose;
   });
 
-  test("preserves non-ui/card custom journal and session items as generic custom entries (W7)", () => {
+  test("preserves non-ui/card custom journal and session items as generic custom entries", () => {
     const fromBaseline = buildTimelineFromBaseline(
       [
         {
@@ -1024,6 +1036,935 @@ describe("createMareStore baseline + callbacks", () => {
       cleanup();
     });
     await dispose;
+  });
+
+  test("preserves real entryId on item/completed and omits synthetic entryId on journal entries", () => {
+    const fromJournal = buildTimelineFromBaseline(
+      [{ type: "message", message: { role: "user", content: [{ type: "text", text: "no id" }] } }],
+      [],
+    );
+    expect(fromJournal[0]?.kind).toBe("user");
+    if (fromJournal[0]?.kind === "user") {
+      expect(fromJournal[0].entryId).toBeUndefined();
+    }
+
+    const entries: TimelineEntry[] = [];
+    applyTimelineEvent(entries, {
+      type: "item/started",
+      seq: 1,
+      data: {
+        item_id: "item-1",
+        item: {
+          type: "user_message",
+          message: { role: "user", content: [{ type: "text", text: "hi" }] },
+        },
+      },
+    });
+    applyTimelineEvent(entries, {
+      type: "item/completed",
+      seq: 2,
+      data: {
+        item_id: "item-1",
+        item: {
+          type: "user_message",
+          entry_id: "real-entry-1",
+          message: { role: "user", content: [{ type: "text", text: "hi" }] },
+        },
+      },
+    });
+    expect(entries[0]?.kind).toBe("user");
+    if (entries[0]?.kind === "user") {
+      expect(entries[0].entryId).toBe("real-entry-1");
+    }
+  });
+
+  test("applyTimelineEventImmutable preserves untouched sibling block object identity during deltas", () => {
+    const initial: TimelineEntry[] = [
+      {
+        kind: "assistant",
+        id: "a1",
+        streaming: true,
+        blocks: [
+          { type: "reasoning", text: "thought", byteOffset: 7 },
+          {
+            type: "tool_call",
+            toolCallId: "tc1",
+            name: "read",
+            argumentsText: "{}",
+            status: "completed",
+            output: "ok",
+            outputByteOffset: 2,
+          },
+          { type: "text", text: "Hi", byteOffset: 2 },
+        ],
+      },
+    ];
+    const { next } = applyTimelineEventImmutable(initial, {
+      type: "item/delta",
+      seq: 1,
+      data: { item_id: "a1", kind: "text", delta: " there", offset: 2 },
+    });
+    const prevAssistant = initial[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    const nextAssistant = next[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    expect(nextAssistant.blocks[0]).toBe(prevAssistant.blocks[0]);
+    expect(nextAssistant.blocks[1]).toBe(prevAssistant.blocks[1]);
+    expect(nextAssistant.blocks[2]).not.toBe(prevAssistant.blocks[2]);
+    expect((nextAssistant.blocks[2] as { text: string }).text).toBe("Hi there");
+    expect((prevAssistant.blocks[2] as { text: string }).text).toBe("Hi");
+  });
+
+  test("handles ui.select.{update,close}, editor state/hint/config, keymap-changed, snapshot fields, pagination, and disconnect teardown", async () => {
+    let ws!: StoreMockWs;
+    let attachShouldFail = false;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new StoreMockWs()),
+      });
+      // Initial uiResponder before attach is false
+      expect(store.uiResponder()).toBe(false);
+
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(0);
+
+      const responder = setInterval(() => {
+        while (ws.sent.length > 0) {
+          const msg = ws.sent.shift()!;
+          if (!msg.method) continue;
+          if (msg.method === "initialize") {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.0",
+                server: { name: "mare", version: "1.0.0" },
+                capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-wire", session_epoch: "ep-w", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+              },
+            });
+          } else if (msg.method === "session.list") {
+            if (msg.params?.cursor === "cur-2") {
+              ws.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [{ session_id: "s-page2", cwd: "/repo", loaded: false, created_at_ms: 0, updated_at_ms: 0 }],
+                },
+              });
+            } else {
+              ws.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [{ session_id: "s-wire", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 }],
+                  next_cursor: "cur-2",
+                },
+              });
+            }
+          } else if (msg.method === "ui.attach") {
+            if (attachShouldFail) {
+              ws.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "denied", data: { code: "denied" } },
+              });
+            } else {
+              ws.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  session_id: "s-wire",
+                  session_epoch: "ep-w",
+                  responder: true,
+                  takeover: [],
+                  snapshot: {
+                    widgets: [
+                      { id: "w1", slot: "above-editor", order: 1, node: "Widget 1" },
+                      { id: "w2", slot: "below-editor", order: 2, node: "Widget 2" },
+                    ],
+                    statuses: [
+                      { id: "st1", align: "left", order: 1, node: "L1" },
+                      { id: "st2", align: "right", order: 2, node: "R2" },
+                    ],
+                    working: { label: "Indexing", detail: "42 files", background: false },
+                    editor_config: { placeholder: "Custom placeholder", busy_placeholder: "Busy…" },
+                    editor_hint: "Press Tab to complete",
+                    editor_state: { text: "draft text", cursor: 10, revision: 1 },
+                    flags: { safe_mode: true },
+                    overlays: [],
+                  },
+                },
+              });
+            }
+          } else if (msg.method === "events.subscribe") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-w", seq: 1 } });
+          } else if (msg.method === "session.list_items" || msg.method === "llm.list_models" || msg.method === "commands.list" || msg.method === "ui.list_markdown_presenters" || msg.method === "permissions.list") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+          } else if (msg.method === "permissions.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { preset: "auto", label: "AUTO", partial: false } });
+          } else if (msg.method === "status.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } });
+          } else if (msg.method === "theme.get") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { appearance: "dark", revision: 1, styles: {} } });
+          } else if (msg.method === "session.load") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: msg.params.session_id, session_epoch: "ep-w2", cwd: "/repo", loaded: true, created_at_ms: 2, updated_at_ms: 2 } });
+          } else {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: {} });
+          }
+        }
+      }, 5);
+
+      await Bun.sleep(60);
+
+      // Snapshot fields applied cleanly
+      expect(store.protocolVersion()).toBe("3.0");
+      expect(store.uiResponder()).toBe(true);
+      expect(store.widgets().map((w) => w.id)).toEqual(["w1", "w2"]);
+      expect(store.statusSegments().map((s) => s.id)).toEqual(["st1", "st2"]);
+      expect(store.workingLabel()).toBe("Indexing");
+      expect(store.workingDetail()).toBe("42 files");
+      expect(store.editorConfig()?.placeholder).toBe("Custom placeholder");
+      expect(store.editorHint()).toBe("Press Tab to complete");
+      expect(store.editorState()?.text).toBe("draft text");
+      expect(store.flags()).toEqual({ safe_mode: true });
+
+      // Session pagination beyond 50
+      expect(store.hasMoreSessions()).toBe(true);
+      await store.loadMoreSessions();
+      expect(store.sessions().map((s) => s.session_id)).toEqual(["s-wire", "s-page2"]);
+      expect(store.hasMoreSessions()).toBe(false);
+
+      // ui.editor_state, ui.set_editor, ui.editor_hint, ui.editor_config, ui/keymap-changed
+      ws.emit({ jsonrpc: "2.0", method: "ui.editor_hint", params: { session_id: "s-wire", text: "New hint" } });
+      ws.emit({ jsonrpc: "2.0", method: "ui.editor_config", params: { session_id: "s-wire", placeholder: "Updated PH" } });
+      ws.emit({ jsonrpc: "2.0", method: "ui.set_editor", params: { session_id: "s-wire", text: "prefix", prepend: true } });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "ui/keymap-changed", session_id: "s-wire", session_epoch: "ep-w", seq: 2, data: { context: "overlay", key: "esc" } },
+      });
+      await Bun.sleep(10);
+      expect(store.editorHint()).toBe("New hint");
+      expect(store.editorConfig()?.placeholder).toBe("Updated PH");
+      expect(store.editorState()?.text).toBe("prefix\n\ndraft text");
+      expect(store.keymapRevision()).toBe(1);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.editor_state",
+        params: { session_id: "s-wire", text: "authoritative", cursor: 13, revision: 9 },
+      });
+      await Bun.sleep(10);
+      expect(store.editorState()?.text).toBe("authoritative");
+      expect(store.editorState()?.revision).toBe(9);
+
+      // RPC 3.0: ui.select + ui.select.update + ui.select.close
+      ws.emit({
+        jsonrpc: "2.0",
+        id: 88,
+        method: "ui.select",
+        params: { session_id: "s-wire", select_id: "sel-upd", title: "Pick", items: [{ label: "One" }] },
+      });
+      await Bun.sleep(10);
+      expect(store.pendingDialogs().length).toBe(1);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.select.update",
+        params: { select_id: "sel-upd", items: [{ label: "Updated A" }, { label: "Updated B" }] },
+      });
+      await Bun.sleep(10);
+      const selDialog = store.pendingDialogs()[0];
+      expect(selDialog?.kind === "select" ? selDialog.params.items.map((i) => i.label) : []).toEqual([
+        "Updated A",
+        "Updated B",
+      ]);
+
+      ws.emit({ jsonrpc: "2.0", method: "ui.select.close", params: { select_id: "sel-upd" } });
+      await Bun.sleep(10);
+      expect(store.pendingDialogs().length).toBe(0);
+
+      // RPC 3.1 compatibility: ui/component-updated, ui/select-updated, ui/select-closed, widget_id, status_id
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui/component-updated",
+        params: {
+          session_id: "s-wire",
+          component: "widget:w1",
+          payload: { session_id: "s-wire", widget_id: "w1", slot: "above-editor", order: 1, node: "Widget 1 v3.1" },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui/component-updated",
+        params: {
+          session_id: "s-wire",
+          component: "status",
+          payload: { session_id: "s-wire", status_id: "st2", align: "right", order: 2, node: "R2 v3.1" },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        id: 89,
+        method: "ui.select",
+        params: { session_id: "s-wire", select_id: "sel-31", title: "Pick 3.1", items: [{ label: "Old" }] },
+      });
+      await Bun.sleep(10);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui/select-updated",
+        params: { select_id: "sel-31", items: [{ label: "New 3.1" }] },
+      });
+      await Bun.sleep(10);
+      expect(store.widgets().find((w) => w.widget_id === "w1")?.node).toBe("Widget 1 v3.1");
+      expect(store.statusSegments().find((s) => s.status_id === "st2")?.node).toBe("R2 v3.1");
+      expect(
+        store.pendingDialogs()[0]?.kind === "select"
+          ? store.pendingDialogs()[0]!.params.items.map((i) => i.label)
+          : [],
+      ).toEqual(["New 3.1"]);
+      ws.emit({ jsonrpc: "2.0", method: "ui/select-closed", params: { select_id: "sel-31" } });
+      await Bun.sleep(10);
+      expect(store.pendingDialogs().length).toBe(0);
+
+      // Disconnect clears uiResponder and all stale surfaces
+      ws.emit({ jsonrpc: "2.0", method: "ui.overlay", params: { session_id: "s-wire", title: "Ov", open: true, node: "hi" } });
+      await Bun.sleep(10);
+      expect(store.overlay()).not.toBeNull();
+      // Trigger disconnect via WebSocket close
+      (ws as any).listeners.get("close")?.forEach((fn: any) => fn({ code: 1006, reason: "drop" }));
+      await Bun.sleep(10);
+      expect(store.uiResponder()).toBe(false);
+      expect(store.widgets().length).toBe(0);
+      expect(store.statusSegments().length).toBe(0);
+      expect(store.overlay()).toBeNull();
+      expect(store.workingLabel()).toBeNull();
+      expect(store.workingDetail()).toBeNull();
+      expect(store.pendingDialogs().length).toBe(0);
+      expect(store.pendingApprovals().length).toBe(0);
+
+      // Reconnect where ui.attach fails -> uiResponder stays false
+      attachShouldFail = true;
+      store.reconnect();
+      await Bun.sleep(10);
+      ws.emitOpen();
+      await Bun.sleep(50);
+      clearInterval(responder);
+      expect(store.uiResponder()).toBe(false);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("normalizes RPC 3.0 & 3.1 timeline/event/session variants, generation guards, and disconnect protocol retention", async () => {
+    // 1. Timeline reducer: 3.0 "thinking" delta, call_id, persist-failed, string & object TurnCompleted errors
+    const timeline: TimelineEntry[] = [];
+    applyTimelineEvent(timeline, { type: "turn/started", seq: 1, turn_id: "t30", data: {} });
+    applyTimelineEvent(timeline, {
+      type: "item/started",
+      seq: 2,
+      turn_id: "t30",
+      data: { turn_id: "t30", item_id: "m30", item: { type: "assistant_message", message: { role: "assistant" } } },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 3,
+      turn_id: "t30",
+      data: { turn_id: "t30", item_id: "m30", kind: "thinking", delta: "considering...", byte_offset: 0 },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 4,
+      turn_id: "t30",
+      data: {
+        turn_id: "t30",
+        item_id: "m30",
+        kind: "tool_arguments",
+        call_id: "c30",
+        name: "bash",
+        delta: '{"cmd":"ls"}',
+        byte_offset: 0,
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/delta",
+      seq: 5,
+      turn_id: "t30",
+      data: {
+        turn_id: "t30",
+        item_id: "m30",
+        kind: "tool_output",
+        call_id: "c30",
+        delta: "partial out",
+        byte_offset: 0,
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "item/completed",
+      seq: 6,
+      turn_id: "t30",
+      data: {
+        turn_id: "t30",
+        item_id: "m30",
+        item: { type: "tool_call", call_id: "c30", name: "bash", result_status: "persist-failed" },
+        status: "persist-failed",
+      },
+    });
+    applyTimelineEvent(timeline, {
+      type: "turn/completed",
+      seq: 7,
+      turn_id: "t30",
+      data: { turn_id: "t30", status: "failed", error: "RPC 3.0 string error" },
+    });
+    applyTimelineEvent(timeline, {
+      type: "turn/completed",
+      seq: 8,
+      turn_id: "t31",
+      data: { turn_id: "t31", status: "failed", error: { message: "RPC 3.1 object error" } },
+    });
+
+    const msgEntry = timeline.find((e) => e.id === "m30");
+    expect(msgEntry?.kind).toBe("assistant");
+    if (msgEntry?.kind === "assistant") {
+      expect(msgEntry.blocks.find((b) => b.type === "reasoning")?.text).toBe("considering...");
+      const tc = msgEntry.blocks.find((b) => b.type === "tool_call");
+      expect(tc?.type === "tool_call" ? tc.toolCallId : "").toBe("c30");
+      expect(tc?.type === "tool_call" ? tc.status : "").toBe("error");
+      expect(tc?.type === "tool_call" ? tc.resultStatus : "").toBe("persist-failed");
+      expect(tc?.type === "tool_call" ? tc.isError : false).toBe(true);
+    }
+    const notices = timeline.filter((e) => e.kind === "notice");
+    expect(notices.map((n) => (n.kind === "notice" ? n.text : ""))).toEqual([
+      "RPC 3.0 string error",
+      "RPC 3.1 object error",
+    ]);
+
+    // 2. Store: 3.0 created_at/updated_at, "notice" + "host/notice", session/changed id vs session_id,
+    //    refreshSessions generation guard vs stale loadMoreSessions, eager transient UI clear on switch,
+    //    and lastKnownProtocolVersion persistence across 4001.
+    let resolveLoadMore!: (v: unknown) => void;
+    let sessionListCalls = 0;
+
+    class MockWs {
+      static OPEN = 1;
+      readyState = 1;
+      listeners = new Map<string, Set<(ev: any) => void>>();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        this.listeners.get(type)?.delete(fn);
+      }
+      send(raw: string) {
+        const req = JSON.parse(raw);
+        if (!req.method) return;
+        let result: unknown = {};
+        if (req.method === "initialize") {
+          result = {
+            protocol_version: "3.0",
+            server: { name: "mare", version: "1.0.2" },
+            capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+            session: {
+              session_id: "s-init",
+              session_epoch: "ep-init",
+              name: "Initial 3.0",
+              cwd: "/repo",
+              loaded: true,
+              created_at: 1_700_000_000_000,
+              updated_at: 1_700_000_123_000,
+            },
+          };
+        } else if (req.method === "session.list") {
+          sessionListCalls += 1;
+          if (req.params?.cursor === "cur-page-1") {
+            // Delay page 2 so refreshSessions overtakes it
+            void new Promise((resolve) => {
+              resolveLoadMore = resolve;
+            }).then((delayed) => {
+              this.emit({ jsonrpc: "2.0", id: req.id, result: delayed });
+            });
+            return;
+          }
+          result = {
+            data: [
+              {
+                session_id: "s-init",
+                name: "Initial 3.0",
+                cwd: "/repo",
+                loaded: true,
+                created_at: 1_700_000_000_000,
+                updated_at: 1_700_000_123_000,
+              },
+              {
+                session_id: "s-other",
+                name: "Other",
+                cwd: "/repo",
+                loaded: true,
+                created_at_ms: 1_700_000_000_000,
+                updated_at_ms: 1_700_000_200_000,
+              },
+            ],
+            next_cursor: sessionListCalls === 1 ? "cur-page-1" : null,
+          };
+        } else if (req.method === "session.load" || req.method === "session.switch") {
+          const sid = req.params?.session_id ?? "s-init";
+          result = { session_id: sid, session_epoch: "ep-sw", name: sid, cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 };
+        } else if (req.method === "events.subscribe") {
+          result = { mode: "live", session_epoch: "ep1", seq: 1 };
+        } else if (req.method === "status.get") {
+          result = { state: "idle", message: "", cwd: "/repo", seq: 1 };
+        } else if (req.method === "theme.get") {
+          result = { appearance: "dark", revision: 1, styles: {} };
+        } else if (req.method === "ui.attach") {
+          result = { responder: true, snapshot: { flags: { web_v2: true } } };
+        } else {
+          result = { data: [] };
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: req.id, result }));
+      }
+      close() {}
+      emitOpen() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(payload: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(payload) }));
+      }
+    }
+
+    let ws!: MockWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new MockWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(40);
+
+      // 3.0 SessionSummary normalization
+      expect(store.sessions().find((s) => s.session_id === "s-init")?.updated_at_ms).toBe(1_700_000_123_000);
+      expect(store.lastKnownProtocolVersion()).toBe("3.0");
+      expect(store.flags().web_v2).toBe(true);
+
+      // Generation guard: start loadMoreSessions, then trigger refreshSessions before it resolves
+      const loadMorePromise = store.loadMoreSessions();
+      await Bun.sleep(5);
+      await store.refreshSessions();
+      resolveLoadMore({
+        data: [
+          { session_id: "s-stale", name: "Stale", cwd: "/repo", loaded: false, created_at_ms: 1, updated_at_ms: 1 },
+        ],
+        next_cursor: "stale-cursor",
+      });
+      await loadMorePromise;
+      expect(store.sessions().some((s) => s.session_id === "s-stale")).toBe(false);
+
+      // Both 3.0 "notice" and 3.1 "host/notice" produce toasts
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "notice", seq: 2, session_id: "s-init", data: { level: "info", text: "v3.0 notice" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "host/notice", seq: 3, session_id: "s-init", data: { level: "warning", text: "v3.1 notice" } },
+      });
+      await Bun.sleep(10);
+      expect(store.toasts().some((t) => t.text === "v3.0 notice")).toBe(true);
+      expect(store.toasts().some((t) => t.text === "v3.1 notice")).toBe(true);
+
+      // Eagerly clear transient UI surfaces on switchSession
+      ws.emit({ jsonrpc: "2.0", method: "ui.overlay", params: { session_id: "s-init", title: "Old", open: true, node: "x" } });
+      await Bun.sleep(10);
+      expect(store.overlay()?.open).toBe(true);
+      await store.switchSession("s-other");
+      expect(store.overlay()).toBeNull();
+
+      // 4001 close retains lastKnownProtocolVersion while resetting protocolVersion
+      (ws as any).listeners.get("close")?.forEach((fn: any) => fn({ code: 4001, reason: "auth" }));
+      await Bun.sleep(10);
+      expect(store.protocolVersion()).toBeNull();
+      expect(store.lastKnownProtocolVersion()).toBe("3.0");
+
+      store.stop();
+      expect(store.lastKnownProtocolVersion()).toBeNull();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("handles multi-chunk RPC 3.0 byte_offset > 0 deltas and BaselineActiveBlock.byte_offset", () => {
+    const entries = buildTimelineFromBaseline([], [
+      {
+        item_id: "m-base",
+        item: { type: "assistant_message", message: { role: "assistant" } },
+        content: [
+          { kind: "thinking", text: "Plan", byte_offset: 4 },
+          { kind: "text", text: "Hello ", byte_offset: 6 },
+        ],
+      },
+      {
+        item_id: "tc-base",
+        item: { type: "tool_call", call_id: "c-base", name: "bash" },
+        content: [{ kind: "tool_output", text: "line1\n", byte_offset: 6 }],
+      },
+    ]);
+
+    // Multi-chunk 3.0 deltas using `byte_offset` instead of `offset`
+    const r1 = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 1,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m-base", kind: "thinking", delta: " ok", byte_offset: 4 },
+    });
+    const r2 = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 2,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m-base", kind: "text", delta: "world", byte_offset: 6 },
+    });
+    const r3 = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 3,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m-base", kind: "text", delta: "!", byte_offset: 11 },
+    });
+    const r4 = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 4,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "tc-base", kind: "tool_output", call_id: "c-base", delta: "line2", byte_offset: 6 },
+    });
+
+    expect(r1.offsetMismatch).toBe(false);
+    expect(r2.offsetMismatch).toBe(false);
+    expect(r3.offsetMismatch).toBe(false);
+    expect(r4.offsetMismatch).toBe(false);
+
+    const msg = entries.find((e) => e.id === "m-base");
+    expect(msg?.kind).toBe("assistant");
+    if (msg?.kind === "assistant") {
+      expect(msg.blocks.find((b) => b.type === "reasoning")?.text).toBe("Plan ok");
+      expect(msg.blocks.find((b) => b.type === "text")?.text).toBe("Hello world!");
+    }
+    const tc = entries.find((e) => e.id === "tc-base");
+    expect(tc?.kind).toBe("tool_call");
+    if (tc?.kind === "tool_call") {
+      expect(tc.tool.output).toBe("line1\nline2");
+      expect(tc.tool.outputByteOffset).toBe(11);
+    }
+  });
+
+  test("applyTimelineEventImmutable clones non-trailing matching block and tool_call falling back to itemId", () => {
+    const toolBlock = {
+      type: "tool_call" as const,
+      toolCallId: "tc-only-item-id",
+      name: "bash",
+      argumentsText: "{}",
+      status: "running" as const,
+      output: "",
+      outputByteOffset: 0,
+    };
+    const textBlock = { type: "text" as const, text: "Hello", byteOffset: 5 };
+    const initial: TimelineEntry[] = [
+      {
+        kind: "assistant",
+        id: "a-nontrail",
+        streaming: true,
+        blocks: [textBlock, toolBlock],
+      },
+    ];
+
+    // Non-trailing text block delta must clone blocks[0] without mutating previous snapshot
+    const rText = applyTimelineEventImmutable(initial, {
+      type: "item/delta",
+      seq: 1,
+      data: { item_id: "a-nontrail", kind: "text", delta: "!", offset: 5 },
+    });
+    const nextA = rText.next[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    expect(nextA.blocks[0]).not.toBe(textBlock);
+    expect(nextA.blocks[1]).toBe(toolBlock);
+    expect((nextA.blocks[0] as { text: string }).text).toBe("Hello!");
+    expect(textBlock.text).toBe("Hello");
+
+    // item/completed tool_call with no tool_call_id/call_id (falls back to item_id) must clone toolBlock
+    const rComp = applyTimelineEventImmutable(rText.next, {
+      type: "item/completed",
+      seq: 2,
+      data: {
+        item_id: "tc-only-item-id",
+        status: "completed",
+        item: {
+          type: "tool_call",
+          name: "bash",
+          message: { role: "tool_result", content: [{ type: "text", text: "done" }] },
+        },
+      },
+    });
+    const compA = rComp.next[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    expect(compA.blocks[1]).not.toBe(toolBlock);
+    expect((compA.blocks[1] as { status: string }).status).toBe("completed");
+    expect(toolBlock.status).toBe("running");
+  });
+
+  class ScriptedStoreWs implements WebSocketLike {
+    readyState = 1;
+    sent: any[] = [];
+    onSend?: (msg: any) => void;
+    private listeners: MockListenerMap = new Map();
+    addEventListener(type: string, fn: (ev: any) => void) {
+      addMockListener(this.listeners, type, fn);
+    }
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      removeMockListener(this.listeners, type, fn);
+    }
+    send(data: string) {
+      const msg = JSON.parse(data);
+      this.sent.push(msg);
+      this.onSend?.(msg);
+    }
+    close(code?: number, reason?: string) {
+      this.readyState = 3;
+      this.listeners.get("close")?.forEach((fn) => fn({ code: code ?? 1000, reason: reason ?? "" }));
+    }
+    open() {
+      this.listeners.get("open")?.forEach((fn) => fn({}));
+    }
+    emit(msg: unknown) {
+      const data = JSON.stringify(msg);
+      this.listeners.get("message")?.forEach((fn) => fn({ data }));
+    }
+  }
+
+  test("attachSessionUi failure cancels pending callbacks on a still-open connection", async () => {
+    const ws = new ScriptedStoreWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    let rawAborted = false;
+    store.rpc.onCallback("ui.custom_test", (_params, { signal }) => {
+      return new Promise((resolve) => {
+        signal.addEventListener("abort", () => {
+          rawAborted = true;
+          resolve({ cancelled: true });
+        });
+      });
+    });
+
+    const attachDeferred: Array<(ok: boolean) => void> = [];
+    ws.onSend = (msg) => {
+      if (msg.method === "initialize") {
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.0.0" },
+              capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "ui.attach") {
+        attachDeferred.push((ok) => {
+          if (ok) {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } } });
+          } else {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "attach failed" } });
+          }
+        });
+        return;
+      }
+      if (msg.method === "events.subscribe") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep1", seq: 1 } }));
+        return;
+      }
+      if (msg.method === "status.get") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } }));
+        return;
+      }
+      if (msg.method === "theme.get") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { appearance: "dark", revision: 1, styles: {} } }));
+        return;
+      }
+      queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+    };
+
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(25);
+    expect(attachDeferred.length).toBe(1);
+
+    // Interleave pending callbacks while ui.attach is still in flight on the live socket.
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 801,
+      method: "approval.request",
+      params: { kind: "tool", cwd: "/repo", tool: "bash", command: "ls" },
+    });
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 802,
+      method: "ui.confirm",
+      params: { title: "Confirm", prompt: "Continue?" },
+    });
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 803,
+      method: "ui.custom_test",
+      params: {},
+    });
+    await Bun.sleep(10);
+    expect(store.pendingApprovals().length).toBe(1);
+    expect(store.pendingDialogs().length).toBe(1);
+
+    // Fail ui.attach -> connection stays open, UI clears, and all pending callbacks settle/abort.
+    attachDeferred[0]!(false);
+    await Bun.sleep(25);
+
+    expect(store.connectionState()).toBe("connected");
+    expect(store.uiResponder()).toBe(false);
+    expect(store.pendingApprovals()).toEqual([]);
+    expect(store.pendingDialogs()).toEqual([]);
+    expect(rawAborted).toBe(true);
+    expect(ws.sent.find((m) => m.id === 801)?.result).toEqual({ decision: "deny", reason: "cancelled" });
+    expect(ws.sent.find((m) => m.id === 802)?.result).toEqual({ confirmed: null });
+
+    store.stop();
+  });
+
+  test("clears and isolates subagents across session switches, failed subagent.list, and disconnects", async () => {
+    const ws = new ScriptedStoreWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    let s1SubagentsDelayResolve: (() => void) | null = null;
+    let failS2Subagents = false;
+
+    ws.onSend = (msg) => {
+      if (msg.method === "initialize") {
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.0.0" },
+              capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "session.load") {
+        const sid = (msg.params as { session_id: string }).session_id;
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 2 },
+          });
+        });
+        return;
+      }
+      if (msg.method === "subagent.list") {
+        const sid = (msg.params as { session_id: string }).session_id;
+        if (sid === "s1" && s1SubagentsDelayResolve) {
+          const resolveDelay = s1SubagentsDelayResolve;
+          s1SubagentsDelayResolve = null;
+          setTimeout(() => {
+            ws.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ subagent_id: "sa-stale", status: "running", name: "Stale worker" }] },
+            });
+            resolveDelay();
+          }, 30);
+          return;
+        }
+        if (sid === "s2" && failS2Subagents) {
+          queueMicrotask(() => {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "subagent.list unsupported" } });
+          });
+          return;
+        }
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              data: sid === "s1" ? [{ subagent_id: "sa-1", status: "running", name: "Worker 1" }] : [],
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "ui.attach") {
+        const sid = (msg.params as { session_id: string }).session_id;
+        queueMicrotask(() => {
+          ws.emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { session_id: sid, session_epoch: `ep-${sid}`, responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } },
+          });
+        });
+        return;
+      }
+      if (msg.method === "events.subscribe") {
+        const sid = (msg.params as { session_id: string }).session_id;
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: `ep-${sid}`, seq: 1 } }));
+        return;
+      }
+      if (msg.method === "status.get") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { state: "idle", message: "", cwd: "/repo", seq: 1 } }));
+        return;
+      }
+      if (msg.method === "theme.get") {
+        queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { appearance: "dark", revision: 1, styles: {} } }));
+        return;
+      }
+      queueMicrotask(() => ws.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+    };
+
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(40);
+    expect(store.subagents().map((s) => s.subagent_id)).toEqual(["sa-1"]);
+
+    // Kick off a slow s1 subagent.list, then switch to s2 where subagent.list fails -> must clear to [] and ignore late s1 response
+    let delayedResolved!: Promise<void>;
+    delayedResolved = new Promise((r) => {
+      s1SubagentsDelayResolve = r;
+    });
+    void store.refreshSubagents("s1");
+    failS2Subagents = true;
+    await store.switchSession("s2");
+    await Bun.sleep(20);
+    expect(store.subagents()).toEqual([]);
+    await delayedResolved;
+    await Bun.sleep(10);
+    expect(store.subagents()).toEqual([]);
+
+    // Repopulate on s1 and verify disconnect clears subagents
+    failS2Subagents = false;
+    await store.switchSession("s1");
+    await Bun.sleep(30);
+    expect(store.subagents().map((s) => s.subagent_id)).toEqual(["sa-1"]);
+
+    ws.close(1006, "drop");
+    await Bun.sleep(20);
+    expect(store.subagents()).toEqual([]);
+
+    store.stop();
   });
 });
 

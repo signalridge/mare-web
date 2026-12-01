@@ -1,13 +1,25 @@
-import { Command, FolderGit2, PanelLeft, RefreshCw, X } from "lucide-solid";
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { MareThemeProvider } from "@mare-web/node-renderer";
+import {
+  FolderGit2,
+  Moon,
+  PanelLeft,
+  PanelRight,
+  RefreshCw,
+  Search,
+  Sun,
+  X,
+} from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { MareThemeProvider, resolveThemeAppearance } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
+import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
 import { InteractionDialog } from "./components/InteractionDialog";
+import { MareLogoMark } from "./components/MareLogoMark";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
-import { createMareStore, type MareStore } from "./state/store";
+import { isApplePlatform } from "./lib/utils";
+import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
 import { CommandPalette, type PaletteItem } from "./surfaces/CommandPalette";
 import { OverlaySurface } from "./surfaces/OverlaySurface";
 import { measureViewport } from "./surfaces/viewport";
@@ -19,16 +31,123 @@ export interface AppProps {
 
 export function App(props: AppProps) {
   const store = props.store ?? createMareStore();
-  const isNarrowViewport = () => typeof window !== "undefined" && window.innerWidth <= 760;
+  const [narrowViewport, setNarrowViewport] = createSignal(
+    typeof window !== "undefined" && window.innerWidth <= 760,
+  );
+  const isNarrowViewport = narrowViewport;
+  const isWideWorkbench = () => typeof window !== "undefined" && window.innerWidth >= 1120;
   const [sidebarOpen, setSidebarOpen] = createSignal(!isNarrowViewport());
+  const [inspectorOpen, setInspectorOpen] = createSignal(isWideWorkbench());
+  const [inspectorTab, setInspectorTab] = createSignal<InspectorTab>("changes");
+  const [searchOpen, setSearchOpen] = createSignal(false);
+  const [searchFocusSeq, setSearchFocusSeq] = createSignal(0);
   const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [statusDialogOpen, setStatusDialogOpen] = createSignal(false);
+  const [sidebarDialogOpen, setSidebarDialogOpen] = createSignal(false);
   const [expandSignal, setExpandSignal] = createSignal({ seq: 0, expanded: false });
   const [renaming, setRenaming] = createSignal(false);
   const [renameDraft, setRenameDraft] = createSignal("");
+  const [appearanceOverride, setAppearanceOverride] = createSignal<"dark" | "light" | null>(null);
+  const [selectedScope, setSelectedScope] = createSignal<ModelTargetScope>("global");
+
+  const protoVer = () => store.protocolVersion() ?? store.lastKnownProtocolVersion();
+  const elevatedApproval = () =>
+    Boolean(store.overlay()?.open) ||
+    paletteOpen() ||
+    store.pendingDialogs().length > 0 ||
+    statusDialogOpen() ||
+    sidebarDialogOpen();
+  const activeFlagsAttr = createMemo(() => {
+    const flags = store.flags();
+    const active = Object.keys(flags).filter((k) => flags[k]);
+    return active.length > 0 ? active.join(",") : undefined;
+  });
   let mainColRef: HTMLDivElement | undefined;
+  let topbarRef: HTMLElement | undefined;
+  let workbenchCenterRef: HTMLDivElement | undefined;
   let sidebarToggleRef: HTMLButtonElement | undefined;
+  let inspectorToggleRef: HTMLButtonElement | undefined;
+  let renameInputRef: HTMLInputElement | undefined;
   let statusTriggers: { openModel: () => void; openPermission: () => void } | undefined;
-  let composerApi: { focus: () => void; setDraft: (value: string) => void } | undefined;
+  let composerApi:
+    | { focus: () => void; getDraft: () => string; setDraft: (value: string) => void }
+    | undefined;
+  const [composerApiReady, setComposerApiReady] = createSignal(false);
+  let lastSyncedEditorRev = -1;
+
+  createEffect(() => {
+    const ed = store.editorState();
+    const api = composerApiReady() ? composerApi : undefined;
+    if (!ed) {
+      lastSyncedEditorRev = -1;
+      const localDraft = api?.getDraft() ?? "";
+      if (localDraft.length > 0) {
+        store.syncDraftText(localDraft);
+      }
+      return;
+    }
+    if (!api) return;
+    if (ed.revision > 0 && ed.revision !== lastSyncedEditorRev) {
+      lastSyncedEditorRev = ed.revision;
+      api.setDraft(ed.text);
+      return;
+    }
+    if (ed.revision === 0 && ed.text === "") {
+      const localDraft = api.getDraft();
+      if (localDraft.length > 0) {
+        store.syncDraftText(localDraft);
+      }
+    }
+  });
+
+  const effectiveAppearance = createMemo<"dark" | "light">(() => {
+    const manual = appearanceOverride();
+    if (manual) return manual;
+    const t = store.theme();
+    if (t) return resolveThemeAppearance(t);
+    if (typeof document !== "undefined") {
+      const attr = document.documentElement.dataset.mareAppearance;
+      if (attr === "light" || attr === "dark") return attr;
+    }
+    return "dark";
+  });
+
+  const toggleAppearance = () => {
+    const next = effectiveAppearance() === "dark" ? "light" : "dark";
+    setAppearanceOverride(next);
+  };
+
+  let prevNarrowSidebar = false;
+  createEffect(() => {
+    const active = sidebarOpen() && narrowViewport();
+    if (active && !prevNarrowSidebar) {
+      queueMicrotask(() => {
+        const el = document.querySelector<HTMLElement>("#sessions-sidebar button, #sessions-sidebar input");
+        el?.focus();
+      });
+    }
+    prevNarrowSidebar = active;
+  });
+
+  let prevNarrowInspector = false;
+  createEffect(() => {
+    const active = inspectorOpen() && narrowViewport();
+    if (active && !prevNarrowInspector) {
+      queueMicrotask(() => {
+        const el = document.querySelector<HTMLElement>(
+          "#workbench-inspector button, #workbench-inspector [role='tab']",
+        );
+        el?.focus();
+      });
+    }
+    prevNarrowInspector = active;
+  });
+
+  createEffect(() => {
+    const lock = narrowViewport() && (sidebarOpen() || inspectorOpen());
+    if (topbarRef) topbarRef.inert = lock;
+    if (workbenchCenterRef) workbenchCenterRef.inert = lock;
+  });
 
   const closeSidebarIfNarrow = () => {
     if (isNarrowViewport()) {
@@ -36,6 +155,55 @@ export function App(props: AppProps) {
       queueMicrotask(() => sidebarToggleRef?.focus());
     }
   };
+
+  const closeInspectorIfNarrow = () => {
+    if (isNarrowViewport()) {
+      setInspectorOpen(false);
+      queueMicrotask(() => inspectorToggleRef?.focus());
+    }
+  };
+
+  const toggleSidebar = () => {
+    setSidebarOpen((v) => {
+      const next = !v;
+      if (next && narrowViewport()) setInspectorOpen(false);
+      return next;
+    });
+  };
+
+  const toggleInspector = () => {
+    setInspectorOpen((v) => {
+      const next = !v;
+      if (next && narrowViewport()) setSidebarOpen(false);
+      return next;
+    });
+  };
+
+  const openInspectorTab = (tab: InspectorTab) => {
+    setInspectorTab(tab);
+    setInspectorOpen(true);
+    if (narrowViewport()) setSidebarOpen(false);
+  };
+
+  const workspaceFilesFromTimeline = createMemo<string[]>(() => {
+    const seen = new Set<string>();
+    for (const entry of store.timeline()) {
+      const tools =
+        entry.kind === "tool_call"
+          ? [entry.tool]
+          : entry.kind === "assistant"
+            ? entry.blocks.filter((b) => b.type === "tool_call")
+            : [];
+      for (const tool of tools) {
+        if (tool.type !== "tool_call") continue;
+        const p =
+          (typeof tool.details?.path === "string" ? tool.details.path : undefined) ??
+          (typeof tool.arguments?.path === "string" ? tool.arguments.path : undefined);
+        if (p) seen.add(p);
+      }
+    }
+    return Array.from(seen);
+  });
 
   const cycleModel = () => {
     const all = store.models();
@@ -45,7 +213,7 @@ export function App(props: AppProps) {
     const curRef = store.currentModel()?.ref;
     const idx = curRef ? list.findIndex((m) => m.ref === curRef) : -1;
     const next = list[(idx + 1) % list.length];
-    if (next) void store.selectModel(next.ref);
+    if (next) void store.selectModel(next.ref, selectedScope()).catch(() => {});
   };
 
   const stepEffort = (delta: -1 | 1) => {
@@ -55,7 +223,7 @@ export function App(props: AppProps) {
     const idx = cur ? efforts.indexOf(cur) : 0;
     const nextIdx = Math.max(0, Math.min(efforts.length - 1, idx + delta));
     const next = efforts[nextIdx];
-    if (next && next !== cur) void store.selectEffort(next);
+    if (next && next !== cur) void store.selectEffort(next, selectedScope()).catch(() => {});
   };
 
   const toggleExpandAll = () => {
@@ -76,7 +244,45 @@ export function App(props: AppProps) {
         category: "Action",
         title: "Toggle sessions sidebar",
         shortcut: "Ctrl+B",
-        run: () => void setSidebarOpen((v) => !v),
+        run: () => toggleSidebar(),
+      },
+      {
+        id: "action:toggle-inspector",
+        category: "Action",
+        title: "Toggle workbench inspector",
+        shortcut: "Ctrl+I",
+        run: () => toggleInspector(),
+      },
+      {
+        id: "action:inspector-changes",
+        category: "Action",
+        title: "Inspect modified files & diffs",
+        run: () => openInspectorTab("changes"),
+      },
+      {
+        id: "action:inspector-tasks",
+        category: "Action",
+        title: "Inspect tasks & subagents",
+        run: () => openInspectorTab("tasks"),
+      },
+      {
+        id: "action:inspector-runtime",
+        category: "Action",
+        title: "Inspect runtime, rate limits & provenance",
+        run: () => openInspectorTab("runtime"),
+      },
+      {
+        id: "action:search-transcript",
+        category: "Action",
+        title: "Search conversation transcript",
+        shortcut: "Ctrl+F",
+        run: () => void setSearchOpen(true),
+      },
+      {
+        id: "action:toggle-appearance",
+        category: "Action",
+        title: `Switch to ${effectiveAppearance() === "dark" ? "light" : "dark"} appearance`,
+        run: () => toggleAppearance(),
       },
       {
         id: "action:model-picker",
@@ -145,7 +351,7 @@ export function App(props: AppProps) {
           if (cmd.args) {
             composerApi?.setDraft(`/${cmd.name} `);
           } else {
-            void store.sendPrompt(`/${cmd.name}`, "prompt");
+            void store.sendPrompt(`/${cmd.name}`, "prompt").catch(() => {});
           }
         },
       });
@@ -163,7 +369,7 @@ export function App(props: AppProps) {
       {
         id: "shortcut:palette",
         category: "Shortcut",
-        title: "Command Palette / Shortcut Help",
+        title: "Command palette / shortcut help",
         shortcut: "Ctrl+K / ?",
         run: () => void setPaletteOpen(true),
       },
@@ -198,6 +404,18 @@ export function App(props: AppProps) {
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(syncViewportNow, 150);
     };
+    const onWindowResize = () => {
+      const nowNarrow = window.innerWidth <= 760;
+      const wasNarrow = narrowViewport();
+      if (nowNarrow !== wasNarrow) {
+        setNarrowViewport(nowNarrow);
+        if (nowNarrow) {
+          setSidebarOpen(false);
+          setInspectorOpen(false);
+        }
+      }
+      scheduleViewportSync();
+    };
     const observer =
       typeof ResizeObserver !== "undefined" && mainColRef
         ? new ResizeObserver(scheduleViewportSync)
@@ -213,31 +431,72 @@ export function App(props: AppProps) {
       }
     };
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const inTextInput = Boolean(
+        target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'),
+      );
+      const hasApproval = store.uiResponder() && store.pendingApprovals().length > 0;
+      const hasModal =
+        Boolean(store.overlay()?.open) ||
+        store.pendingDialogs().length > 0 ||
+        statusDialogOpen() ||
+        sidebarDialogOpen() ||
+        Boolean(
+          document.querySelector(
+            '[role="dialog"][aria-modal="true"]:not([data-closed]), [role="alertdialog"][aria-modal="true"]:not([data-closed])',
+          ),
+        );
       const lower = e.key.toLowerCase();
-      if (((e.metaKey || e.ctrlKey) && !e.altKey && lower === "k") || (e.altKey && !e.ctrlKey && !e.metaKey && lower === "x")) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && lower === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && lower === "x") {
+        if (inTextInput || hasModal) return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
         return;
       }
       if (paletteOpen()) return;
-      const hasModal = Boolean(store.overlay()?.open) || store.pendingDialogs().length > 0;
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "b") {
+      if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (inTextInput || hasModal) return;
         e.preventDefault();
-        setSidebarOpen((v) => !v);
+        setPaletteOpen(true);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "b") {
+        if (hasModal) return;
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "i") {
+        e.preventDefault();
+        toggleInspector();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+        setSearchFocusSeq((n) => n + 1);
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && lower === "o") {
+        if (hasModal) return;
         e.preventDefault();
         void store.createSession();
         return;
       }
       if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && lower === "o") {
+        if (inTextInput || hasModal) return;
         e.preventDefault();
         toggleExpandAll();
         return;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (inTextInput || hasModal) return;
         if (lower === "p") {
           e.preventDefault();
           statusTriggers?.openModel();
@@ -259,7 +518,17 @@ export function App(props: AppProps) {
           return;
         }
       }
-      if (e.key === "Escape" && !hasModal) {
+      if (e.key === "Escape" && !hasModal && !hasApproval) {
+        if (searchOpen()) {
+          e.preventDefault();
+          setSearchOpen(false);
+          return;
+        }
+        if (inspectorOpen() && isNarrowViewport()) {
+          e.preventDefault();
+          closeInspectorIfNarrow();
+          return;
+        }
         if (sidebarOpen() && isNarrowViewport()) {
           e.preventDefault();
           closeSidebarIfNarrow();
@@ -271,7 +540,7 @@ export function App(props: AppProps) {
         }
       }
     };
-    window.addEventListener("resize", scheduleViewportSync);
+    window.addEventListener("resize", onWindowResize);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     window.addEventListener("keydown", onGlobalKeyDown);
@@ -279,7 +548,7 @@ export function App(props: AppProps) {
     onCleanup(() => {
       if (resizeTimer) clearTimeout(resizeTimer);
       observer?.disconnect();
-      window.removeEventListener("resize", scheduleViewportSync);
+      window.removeEventListener("resize", onWindowResize);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("keydown", onGlobalKeyDown);
@@ -316,6 +585,10 @@ export function App(props: AppProps) {
     if (!s) return;
     setRenameDraft(s.name ?? "");
     setRenaming(true);
+    queueMicrotask(() => {
+      renameInputRef?.focus();
+      renameInputRef?.select();
+    });
   };
 
   const commitRename = async () => {
@@ -329,284 +602,466 @@ export function App(props: AppProps) {
   };
 
   return (
-    <MareThemeProvider theme={store.theme()}>
-      <div class="app-layout" data-component="mare-app">
-      <a href="#main-timeline" class="skip-link">
-        Skip to conversation
-      </a>
-      <Show when={sidebarOpen() && isNarrowViewport()}>
-        <div
-          class="sidebar-backdrop"
-          data-component="sidebar-backdrop"
-          onClick={closeSidebarIfNarrow}
+    <MareThemeProvider theme={store.theme()} appearanceOverride={appearanceOverride()}>
+      <div class="app-layout" data-component="mare-app" data-flags={activeFlagsAttr()}>
+        <a href="#main-timeline" class="skip-link">
+          Skip to conversation
+        </a>
+        <Show when={sidebarOpen() && isNarrowViewport()}>
+          <div
+            class="sidebar-backdrop"
+            data-component="sidebar-backdrop"
+            onClick={closeSidebarIfNarrow}
+          />
+        </Show>
+        <Show when={inspectorOpen() && isNarrowViewport()}>
+          <div
+            class="inspector-backdrop"
+            data-component="inspector-backdrop"
+            onClick={closeInspectorIfNarrow}
+          />
+        </Show>
+        <Sidebar
+          open={sidebarOpen()}
+          sessions={store.sessions()}
+          activeSessionId={store.activeSession()?.session_id}
+          hasMore={store.hasMoreSessions()}
+          loadingMore={store.loadingMoreSessions()}
+          onSelect={(sid) => {
+            void store.switchSession(sid);
+            closeSidebarIfNarrow();
+          }}
+          onCreate={() => {
+            void store.createSession();
+            closeSidebarIfNarrow();
+          }}
+          onFork={(sid) => {
+            void store.forkSession(sid);
+            closeSidebarIfNarrow();
+          }}
+          onDelete={(sid) => void store.deleteSession(sid)}
+          onLoadMore={() => void store.loadMoreSessions()}
+          onClose={closeSidebarIfNarrow}
+          onDialogOpenChange={setSidebarDialogOpen}
         />
-      </Show>
-      <Sidebar
-        open={sidebarOpen()}
-        sessions={store.sessions()}
-        activeSessionId={store.activeSession()?.session_id}
-        onSelect={(sid) => {
-          void store.switchSession(sid);
-          closeSidebarIfNarrow();
-        }}
-        onCreate={() => {
-          void store.createSession();
-          closeSidebarIfNarrow();
-        }}
-        onFork={(sid) => {
-          void store.forkSession(sid);
-          closeSidebarIfNarrow();
-        }}
-        onDelete={(sid) => void store.deleteSession(sid)}
-        onClose={closeSidebarIfNarrow}
-      />
 
-      <div ref={mainColRef} class="main-column">
-        <header class="topbar">
-          <div class="topbar-left">
-            <button
-              ref={sidebarToggleRef}
-              type="button"
-              class="btn btn-ghost btn-sm"
-              onClick={() => setSidebarOpen((v) => !v)}
-              aria-label="Toggle sessions sidebar"
-              aria-expanded={sidebarOpen()}
-              aria-controls="sessions-sidebar"
-              title="Toggle sessions sidebar (Ctrl+B)"
-            >
-              <PanelLeft size={16} />
-            </button>
-
-            <Show
-              when={!renaming()}
-              fallback={
-                <input
-                  type="text"
-                  class="sidebar-search"
-                  style={{ width: "220px" }}
-                  value={renameDraft()}
-                  onInput={(e) => setRenameDraft(e.currentTarget.value)}
-                  onBlur={() => void commitRename()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void commitRename();
-                    if (e.key === "Escape") setRenaming(false);
-                  }}
-                />
-              }
-            >
+        <div ref={mainColRef} class="main-column">
+          <header ref={topbarRef} class="topbar">
+            <div class="topbar-left">
               <button
+                ref={sidebarToggleRef}
                 type="button"
-                class="session-title-btn"
-                onClick={startRename}
-                title="Click to rename session"
+                class="btn btn-ghost btn-sm"
+                onClick={toggleSidebar}
+                aria-label="Toggle sessions sidebar"
+                aria-expanded={sidebarOpen()}
+                aria-controls="sessions-sidebar"
+                title="Toggle sessions sidebar (Ctrl+B)"
               >
-                {sessionTitle()}
+                <PanelLeft size={16} />
               </button>
-            </Show>
 
-            <Show when={store.activeSession()?.cwd}>
-              {(cwd) => (
-                <span class="cwd-meta inline-flex items-center gap-1.5">
-                  <FolderGit2 size={13} class="opacity-70 shrink-0" />
-                  <span>{cwd()}</span>
+              <Show when={!sidebarOpen()}>
+                <span class="topbar-brand-pill">
+                  <MareLogoMark size={16} />
+                  <span>mare</span>
                 </span>
-              )}
-            </Show>
-          </div>
-
-          <div class="topbar-right">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              aria-label="Open command palette"
-              title="Command palette & shortcuts (Ctrl+K or ?)"
-              onClick={() => setPaletteOpen(true)}
-            >
-              <Command size={13} />
-              <span>K</span>
-            </button>
-            <Show when={store.connectionState() === "connected" && store.syncState() === "syncing"}>
-              <span class="conn-badge">Syncing session…</span>
-            </Show>
-            <Show when={store.connectionState() === "connected" && store.syncState() === "error"}>
-              <span class="conn-badge" style={{ color: "var(--warning)" }}>Sync error</span>
-            </Show>
-            <span class="conn-badge">
-              <span class={`status-dot dot-${store.connectionState()}`} />
-              <span>{connLabel()}</span>
-            </span>
-            <Show when={store.connectionState() !== "connected"}>
-              <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-                <RefreshCw size={13} />
-                <span>Reconnect</span>
-              </button>
-            </Show>
-          </div>
-        </header>
-
-        <Show when={store.connectionState() === "auth_required"}>
-          <div class="auth-banner" role="alert">
-            <div>
-              <strong>Not authenticated.</strong> Run <code>mare web url</code> in your terminal and
-              open the printed <code>/?token=...</code> link to establish a session cookie.
-            </div>
-            <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-              Retry
-            </button>
-          </div>
-        </Show>
-
-        <Show when={store.connectionState() === "incompatible"}>
-          <div class="auth-banner" role="alert" data-component="version-banner">
-            <div>
-              <strong>Incompatible mare RPC protocol version.</strong> Please upgrade{" "}
-              <code>mare</code> or <code>mare-web</code>.
-              <Show when={store.connectionDetail()}>
-                {" "}
-                <span style={{ color: "var(--text-muted)" }}>({store.connectionDetail()})</span>
+                <span class="topbar-divider" aria-hidden="true" />
               </Show>
-            </div>
-            <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-              Retry
-            </button>
-          </div>
-        </Show>
 
-        <Show when={store.connectionState() === "disconnected" || store.connectionState() === "reconnecting"}>
-          <div class="auth-banner" role="status">
-            <div>
-              Connection lost ({store.connectionDetail() || "retrying automatically"}). Make sure{" "}
-              <code>mare --web</code> is running, or open the link from <code>mare web url</code>.
-            </div>
-            <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-              Reconnect now
-            </button>
-          </div>
-        </Show>
-
-        <Show when={!store.uiResponder() && store.connectionState() === "connected"}>
-          <div class="auth-banner" role="status" data-component="readonly-banner">
-            <div>
-              <strong>Read-only UI session.</strong> This connection does not hold the UI responder
-              lease (interactive dialogs and approvals require local loopback or{" "}
-              <code>remote_admin</code>).
-            </div>
-          </div>
-        </Show>
-
-        <main id="main-timeline" class="timeline-main" aria-label="Conversation">
-          <Timeline
-            entries={store.timeline()}
-            loading={store.sessionLoading()}
-            widthCols={store.viewport().width}
-            presentations={store.markdownPresentations()}
-            onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
-            onStarterPrompt={(prompt) => composerApi?.setDraft(prompt)}
-            onOpenPalette={() => setPaletteOpen(true)}
-            expandSignal={expandSignal()}
-          />
-        </main>
-
-        <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          {store.busy() ? "Assistant is working" : `${connLabel()} · ${sessionTitle()}`}
-        </div>
-
-        <Show when={store.uiResponder() && store.pendingApprovals()[0]}>
-          {(approval) => (
-            <ApprovalCard
-              approval={approval()}
-              onAnswer={(decision, amendment, reason) =>
-                store.answerApproval(approval().rpcId, decision, amendment, reason)
-              }
-            />
-          )}
-        </Show>
-
-        <footer class="composer-area">
-          <WidgetArea
-            slot="above-editor"
-            widgets={store.widgets()}
-            widthCols={store.viewport().width}
-          />
-          <Composer
-            disabled={store.connectionState() !== "connected" || !store.activeSession()}
-            busy={store.busy()}
-            queue={store.queue()}
-            commands={store.commands()}
-            onSend={(text, mode) => store.sendPrompt(text, mode)}
-            onCancel={() => void store.cancelTurn()}
-            onDeleteQueued={(id) => void store.deleteQueuedInput(id)}
-            onOpenHelp={() => setPaletteOpen(true)}
-            onRegisterApi={(api) => {
-              composerApi = api;
-            }}
-          />
-
-          <StatusBar
-            model={store.currentModel()}
-            models={store.models()}
-            effort={store.currentEffort()}
-            usage={store.usage()}
-            permission={store.permission()}
-            permissionPresets={store.permissionPresets()}
-            statusSegments={store.statusSegments()}
-            hostStatus={store.hostStatus()}
-            busy={store.busy()}
-            workingLabel={store.workingLabel()}
-            canAnswerApprovals={store.capabilities().approvals && store.uiResponder()}
-            onSelectModel={(ref) => store.selectModel(ref)}
-            onSelectEffort={(eff) => store.selectEffort(eff)}
-            onSelectPermission={(preset) => store.selectPermissionPreset(preset)}
-            onRegisterTriggers={(api) => {
-              statusTriggers = api;
-            }}
-          />
-          <WidgetArea
-            slot="below-editor"
-            widgets={store.widgets()}
-            widthCols={store.viewport().width}
-          />
-        </footer>
-      </div>
-
-      <OverlaySurface
-        overlay={store.overlay()}
-        widthCols={store.viewport().width}
-        uiResponder={store.uiResponder()}
-        onClose={store.closeOverlay}
-        onGetKeymap={(ctx) => store.getKeymap(ctx)}
-        onCallKeymap={(opts) => store.callKeymap(opts)}
-      />
-      <InteractionDialog
-        dialog={store.uiResponder() ? store.pendingDialogs()[0] : undefined}
-        onFetchSelectPreview={(sid, idx, tab) => store.fetchSelectPreview(sid, idx, tab)}
-      />
-
-      <Show when={store.toasts().length > 0}>
-        <div class="toast-stack">
-          <For each={store.toasts()}>
-            {(t) => (
-              <div class={`toast-item ${t.level}`}>
-                <span>{t.text}</span>
+              <Show
+                when={!renaming()}
+                fallback={
+                  <input
+                    ref={(el) => {
+                      renameInputRef = el;
+                      queueMicrotask(() => {
+                        el.focus();
+                        el.select();
+                      });
+                    }}
+                    type="text"
+                    aria-label="Rename session"
+                    class="sidebar-search"
+                    style={{ width: "min(220px, 100%)" }}
+                    value={renameDraft()}
+                    onInput={(e) => setRenameDraft(e.currentTarget.value)}
+                    onBlur={() => void commitRename()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void commitRename();
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setRenaming(false);
+                      }
+                    }}
+                  />
+                }
+              >
                 <button
                   type="button"
-                  class="btn btn-ghost btn-sm"
-                  aria-label="Dismiss notification"
-                  style={{ padding: "2px 4px" }}
-                  onClick={() => store.dismissToast(t.id)}
+                  class="session-title-btn"
+                  onClick={startRename}
+                  title="Click to rename session"
                 >
-                  <X size={13} />
+                  {sessionTitle()}
                 </button>
+              </Show>
+
+              <Show when={store.activeSession()?.cwd}>
+                {(cwd) => (
+                  <span class="cwd-meta" title={cwd()}>
+                    <FolderGit2 size={13} class="opacity-70 shrink-0" />
+                    <span class="cwd-meta-text">{cwd()}</span>
+                  </span>
+                )}
+              </Show>
+            </div>
+
+            <div class="topbar-right">
+              <button
+                type="button"
+                class={`btn btn-ghost btn-sm ${searchOpen() ? "btn-active" : ""}`}
+                aria-label="Search transcript"
+                aria-pressed={searchOpen()}
+                title="Search conversation (Ctrl+F)"
+                onClick={() => {
+                  setSearchOpen((v) => {
+                    const next = !v;
+                    if (next) setSearchFocusSeq((n) => n + 1);
+                    return next;
+                  });
+                }}
+              >
+                <Search size={14} />
+              </button>
+
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                aria-label={`Switch to ${effectiveAppearance() === "dark" ? "light" : "dark"} mode`}
+                title="Toggle appearance"
+                onClick={toggleAppearance}
+              >
+                {effectiveAppearance() === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+              </button>
+
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm topbar-palette-btn"
+                aria-label="Open command palette"
+                title="Command palette & shortcuts (Ctrl+K or ?)"
+                onClick={() => setPaletteOpen(true)}
+              >
+                <span class="font-mono text-[13px]">
+                  <span class="topbar-palette-prefix">{isApplePlatform() ? "⌘" : "Ctrl+"}</span>K
+                </span>
+              </button>
+
+              <Show when={store.connectionState() === "connected" && store.syncState() === "syncing"}>
+                <span class="conn-status-text">Syncing…</span>
+              </Show>
+              <Show when={store.connectionState() === "connected" && store.syncState() === "error"}>
+                <span class="conn-status-text text-warning">Sync error</span>
+              </Show>
+              <span class="conn-status-text" title={connLabel()}>
+                <span class={`status-dot dot-${store.connectionState()}`} />
+                <span class="conn-status-label">{connLabel()}</span>
+              </span>
+              <Show when={store.connectionState() !== "connected"}>
+                <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
+                  <RefreshCw size={13} />
+                  <span>Reconnect</span>
+                </button>
+              </Show>
+
+              <button
+                ref={inspectorToggleRef}
+                type="button"
+                class={`btn btn-ghost btn-sm ${inspectorOpen() ? "btn-active" : ""}`}
+                onClick={toggleInspector}
+                aria-label="Toggle workbench inspector"
+                aria-expanded={inspectorOpen()}
+                aria-controls="workbench-inspector"
+                title="Toggle workbench inspector (Ctrl+I)"
+              >
+                <PanelRight size={16} />
+              </button>
+            </div>
+          </header>
+
+          <div class="workbench-body">
+            <div ref={workbenchCenterRef} class="workbench-center">
+              <Show when={store.connectionState() === "auth_required"}>
+                <div class="auth-banner" role="alert">
+                  <div>
+                    <strong>Not authenticated.</strong>{" "}
+                    <Show
+                      when={protoVer()?.startsWith("3.1")}
+                      fallback={
+                        <Show
+                          when={protoVer() === "3.0"}
+                          fallback={
+                            <>
+                              Run <code>mare --web</code> (or <code>mare web url</code>) in your
+                              terminal and open the UI URL with <code>?token=...</code> to
+                              establish a session cookie.
+                            </>
+                          }
+                        >
+                          Run <code>mare --web</code> in your terminal and open the UI URL with{" "}
+                          <code>?token=...</code> to establish a session cookie.
+                        </Show>
+                      }
+                    >
+                      Run <code>mare web url</code> in your terminal and open the printed{" "}
+                      <code>/?token=...</code> link to establish a session cookie.
+                    </Show>
+                  </div>
+                  <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
+                    Retry
+                  </button>
+                </div>
+              </Show>
+
+              <Show when={store.connectionState() === "incompatible"}>
+                <div class="auth-banner" role="alert" data-component="version-banner">
+                  <div>
+                    <strong>Incompatible mare RPC protocol version.</strong> Please upgrade{" "}
+                    <code>mare</code> or <code>mare-web</code>.
+                    <Show when={store.connectionDetail()}>
+                      {" "}
+                      <span style={{ color: "var(--text-muted)" }}>({store.connectionDetail()})</span>
+                    </Show>
+                  </div>
+                  <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
+                    Retry
+                  </button>
+                </div>
+              </Show>
+
+              <Show when={store.connectionState() === "disconnected" || store.connectionState() === "reconnecting"}>
+                <div class="auth-banner" role="status">
+                  <div>
+                    Connection lost ({store.connectionDetail() || "retrying automatically"}).{" "}
+                    <Show
+                      when={protoVer()?.startsWith("3.1")}
+                      fallback={
+                        <Show
+                          when={protoVer() === "3.0"}
+                          fallback={
+                            <>
+                              Make sure <code>mare --web</code> is running, and reopen with{" "}
+                              <code>?token=...</code> (or <code>mare web url</code> on 3.1+) if
+                              the token changed.
+                            </>
+                          }
+                        >
+                          Make sure <code>mare --web</code> is running, and reopen with{" "}
+                          <code>?token=...</code> if the token changed.
+                        </Show>
+                      }
+                    >
+                      Make sure <code>mare --web</code> is running, or run <code>mare web url</code>{" "}
+                      to reopen with <code>/?token=...</code> if the token changed.
+                    </Show>
+                  </div>
+                  <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
+                    Reconnect now
+                  </button>
+                </div>
+              </Show>
+
+              <Show when={!store.uiResponder() && store.connectionState() === "connected"}>
+                <div class="auth-banner" role="status" data-component="readonly-banner">
+                  <div>
+                    <strong>Read-only UI session.</strong> This connection does not hold the UI responder
+                    lease (interactive dialogs and approvals require local loopback or{" "}
+                    <code>remote_admin</code>).
+                  </div>
+                </div>
+              </Show>
+
+              <main id="main-timeline" class="timeline-main" aria-label="Conversation">
+                <Timeline
+                  entries={store.timeline()}
+                  loading={store.sessionLoading()}
+                  widthCols={store.viewport().width}
+                  presentations={store.markdownPresentations()}
+                  onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
+                  onStarterPrompt={(prompt) => composerApi?.setDraft(prompt)}
+                  onOpenPalette={() => setPaletteOpen(true)}
+                  onForkEntry={(itemId) => {
+                    const sid = store.activeSession()?.session_id;
+                    if (sid) void store.forkSession(sid, itemId);
+                  }}
+                  searchOpen={searchOpen()}
+                  searchFocusSeq={searchFocusSeq()}
+                  onCloseSearch={() => setSearchOpen(false)}
+                  expandSignal={expandSignal()}
+                />
+              </main>
+
+              <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                {store.busy() ? "Assistant is working" : `${connLabel()} · ${sessionTitle()}`}
               </div>
-            )}
-          </For>
+
+              <Show when={!elevatedApproval() && store.uiResponder() && store.pendingApprovals()[0]}>
+                {(approval) => (
+                  <ApprovalCard
+                    approval={approval()}
+                    queueCount={store.pendingApprovals().length}
+                    onAnswer={(decision, amendment, reason) =>
+                      store.answerApproval(approval().rpcId, decision, amendment, reason)
+                    }
+                  />
+                )}
+              </Show>
+
+              <footer class="composer-area">
+                <WidgetArea
+                  slot="above-editor"
+                  widgets={store.widgets()}
+                  widthCols={store.viewport().width}
+                />
+                <Composer
+                  sessionId={store.activeSession()?.session_id}
+                  disabled={store.connectionState() !== "connected" || !store.activeSession()}
+                  busy={store.busy()}
+                  queue={store.queue()}
+                  commands={store.commands()}
+                  workspaceFiles={workspaceFilesFromTimeline()}
+                  modelScope={selectedScope()}
+                  onChangeModelScope={setSelectedScope}
+                  onListFiles={(dir) => store.listWorkspaceFiles(dir)}
+                  editorConfig={store.editorConfig()}
+                  editorHint={store.editorHint()}
+                  onSend={(text, mode, attachments) => store.sendPrompt(text, mode, attachments)}
+                  onCancel={() => void store.cancelTurn()}
+                  onDeleteQueued={(id) => void store.deleteQueuedInput(id)}
+                  onUpdateQueued={(id, opts) => store.updateQueuedInput(id, opts)}
+                  onValidationError={(msg) => store.notify(msg, "error")}
+                  onOpenHelp={() => setPaletteOpen(true)}
+                  onDraftChange={(draft) => store.syncDraftText(draft)}
+                  onRegisterApi={(api) => {
+                    composerApi = api;
+                    setComposerApiReady(true);
+                  }}
+                />
+
+                <StatusBar
+                  model={store.currentModel()}
+                  models={store.models()}
+                  effort={store.currentEffort()}
+                  modelScope={selectedScope()}
+                  effortScope={selectedScope()}
+                  onChangeModelScope={setSelectedScope}
+                  usage={store.usage()}
+                  permission={store.permission()}
+                  permissionPresets={store.permissionPresets()}
+                  statusSegments={store.statusSegments()}
+                  hostStatus={store.hostStatus()}
+                  busy={store.busy()}
+                  workingLabel={store.workingLabel()}
+                  workingDetail={store.workingDetail()}
+                  canAnswerApprovals={store.capabilities().approvals && store.uiResponder()}
+                  onSelectModel={(ref, target) => store.selectModel(ref, target ?? selectedScope())}
+                  onSelectEffort={(eff, target) => store.selectEffort(eff, target ?? selectedScope())}
+                  onSelectPermission={(preset) => store.selectPermissionPreset(preset)}
+                  onDialogOpenChange={setStatusDialogOpen}
+                  onOpenRuntime={() => openInspectorTab("runtime")}
+                  onRegisterTriggers={(api) => {
+                    statusTriggers = api;
+                  }}
+                />
+                <WidgetArea
+                  slot="below-editor"
+                  widgets={store.widgets()}
+                  widthCols={store.viewport().width}
+                />
+              </footer>
+            </div>
+
+            <InspectorPane
+              open={inspectorOpen()}
+              activeTab={inspectorTab()}
+              onTabChange={setInspectorTab}
+              onClose={closeInspectorIfNarrow}
+              entries={store.timeline()}
+              subagents={store.subagents()}
+              pendingApprovalsCount={store.pendingApprovals().length}
+              usage={store.usage()}
+              model={store.currentModel()}
+              effort={store.currentEffort()}
+              modelScope={store.modelScope()}
+              effortScope={store.effortScope()}
+              permission={store.permission()}
+              uiResponder={store.uiResponder()}
+              session={store.activeSession()}
+              hostStatus={store.hostStatus()}
+              serverInfo={store.serverInfo()}
+              protocolVersion={store.protocolVersion()}
+            />
+          </div>
         </div>
-      </Show>
-      <CommandPalette
-        open={paletteOpen()}
-        onClose={() => setPaletteOpen(false)}
-        items={paletteItems()}
-      />
+
+        <OverlaySurface
+          overlay={store.overlay()}
+          widthCols={store.viewport().width}
+          uiResponder={store.uiResponder()}
+          keymapRevision={store.keymapRevision()}
+          hasPendingApproval={store.uiResponder() && store.pendingApprovals().length > 0}
+          onClose={store.closeOverlay}
+          onGetKeymap={(ctx) => store.getKeymap(ctx)}
+          onCallKeymap={(opts) => store.callKeymap(opts)}
+        />
+        <Show when={elevatedApproval() && store.uiResponder() && store.pendingApprovals()[0]}>
+          {(approval) => (
+            <div class="approval-dock-layer" data-kb-top-layer="">
+              <ApprovalCard
+                approval={approval()}
+                queueCount={store.pendingApprovals().length}
+                onAnswer={(decision, amendment, reason) =>
+                  store.answerApproval(approval().rpcId, decision, amendment, reason)
+                }
+              />
+            </div>
+          )}
+        </Show>
+        <InteractionDialog
+          dialog={store.uiResponder() ? store.pendingDialogs()[0] : undefined}
+          onFetchSelectPreview={(sid, idx, tab) => store.fetchSelectPreview(sid, idx, tab)}
+        />
+
+        <Show when={store.toasts().length > 0}>
+          <div class="toast-stack">
+            <For each={store.toasts()}>
+              {(t) => (
+                <div class={`toast-item ${t.level}`}>
+                  <span>{t.text}</span>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    aria-label="Dismiss notification"
+                    style={{ padding: "2px 4px" }}
+                    onClick={() => store.dismissToast(t.id)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <CommandPalette
+          open={paletteOpen()}
+          onClose={() => setPaletteOpen(false)}
+          items={paletteItems()}
+        />
       </div>
     </MareThemeProvider>
   );

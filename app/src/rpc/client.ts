@@ -103,7 +103,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /**
  * Bidirectional JSON-RPC 2.0 WebSocket client with generation-scoped handshake,
- * exponential backoff reconnection (dsh connection.ts pattern), and callback cancellation.
+ * exponential backoff reconnection, and callback cancellation.
  */
 export class MareRpcClient {
   private readonly url: string;
@@ -120,6 +120,8 @@ export class MareRpcClient {
   private ws: WebSocketLike | null = null;
   private immediateReconnectRequested = false;
   private initialized = false;
+  private negotiatedProtocolVersion: string | null = null;
+  private lastProtocolVersion: string | null = null;
   private running = false;
   private networkAvailable = true;
   private attempt = 0;
@@ -162,6 +164,14 @@ export class MareRpcClient {
     return this.state;
   }
 
+  getProtocolVersion(): string | null {
+    return this.negotiatedProtocolVersion;
+  }
+
+  getLastProtocolVersion(): string | null {
+    return this.lastProtocolVersion;
+  }
+
   start(): void {
     if (this.running) return;
     this.running = true;
@@ -171,6 +181,7 @@ export class MareRpcClient {
 
   stop(): void {
     this.running = false;
+    this.lastProtocolVersion = null;
     this.loopAbort?.abort();
     this.loopAbort = null;
     this.retryAbort?.abort();
@@ -196,8 +207,7 @@ export class MareRpcClient {
   }
 
   /**
-   * Probe an established socket on foreground/network events before replacing it
-   * (T3 Code 09_connection-runtime.md: probe-before-reconnect).
+   * Probe an established socket on foreground/network events before replacing it.
    */
   async probeOrReconnect(): Promise<boolean> {
     if (!this.running) return false;
@@ -240,7 +250,7 @@ export class MareRpcClient {
     if (!this.running) return;
     if (!available) {
       if (this.initialized) {
-        // OS offline signals can be false on loopback (T3 09_connection-runtime.md); probe first.
+        // OS offline signals can be false on loopback; probe first.
         void this.probeOrReconnect();
         return;
       }
@@ -341,6 +351,7 @@ export class MareRpcClient {
     const ws = this.ws;
     this.ws = null;
     this.initialized = false;
+    this.negotiatedProtocolVersion = null;
     this.rejectAllPending("disconnected", "connection closed");
     this.abortAllCallbacks();
     if (ws) {
@@ -352,6 +363,10 @@ export class MareRpcClient {
     }
   }
 
+  abortInflightCallbacks(excludeIds?: Set<string>): void {
+    this.abortAllCallbacks(excludeIds);
+  }
+
   private rejectAllPending(rpcCode: string, message: string): void {
     for (const [, p] of this.pending) {
       p.reject(new RpcCallError({ code: -32000, message, data: { code: rpcCode } }));
@@ -359,11 +374,12 @@ export class MareRpcClient {
     this.pending.clear();
   }
 
-  private abortAllCallbacks(): void {
-    for (const [, ac] of this.inflightCallbacks) {
+  private abortAllCallbacks(excludeIds?: Set<string>): void {
+    for (const [key, ac] of this.inflightCallbacks) {
+      if (excludeIds?.has(key)) continue;
       ac.abort();
+      this.inflightCallbacks.delete(key);
     }
-    this.inflightCallbacks.clear();
   }
 
   private async loop(loopSignal: AbortSignal): Promise<void> {
@@ -406,7 +422,7 @@ export class MareRpcClient {
       if (outcome.authRequired) {
         this.setState("auth_required", outcome.reason || "authentication required");
         this.notifyDisconnected(outcome, true);
-        // Pause retry loop until explicit reconnect() after user logs in via `mare web url`.
+        // Pause retry loop until explicit reconnect() after user logs in via `?token=` from `mare --web`.
         const waitAc = new AbortController();
         this.retryAbort = waitAc;
         await new Promise<void>((resolve) => {
@@ -499,7 +515,9 @@ export class MareRpcClient {
           });
           if (settled || gen !== this.generation || genAc.signal.aborted) return;
           this.initialized = true;
-          // Reset backoff only once the connection stays healthy (T3 supervisor.ts BACKOFF_RESET_AFTER_MS).
+          this.negotiatedProtocolVersion = init.protocol_version ?? null;
+          this.lastProtocolVersion = this.negotiatedProtocolVersion;
+          // Reset backoff only once the connection stays healthy.
           if (this.stableTimer) clearTimeout(this.stableTimer);
           this.stableTimer = setTimeout(() => {
             if (this.running && gen === this.generation && this.initialized) {
@@ -585,7 +603,7 @@ export class MareRpcClient {
 
     // Notification (no id)
     if (msg.method && (msg.id === undefined || msg.id === null)) {
-      if (msg.method === "$/cancel_request") {
+      if (msg.method === "$/cancelRequest" || msg.method === "$/cancel_request") {
         const targetId = (msg.params as { id?: RequestId } | undefined)?.id;
         if (targetId !== undefined) {
           const key = String(targetId);

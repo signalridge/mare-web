@@ -8,8 +8,10 @@
   "scripts": {
     "dev": "bun run --cwd app dev",
     "build": "bun run --cwd app build",
+    "build:manifest": "bun run scripts/gen-web-build-manifest.ts --generate",
+    "verify:manifest": "bun run scripts/gen-web-build-manifest.ts --verify",
     "check": "bun run --filter '*' check",
-    "test": "bun run --sequential --filter '*' test",
+    "test": "bun run --sequential --filter '*' test && bun test ./scripts/gen-web-build-manifest.test.ts",
     "smoke": "bun run scripts/smoke.ts",
     "e2e": "bun run scripts/e2e.ts",
     "e2e:polish": "bun run scripts/e2e-polish.ts",

@@ -769,7 +769,7 @@ async function runMobileTouchTest(
     return items.length > 0 ? items[0]!.textContent?.trim().slice(0, 8) ?? "" : "";
   });
   if (targetSessionId) {
-    await page.locator(".session-item:not(.active)").first().dispatchEvent("click");
+    await page.locator(".session-item:not(.active) button.session-item-select").first().dispatchEvent("click");
   } else {
     await page.locator('[data-component="sidebar-backdrop"]').tap({ position: { x: 340, y: 400 } });
   }

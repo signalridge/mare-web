@@ -5,18 +5,20 @@ import { DiffView } from "./DiffView";
 
 export interface ApprovalCardProps {
   approval: PendingApproval;
+  queueCount?: number;
   onAnswer: (decision: ApprovalDecision, amendment?: unknown, reason?: string) => void;
 }
 
 /**
  * Interactive approval prompt matching mare TUI/RPC decisions (`allow`, `allow_session`,
- * `allow_amend`, `deny`, `abort`) with diff-review gating (CodeNomad permission-block.tsx),
- * optional denial reason (CodeNomad interruption-permission.tsx), and IME-guarded shortcuts (dsh).
+ * `allow_amend`, `deny`, `abort`) with diff-review gating, optional denial reason,
+ * and IME-guarded keyboard shortcuts.
  */
 export function ApprovalCard(props: ApprovalCardProps) {
   const [answered, setAnswered] = createSignal(false);
   const [reason, setReason] = createSignal("");
   const [diffReviewed, setDiffReviewed] = createSignal(false);
+  let cardRef: HTMLDivElement | undefined;
   let composing = false;
   let compositionEnded = false;
 
@@ -25,6 +27,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
     setAnswered(false);
     setReason("");
     setDiffReviewed(!Boolean(props.approval.params.diff));
+    queueMicrotask(() => {
+      if (cardRef && (!document.activeElement || !cardRef.contains(document.activeElement))) {
+        cardRef.focus();
+      }
+    });
   });
 
   const approvalBlocked = () => Boolean(props.approval.params.diff) && !diffReviewed();
@@ -38,7 +45,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    const target = ev.target as Element | null;
+    const target = ev.target instanceof Element ? ev.target : null;
     if (
       ev.defaultPrevented ||
       target?.closest('input, textarea, select, [contenteditable="true"]')
@@ -58,11 +65,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
   return (
     <div
+      ref={cardRef}
       class="approval-dock"
       data-component="approval-card"
       aria-busy={answered()}
       tabIndex={0}
-      onKeyDown={onKeyDown}
+      on:keydown={onKeyDown}
       onKeyUp={() => {
         compositionEnded = false;
       }}
@@ -79,9 +87,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
           <span class="status-dot dot-running" style={{ "margin-right": "8px" }} />
           Approval required · {p().kind === "network" ? `Network (${p().host ?? "unknown"})` : p().tool ?? "tool"}
         </span>
-        <span style={{ color: "var(--text-muted)", "font-weight": 400 }}>
-          {p().side_effect ?? ""}
-          {p().unconfined ? " · unconfined" : ""}
+        <span class="inline-flex items-center gap-2" style={{ color: "var(--text-muted)", "font-weight": 400 }}>
+          <span>
+            {p().side_effect ?? ""}
+            {p().unconfined ? " · unconfined" : ""}
+          </span>
+          <Show when={(props.queueCount ?? 1) > 1}>
+            <span class="rich-chip" data-component="approval-queue">
+              1 / {props.queueCount}
+            </span>
+          </Show>
         </span>
       </div>
 
@@ -90,7 +105,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           <div>{p().reason}</div>
         </Show>
 
-        <div style={{ "font-size": "12px", color: "var(--text-muted)" }}>
+        <div style={{ "font-size": "13px", color: "var(--text-muted)" }}>
           cwd: <code>{p().cwd}</code>
         </div>
 
@@ -108,7 +123,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             onFullDiffViewed={() => setDiffReviewed(true)}
           />
           <Show when={approvalBlocked()}>
-            <div style={{ "font-size": "12px", color: "var(--warning)" }}>
+            <div style={{ "font-size": "13px", color: "var(--warning)" }}>
               Review the full diff (scroll to end or click “Mark reviewed”) before approving.
             </div>
           </Show>
@@ -124,7 +139,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <Show when={p().requested_permissions}>
           <div>
             <div class="tool-section-label">
-              Requested Permissions {p().scope ? `(${p().scope})` : ""}
+              Requested permissions {p().scope ? `(${p().scope})` : ""}
             </div>
             <pre class="tool-pre">{JSON.stringify(p().requested_permissions, null, 2)}</pre>
           </div>

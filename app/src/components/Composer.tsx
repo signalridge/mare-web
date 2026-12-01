@@ -1,37 +1,168 @@
-import { ArrowUp, CornerDownRight, Square, X } from "lucide-solid";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { CommandInfo, QueuedInput } from "../rpc/types";
+import {
+  ArrowUp,
+  Check,
+  CornerDownRight,
+  FileText,
+  Paperclip,
+  Pencil,
+  Square,
+  Terminal,
+  X,
+} from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
+import type { ComposerAttachment, ModelTargetScope } from "../state/store";
 
 export interface ComposerProps {
+  sessionId?: string;
   disabled: boolean;
   busy: boolean;
   queue: QueuedInput[];
   commands: CommandInfo[];
-  onSend: (text: string, mode: "prompt" | "steer") => Promise<void>;
+  workspaceFiles?: string[];
+  modelScope?: ModelTargetScope;
+  onChangeModelScope?: (scope: ModelTargetScope) => void;
+  onListFiles?: (dirPath?: string) => Promise<string[]>;
+  editorConfig?: UiEditorConfigParams | null;
+  editorHint?: string | null;
+  onSend: (text: string, mode: "prompt" | "steer", attachments?: ComposerAttachment[]) => Promise<void>;
   onCancel: () => void;
   onDeleteQueued: (inputId: string) => void;
+  onUpdateQueued?: (inputId: string, opts: { text?: string; lane?: "steer" | "follow_up" }) => Promise<void>;
+  onValidationError?: (message: string) => void;
   onOpenHelp?: () => void;
-  onRegisterApi?: (api: { focus: () => void; setDraft: (value: string) => void }) => void;
+  onDraftChange?: (text: string) => void;
+  onRegisterApi?: (api: {
+    focus: () => void;
+    getDraft: () => string;
+    setDraft: (value: string) => void;
+  }) => void;
+}
+
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === "string" ? reader.result : "";
+      const comma = res.indexOf(",");
+      resolve(comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function readFileAsText(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read text file"));
+    reader.readAsText(file);
+  });
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+function isOnFirstLine(el: HTMLTextAreaElement): boolean {
+  const pos = el.selectionStart ?? 0;
+  return !el.value.slice(0, pos).includes("\n");
+}
+
+function isOnLastLine(el: HTMLTextAreaElement): boolean {
+  const pos = el.selectionEnd ?? el.value.length;
+  return !el.value.slice(pos).includes("\n");
+}
+
+interface MentionToken {
+  start: number;
+  end: number;
+  query: string;
+}
+
+function findActiveMention(value: string, caret: number): MentionToken | null {
+  const before = value.slice(0, caret);
+  const match = /(^|[\s(])@([^\s@]*)$/.exec(before);
+  if (!match) return null;
+  const query = match[2] ?? "";
+  const atIndex = caret - query.length - 1;
+  return { start: atIndex, end: caret, query };
 }
 
 export function Composer(props: ComposerProps) {
   let textareaRef!: HTMLTextAreaElement;
+  let fileInputRef!: HTMLInputElement;
+  let globalRadioRef!: HTMLSpanElement;
+  let sessionRadioRef!: HTMLSpanElement;
   const [text, setText] = createSignal("");
+  const [caretPos, setCaretPos] = createSignal(0);
   const [sending, setSending] = createSignal(false);
   const [slashDismissed, setSlashDismissed] = createSignal(false);
   const [slashIndex, setSlashIndex] = createSignal(0);
+  const [mentionDismissed, setMentionDismissed] = createSignal(false);
+  const [mentionIndex, setMentionIndex] = createSignal(0);
+  const [remoteFiles, setRemoteFiles] = createSignal<string[]>([]);
+  const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
+
+  const updateDraftText = (value: string) => {
+    setText(value);
+    props.onDraftChange?.(value);
+  };
+  const [dragActive, setDragActive] = createSignal(false);
+  const [history, setHistory] = createSignal<string[]>([]);
+  const [historyCursor, setHistoryCursor] = createSignal<number>(-1);
+  const [draftBeforeHistory, setDraftBeforeHistory] = createSignal("");
+  const [editingQueueId, setEditingQueueId] = createSignal<string | null>(null);
+  const [editingQueueText, setEditingQueueText] = createSignal("");
+
+  const fetchedDirs = new Map<string, string[]>();
+  let prevSessionId: string | undefined;
+  let sessionGeneration = 0;
+
+  createEffect(() => {
+    const nextSid = props.sessionId;
+    fetchedDirs.clear();
+    setRemoteFiles([]);
+    if (prevSessionId && nextSid && prevSessionId !== nextSid) {
+      sessionGeneration += 1;
+      setSending(false);
+      setHistory([]);
+      setText("");
+      setCaretPos(0);
+      setAttachments([]);
+      setHistoryCursor(-1);
+      setDraftBeforeHistory("");
+      setSlashDismissed(false);
+      setMentionDismissed(false);
+      setEditingQueueId(null);
+      setEditingQueueText("");
+      props.onDraftChange?.("");
+      queueMicrotask(autoResize);
+    }
+    prevSessionId = nextSid ?? prevSessionId;
+  });
 
   createEffect(() => {
     props.onRegisterApi?.({
       focus: () => textareaRef?.focus(),
+      getDraft: () => untrack(text),
       setDraft: (value: string) => {
-        setText(value);
+        updateDraftText(value);
+        setCaretPos(value.length);
         setSlashDismissed(true);
+        setMentionDismissed(true);
         textareaRef?.focus();
         queueMicrotask(autoResize);
       },
     });
   });
+
+  const isShellMode = createMemo(() => text().trimStart().startsWith("!"));
 
   const slashPrefix = createMemo(() => {
     const val = text();
@@ -47,9 +178,54 @@ export function Composer(props: ComposerProps) {
       .slice(0, 12);
   });
 
+  const activeMention = createMemo(() => {
+    if (mentionDismissed() || matchingCommands().length > 0) return null;
+    return findActiveMention(text(), caretPos());
+  });
+
+  createEffect(() => {
+    const m = activeMention();
+    const sid = props.sessionId;
+    if (!m || !props.onListFiles) return;
+    const slashIdx = m.query.lastIndexOf("/");
+    const dir = slashIdx >= 0 ? m.query.slice(0, slashIdx) : "";
+    const cached = fetchedDirs.get(dir);
+    if (cached) {
+      setRemoteFiles(cached);
+      return;
+    }
+    let cancelled = false;
+    void props.onListFiles(dir || undefined).then(
+      (entries) => {
+        if (cancelled || props.sessionId !== sid) return;
+        fetchedDirs.set(dir, entries);
+        setRemoteFiles(entries);
+      },
+      () => {},
+    );
+    onCleanup(() => {
+      cancelled = true;
+    });
+  });
+
+  const mentionCandidates = createMemo(() => {
+    const m = activeMention();
+    if (!m) return [];
+    const q = m.query.toLowerCase();
+    const pool = new Set<string>([...(props.workspaceFiles ?? []), ...remoteFiles()]);
+    return Array.from(pool)
+      .filter((p) => p.toLowerCase().includes(q))
+      .slice(0, 12);
+  });
+
   createEffect(() => {
     const len = matchingCommands().length;
     if (slashIndex() >= len) setSlashIndex(0);
+  });
+
+  createEffect(() => {
+    const len = mentionCandidates().length;
+    if (mentionIndex() >= len) setMentionIndex(0);
   });
 
   const autoResize = () => {
@@ -60,7 +236,8 @@ export function Composer(props: ComposerProps) {
 
   const applySlashCommand = (cmd: CommandInfo) => {
     const next = cmd.args ? `/${cmd.name} ` : `/${cmd.name}`;
-    setText(next);
+    updateDraftText(next);
+    setCaretPos(next.length);
     setSlashDismissed(true);
     textareaRef?.focus();
     queueMicrotask(autoResize);
@@ -69,22 +246,155 @@ export function Composer(props: ComposerProps) {
     }
   };
 
+  const applyMention = (path: string) => {
+    const m = activeMention();
+    if (!m) return;
+    const val = text();
+    const insertion = path.endsWith("/") ? `@${path}` : `@${path} `;
+    const next = val.slice(0, m.start) + insertion + val.slice(m.end);
+    const nextCaret = m.start + insertion.length;
+    updateDraftText(next);
+    setCaretPos(nextCaret);
+    setMentionDismissed(path.endsWith("/") ? false : true);
+    textareaRef?.focus();
+    queueMicrotask(() => {
+      if (textareaRef) {
+        textareaRef.selectionStart = textareaRef.selectionEnd = nextCaret;
+      }
+      autoResize();
+    });
+  };
+
+  const ingestFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    const gen = sessionGeneration;
+    const added: ComposerAttachment[] = [];
+    const rejected: string[] = [];
+    for (const file of files) {
+      if (gen !== sessionGeneration) return;
+      const label = file.name || "file";
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        rejected.push(`${label} exceeds 8 MB limit`);
+        continue;
+      }
+      const id = `att-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+      const mime = file.type || "application/octet-stream";
+      if (mime.startsWith("image/")) {
+        try {
+          const data = await readFileAsBase64(file);
+          if (gen !== sessionGeneration) return;
+          added.push({ id, kind: "image", name: file.name || "image.png", mime, size: file.size, data });
+        } catch {
+          if (gen !== sessionGeneration) return;
+          rejected.push(`Could not read image ${label}`);
+        }
+      } else {
+        try {
+          const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+          if (gen !== sessionGeneration) return;
+          if (head.includes(0)) {
+            rejected.push(`${label} looks like a binary file (only images and text files are supported)`);
+            continue;
+          }
+          const textContent = await readFileAsText(file);
+          if (gen !== sessionGeneration) return;
+          added.push({
+            id,
+            kind: "file",
+            name: file.name || "file.txt",
+            mime,
+            size: file.size,
+            textContent,
+          });
+        } catch {
+          if (gen !== sessionGeneration) return;
+          rejected.push(`Could not read ${label}`);
+        }
+      }
+    }
+    if (gen !== sessionGeneration) return;
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added]);
+    }
+    if (rejected.length > 0) {
+      props.onValidationError?.(rejected.join("; "));
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+  };
+
   const submit = async (mode: "prompt" | "steer") => {
     const val = text().trim();
-    if (!val || props.disabled || sending()) return;
+    const currentAttachments = attachments();
+    if ((!val && currentAttachments.length === 0) || props.disabled || sending()) return;
+    const gen = sessionGeneration;
     setSending(true);
-    setText("");
+    if (val) {
+      setHistory((prev) => (prev[0] === val ? prev : [val, ...prev.slice(0, 49)]));
+    }
+    setHistoryCursor(-1);
+    setDraftBeforeHistory("");
+    updateDraftText("");
+    setCaretPos(0);
+    setAttachments([]);
     setSlashDismissed(false);
+    setMentionDismissed(false);
     queueMicrotask(autoResize);
     try {
-      await props.onSend(val, mode);
+      if (currentAttachments.length > 0) {
+        await props.onSend(val, mode, currentAttachments);
+      } else {
+        await props.onSend(val, mode);
+      }
     } catch {
-      if (!text()) {
-        setText(val);
+      if (gen === sessionGeneration && !text()) {
+        updateDraftText(val);
+        setCaretPos(val.length);
+        setAttachments(currentAttachments);
         queueMicrotask(autoResize);
       }
     } finally {
-      setSending(false);
+      if (gen === sessionGeneration) {
+        setSending(false);
+      }
+    }
+  };
+
+  const handlePaste = (ev: ClipboardEvent) => {
+    const items = ev.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      ev.preventDefault();
+      void ingestFiles(files);
+    }
+  };
+
+  const handleDrop = (ev: DragEvent) => {
+    ev.preventDefault();
+    setDragActive(false);
+    if (ev.dataTransfer?.files && ev.dataTransfer.files.length > 0) {
+      void ingestFiles(ev.dataTransfer.files);
+    }
+  };
+
+  const commitQueueEdit = async (inputId: string) => {
+    const nextText = editingQueueText().trim();
+    setEditingQueueId(null);
+    if (!nextText || !props.onUpdateQueued) return;
+    try {
+      await props.onUpdateQueued(inputId, { text: nextText });
+    } catch {
+      // Error toast is already pushed by store.updateQueuedInput.
     }
   };
 
@@ -119,13 +429,82 @@ export function Composer(props: ComposerProps) {
       }
       if (ev.key === "Escape") {
         ev.preventDefault();
+        ev.stopPropagation();
         setSlashDismissed(true);
+        return;
+      }
+    }
+
+    const mentions = mentionCandidates();
+    if (mentions.length > 0 && activeMention()) {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        setMentionIndex((i) => (i + 1) % mentions.length);
+        return;
+      }
+      if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        setMentionIndex((i) => (i - 1 + mentions.length) % mentions.length);
+        return;
+      }
+      if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey)) {
+        ev.preventDefault();
+        const chosen = mentions[mentionIndex()];
+        if (chosen) applyMention(chosen);
+        return;
+      }
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setMentionDismissed(true);
+        return;
+      }
+    }
+
+    // Prompt input history on first/last line
+    const hist = history();
+    if (hist.length > 0 && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (ev.key === "ArrowUp" && isOnFirstLine(textareaRef)) {
+        const cur = historyCursor();
+        if (cur === -1) {
+          setDraftBeforeHistory(text());
+        }
+        const nextIdx = Math.min(hist.length - 1, cur + 1);
+        if (nextIdx !== cur || cur === -1) {
+          ev.preventDefault();
+          const recalled = hist[nextIdx]!;
+          setHistoryCursor(nextIdx);
+          updateDraftText(recalled);
+          setCaretPos(recalled.length);
+          queueMicrotask(() => {
+            if (textareaRef) {
+              textareaRef.selectionStart = textareaRef.selectionEnd = recalled.length;
+            }
+            autoResize();
+          });
+          return;
+        }
+      }
+      if (ev.key === "ArrowDown" && historyCursor() >= 0 && isOnLastLine(textareaRef)) {
+        ev.preventDefault();
+        const nextIdx = historyCursor() - 1;
+        setHistoryCursor(nextIdx);
+        const restored = nextIdx >= 0 ? hist[nextIdx]! : draftBeforeHistory();
+        updateDraftText(restored);
+        setCaretPos(restored.length);
+        queueMicrotask(() => {
+          if (textareaRef) {
+            textareaRef.selectionStart = textareaRef.selectionEnd = restored.length;
+          }
+          autoResize();
+        });
         return;
       }
     }
 
     if (ev.key === "Escape" && props.busy) {
       ev.preventDefault();
+      ev.stopPropagation();
       props.onCancel();
       return;
     }
@@ -149,7 +528,8 @@ export function Composer(props: ComposerProps) {
       const start = textareaRef.selectionStart ?? text().length;
       const end = textareaRef.selectionEnd ?? start;
       const next = text().slice(0, start) + "\n" + text().slice(end);
-      setText(next);
+      updateDraftText(next);
+      setCaretPos(start + 1);
       queueMicrotask(() => {
         textareaRef.selectionStart = textareaRef.selectionEnd = start + 1;
         autoResize();
@@ -175,27 +555,103 @@ export function Composer(props: ComposerProps) {
     }
   };
 
+  const canSend = () => !props.disabled && !sending() && (Boolean(text().trim()) || attachments().length > 0);
+
   return (
     <div class="composer-inner" data-component="composer">
       <Show when={props.queue.length > 0}>
-        <div class="queue-strip">
+        <div class="queue-strip" data-component="queue-strip">
           <For each={props.queue}>
-            {(item) => (
-              <div class="queue-chip">
-                <span style={{ color: "var(--accent)", "font-size": "11px" }}>{item.lane}</span>
-                <span class="queue-chip-text">{item.text}</span>
-                <button
-                  type="button"
-                  class="btn btn-ghost btn-sm"
-                  style={{ padding: "0 4px" }}
-                  onClick={() => props.onDeleteQueued(item.input_id)}
-                  title="Remove queued input"
-                  aria-label="Remove queued input"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
+            {(item) => {
+              const queueId = () => item.input_id ?? item.id ?? "";
+              const isEditing = () => editingQueueId() === queueId();
+              return (
+                <div class="queue-chip">
+                  <span class="queue-chip-lane">{item.lane === "follow_up" ? "queued" : "steer"}</span>
+                  <Show
+                    when={!isEditing()}
+                    fallback={
+                      <input
+                        type="text"
+                        class="queue-chip-edit"
+                        aria-label="Edit queued message"
+                        value={editingQueueText()}
+                        onInput={(e) => setEditingQueueText(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void commitQueueEdit(queueId());
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditingQueueId(null);
+                          }
+                        }}
+                      />
+                    }
+                  >
+                    <span class="queue-chip-text" title={item.text}>
+                      {item.text}
+                    </span>
+                  </Show>
+                  <Show when={isEditing()} fallback={
+                    <>
+                      <Show when={props.onUpdateQueued && item.lane === "follow_up"}>
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-sm"
+                          style={{ padding: "0 4px" }}
+                          onClick={() =>
+                            void props.onUpdateQueued?.(queueId(), { lane: "steer" }).catch(() => {})
+                          }
+                          title="Promote to steer"
+                          aria-label="Promote queued input to steer"
+                        >
+                          <CornerDownRight size={13} />
+                        </button>
+                      </Show>
+                      <Show when={props.onUpdateQueued}>
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-sm"
+                          style={{ padding: "0 4px" }}
+                          onClick={() => {
+                            setEditingQueueId(queueId());
+                            setEditingQueueText(item.text);
+                          }}
+                          title="Edit queued input"
+                          aria-label="Edit queued input"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      </Show>
+                    </>
+                  }>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      style={{ padding: "0 4px" }}
+                      onClick={() => void commitQueueEdit(queueId())}
+                      title="Save queued edit"
+                      aria-label="Save queued edit"
+                    >
+                      <Check size={13} />
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    style={{ padding: "0 4px" }}
+                    onClick={() => props.onDeleteQueued(queueId())}
+                    title="Remove queued input"
+                    aria-label="Remove queued input"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              );
+            }}
           </For>
         </div>
       </Show>
@@ -223,37 +679,207 @@ export function Composer(props: ComposerProps) {
         </div>
       </Show>
 
-      <div class="composer-box">
+      <Show when={mentionCandidates().length > 0}>
+        <div class="slash-popup" data-component="mention-popup" role="listbox" aria-label="Workspace files">
+          <For each={mentionCandidates()}>
+            {(filePath, idx) => (
+              <button
+                id={`mention-file-${idx()}`}
+                type="button"
+                role="option"
+                aria-selected={mentionIndex() === idx()}
+                class={`slash-item ${mentionIndex() === idx() ? "selected" : ""}`}
+                onClick={() => applyMention(filePath)}
+              >
+                <span class="slash-name">@{filePath}</span>
+                <span class="slash-desc">{filePath.endsWith("/") ? "directory" : "file"}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <div
+        class={`composer-box ${isShellMode() ? "composer-shell-active" : ""} ${dragActive() ? "composer-drag-active" : ""}`}
+        onDragEnter={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDragActive(false);
+        }}
+        onDrop={handleDrop}
+      >
+        <Show when={isShellMode()}>
+          <div class="composer-shell-bar" data-component="shell-mode-indicator">
+            <span class="inline-flex items-center gap-1.5 font-medium">
+              <Terminal size={13} />
+              <span>Shell command mode</span>
+            </span>
+            <span class="text-muted-foreground">Runs in workspace shell</span>
+          </div>
+        </Show>
+
+        <Show when={attachments().length > 0}>
+          <div class="composer-attachments" data-component="composer-attachments">
+            <For each={attachments()}>
+              {(att) => (
+                <div class="composer-attachment-chip">
+                  <Show
+                    when={att.kind === "image" && att.data}
+                    fallback={<FileText size={14} class="text-primary shrink-0" />}
+                  >
+                    <img
+                      src={`data:${att.mime};base64,${att.data}`}
+                      alt={att.name}
+                      class="composer-attachment-thumb"
+                    />
+                  </Show>
+                  <span class="truncate">{att.name}</span>
+                  <span class="text-dim-foreground shrink-0 tabular-nums">{formatBytes(att.size)}</span>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    style={{ padding: "0 2px" }}
+                    aria-label={`Remove attachment ${att.name}`}
+                    onClick={() => removeAttachment(att.id)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+
         <textarea
           ref={textareaRef}
           class="composer-textarea"
           aria-label="Message input"
           aria-autocomplete="list"
-          aria-expanded={matchingCommands().length > 0}
+          aria-expanded={matchingCommands().length > 0 || mentionCandidates().length > 0}
           aria-activedescendant={
-            matchingCommands().length > 0 ? `slash-cmd-${slashIndex()}` : undefined
+            matchingCommands().length > 0
+              ? `slash-cmd-${slashIndex()}`
+              : mentionCandidates().length > 0
+                ? `mention-file-${mentionIndex()}`
+                : undefined
           }
           placeholder={
             props.disabled
               ? "Connect to mare to send messages…"
               : props.busy
-                ? "Type to queue follow-up or steer… (Esc to stop)"
-                : "Message mare… (Enter to send, Shift+Enter for newline, / for commands)"
+                ? props.editorConfig?.busy_placeholder || "Type to queue follow-up or steer… (Esc to stop)"
+                : props.editorConfig?.placeholder ||
+                  "Message mare… (/ commands, @ files, ! shell, paste or drop images)"
           }
           disabled={props.disabled}
           value={text()}
           onInput={(e) => {
-            setText(e.currentTarget.value);
+            updateDraftText(e.currentTarget.value);
+            setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+            setHistoryCursor(-1);
             setSlashDismissed(false);
+            setMentionDismissed(false);
             autoResize();
           }}
+          onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+          onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+          onPaste={handlePaste}
           onKeyDown={onKeyDown}
+        />
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          class="sr-only"
+          aria-label="Attach files or images"
+          onChange={(e) => {
+            if (e.currentTarget.files) {
+              void ingestFiles(e.currentTarget.files);
+              e.currentTarget.value = "";
+            }
+          }}
         />
 
         <div class="composer-toolbar">
           <div class="composer-toolbar-left">
-            <span class="text-[13px] text-dim-foreground tabular-nums">
-              <code>/</code> commands · <code>Enter</code> send · <code>Esc</code> cancel
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              disabled={props.disabled}
+              title="Attach image or file"
+              aria-label="Attach image or file"
+              onClick={() => fileInputRef?.click()}
+            >
+              <Paperclip size={14} />
+              <span>Attach</span>
+            </button>
+            <Show when={props.onChangeModelScope}>
+              <div
+                class="segmented-tabs"
+                role="radiogroup"
+                aria-label="Model target scope"
+                title="Target scope for model and effort changes"
+              >
+                <span
+                  ref={globalRadioRef}
+                  role="radio"
+                  tabIndex={(props.modelScope ?? "global") === "global" ? 0 : -1}
+                  aria-checked={(props.modelScope ?? "global") === "global"}
+                  class="segmented-tab"
+                  onClick={() => props.onChangeModelScope?.("global")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      props.onChangeModelScope?.("global");
+                    } else if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      props.onChangeModelScope?.("session");
+                      sessionRadioRef?.focus();
+                    }
+                  }}
+                >
+                  Global
+                </span>
+                <span
+                  ref={sessionRadioRef}
+                  role="radio"
+                  tabIndex={props.modelScope === "session" ? 0 : -1}
+                  aria-checked={props.modelScope === "session"}
+                  class="segmented-tab"
+                  onClick={() => props.onChangeModelScope?.("session")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      props.onChangeModelScope?.("session");
+                    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "ArrowRight" || e.key === "ArrowDown") {
+                      e.preventDefault();
+                      props.onChangeModelScope?.("global");
+                      globalRadioRef?.focus();
+                    }
+                  }}
+                >
+                  Session
+                </span>
+              </div>
+            </Show>
+            <span class="composer-shortcut-hint text-[13px] text-dim-foreground tabular-nums">
+              <Show
+                when={props.editorHint}
+                fallback={
+                  <>
+                    <code>/</code> commands · <code>@</code> files · <code>!</code> shell
+                  </>
+                }
+              >
+                {(hint) => <span data-component="editor-hint">{hint()}</span>}
+              </Show>
             </span>
           </div>
 
@@ -266,7 +892,7 @@ export function Composer(props: ComposerProps) {
               <button
                 type="button"
                 class="btn btn-sm"
-                disabled={props.disabled || sending() || !text().trim()}
+                disabled={!canSend()}
                 onClick={() => void submit("steer")}
               >
                 <CornerDownRight size={13} />
@@ -276,7 +902,7 @@ export function Composer(props: ComposerProps) {
             <button
               type="button"
               class="btn btn-primary btn-sm"
-              disabled={props.disabled || sending() || !text().trim()}
+              disabled={!canSend()}
               onClick={() => void submit("prompt")}
             >
               <ArrowUp size={14} />

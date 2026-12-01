@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+export { countDiffLines } from "@mare-web/node-renderer";
 
 /** Merge conditional Tailwind class names following the shadcn/solid convention. */
 export function cn(...inputs: ClassValue[]): string {
@@ -28,4 +29,101 @@ export function runViewTransition(update: () => void): void {
     return;
   }
   update();
+}
+
+export function formatCompactNum(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+export function formatWindowDuration(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) return "";
+  if (minutes >= 1440) return `${Math.round(minutes / 1440)}d`;
+  if (minutes >= 60) return `${Math.round(minutes / 60)}h`;
+  return `${Math.round(minutes)}m`;
+}
+
+export function formatWindowLabel(minutes: number): string {
+  const short = formatWindowDuration(minutes);
+  return short ? `${short} window` : "";
+}
+
+export function isApplePlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const plat =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+    navigator.platform ??
+    "";
+  return /mac|iphone|ipad|ipod/i.test(plat);
+}
+
+export function splitMultiFileDiff(
+  unified: string,
+  fallbackPath = "patch",
+): Array<{ path: string; unified: string }> {
+  const trimmed = unified.endsWith("\n") ? unified.slice(0, -1) : unified;
+  if (!trimmed) return [];
+  const lines = trimmed.split("\n");
+
+  const hasApplyPatchHeaders = lines.some((l) => /^\*\*\* (Update|Add|Delete) File: /.test(l));
+  if (hasApplyPatchHeaders) {
+    const out: Array<{ path: string; unified: string }> = [];
+    let currentPath: string | null = null;
+    let bucket: string[] = [];
+    const flush = () => {
+      if (currentPath && bucket.length > 0) {
+        out.push({ path: currentPath, unified: bucket.join("\n") });
+      }
+      bucket = [];
+    };
+    for (const line of lines) {
+      if (line === "*** Begin Patch" || line === "*** End Patch") continue;
+      const m = /^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/.exec(line);
+      if (m) {
+        flush();
+        currentPath = m[1]!.trim();
+        bucket.push(line);
+      } else {
+        bucket.push(line);
+      }
+    }
+    flush();
+    if (out.length > 0) return out;
+  }
+
+  const hasGitHeaders = lines.some((l) => l.startsWith("diff --git "));
+  if (hasGitHeaders) {
+    const out: Array<{ path: string; unified: string }> = [];
+    let currentPath = fallbackPath;
+    let bucket: string[] = [];
+    const flush = () => {
+      if (bucket.length > 0) {
+        out.push({ path: currentPath, unified: bucket.join("\n") });
+      }
+      bucket = [];
+    };
+    for (const line of lines) {
+      if (line.startsWith("diff --git ")) {
+        flush();
+        const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+        currentPath = m?.[2] ?? fallbackPath;
+      } else {
+        if (line.startsWith("+++ b/")) currentPath = line.slice(6).trim();
+        bucket.push(line);
+      }
+    }
+    flush();
+    if (out.length > 0) return out;
+  }
+
+  // Single unified diff possibly carrying +++ b/<path>
+  let detectedPath = fallbackPath;
+  for (const line of lines) {
+    if (line.startsWith("+++ ") && line !== "+++ /dev/null") {
+      detectedPath = line.slice(4).replace(/^b\//, "").trim() || fallbackPath;
+      break;
+    }
+  }
+  return [{ path: detectedPath, unified: trimmed }];
 }

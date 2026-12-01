@@ -1139,9 +1139,23 @@ async function runPluginScenario(
             ],
           });
           break;
-        case "models.list":
+        case "llm.list_models":
           reply({
-            data: [{ id: "faux/echo", provider: "faux", label: "faux/echo", capabilities: { reasoning: true } }],
+            data: [
+              {
+                ref: "faux/echo",
+                provider: "faux",
+                model_id: "echo",
+                name: "faux/echo",
+                available: true,
+                ready: true,
+                reasoning: true,
+                efforts: ["low", "medium", "high"],
+                images: false,
+                defer_loading: false,
+                parameters: [],
+              },
+            ],
           });
           break;
         case "commands.list":
@@ -1228,14 +1242,29 @@ async function runPluginScenario(
             }
           });
           break;
-        case "model.get":
-          reply({ model_id: "faux/echo", effort: "high" });
+        case "llm.get_model":
+          reply({
+            ref: "faux/echo",
+            provider: "faux",
+            model_id: "echo",
+            available: true,
+            ready: true,
+            reasoning: true,
+            efforts: ["low", "medium", "high"],
+            images: false,
+            defer_loading: false,
+            parameters: [],
+          });
           break;
         case "usage.get":
-          reply({ input_tokens: 1420, output_tokens: 380, total_tokens: 1800, context_tokens: 3800, context_window: 10000 });
+          reply({
+            context_tokens: 3800,
+            totals: { input: 1420, output: 380, requests: 1 },
+            rate_limits: {},
+          });
           break;
-        case "agent.get_state":
-          reply({ is_streaming: false, queue: [] });
+        case "agent.get":
+          reply({ busy: false, effort: "high" });
           break;
         case "options.get":
           reply({ reduce_motion: false });

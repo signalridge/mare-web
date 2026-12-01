@@ -85,7 +85,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       onKeyDown={handleKeyDown}
     >
       <AppDialogHeader>
-        <AppDialogTitle>Command Palette & Shortcuts</AppDialogTitle>
+        <AppDialogTitle>Command palette & shortcuts</AppDialogTitle>
         <Button
           variant="ghost"
           size="sm"

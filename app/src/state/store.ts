@@ -9,6 +9,7 @@ import type {
   ApprovalRequestResult,
   BaselineActiveItem,
   CommandInfo,
+  FsListEntry,
   InitializeResult,
   KeymapSnapshot,
   LiveSession,
@@ -20,23 +21,34 @@ import type {
   PermissionStateSnapshot,
   QueuedInput,
   RequestId,
+  ServerInfo,
   SessionItem,
   SessionSummary,
   SnapshotNotification,
   StatusSnapshot,
+  SubagentSummary,
   UiAttachResult,
   UiComponentUpdateParams,
   UiConfirmParams,
+  UiEditorConfigParams,
+  UiEditorHintParams,
   UiEditorParams,
+  UiEditorStateParams,
   UiInputParams,
   UiNotifyParams,
   UiOverlayParams,
   UiQuestionsParams,
+  UiQuestionsResult,
+  UiSelectCloseParams,
   UiSelectParams,
+  UiSelectResult,
+  UiSelectUpdateParams,
+  UiSetEditorParams,
   UiShellSnapshot,
   UiStatusParams,
   UiViewport,
   UiWidgetParams,
+  UiWorkingSnapshot,
   UsageSnapshot,
 } from "../rpc/types";
 import { measureViewport } from "../surfaces/viewport";
@@ -83,13 +95,13 @@ export type PendingDialog =
       kind: "select";
       rpcId: RequestId;
       params: UiSelectParams;
-      resolve: (res: { index: number | null; indices?: number[]; tab?: number; filter?: string }) => void;
+      resolve: (res: UiSelectResult) => void;
     }
   | {
       kind: "questions";
       rpcId: RequestId;
       params: UiQuestionsParams;
-      resolve: (res: { answers: Record<string, unknown> | null }) => void;
+      resolve: (res: UiQuestionsResult) => void;
     }
   | {
       kind: "elicitation";
@@ -107,11 +119,27 @@ export interface PermissionState {
   desc?: string;
 }
 
+export interface ComposerAttachment {
+  id: string;
+  kind: "image" | "file";
+  name: string;
+  mime: string;
+  size: number;
+  data?: string;
+  textContent?: string;
+  path?: string;
+}
+
+export type ModelTargetScope = "global" | "session";
+
 const MAX_PRESENTATION_CACHE = 200;
 
 export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [connectionState, setConnectionState] = createSignal<ConnectionState>("disconnected");
   const [connectionDetail, setConnectionDetail] = createSignal<string>("");
+  const [serverInfo, setServerInfo] = createSignal<ServerInfo | null>(null);
+  const [protocolVersion, setProtocolVersion] = createSignal<string | null>(null);
+  const [lastKnownProtocolVersion, setLastKnownProtocolVersion] = createSignal<string | null>(null);
   const [capabilities, setCapabilities] = createSignal<InitializeResult["capabilities"]["callbacks"]>({
     callbacks: false,
     ui: false,
@@ -120,6 +148,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   });
 
   const [sessions, setSessions] = createSignal<SessionSummary[]>([]);
+  const [sessionsCursor, setSessionsCursor] = createSignal<string | null>(null);
+  const [loadingMoreSessions, setLoadingMoreSessions] = createSignal(false);
+  const hasMoreSessions = () => sessionsCursor() !== null;
   const [activeSession, setActiveSession] = createSignal<LiveSession | null>(null);
   const [sessionLoading, setSessionLoading] = createSignal(false);
   const [syncState, setSyncState] = createSignal<"idle" | "syncing" | "live" | "error">("idle");
@@ -128,10 +159,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [busy, setBusy] = createSignal(false);
   const [activeTurnId, setActiveTurnId] = createSignal<string | null>(null);
   const [queue, setQueue] = createSignal<QueuedInput[]>([]);
+  const [subagents, setSubagents] = createSignal<SubagentSummary[]>([]);
 
   const [models, setModels] = createSignal<ModelInfo[]>([]);
   const [currentModel, setCurrentModel] = createSignal<ModelInfo | null>(null);
   const [currentEffort, setCurrentEffort] = createSignal<string | null>(null);
+  const [modelScope, setModelScope] = createSignal<ModelTargetScope>("global");
+  const [effortScope, setEffortScope] = createSignal<ModelTargetScope>("global");
   const [usage, setUsage] = createSignal<UsageSnapshot | null>(null);
   const [commands, setCommands] = createSignal<CommandInfo[]>([]);
   const [permission, setPermission] = createSignal<PermissionState>({ preset: "auto" });
@@ -139,10 +173,17 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
   const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
   const [workingLabel, setWorkingLabel] = createSignal<string | null>(null);
+  const [workingDetail, setWorkingDetail] = createSignal<string | null>(null);
   const [widgets, setWidgets] = createSignal<UiWidgetParams[]>([]);
   const [statusSegments, setStatusSegments] = createSignal<UiStatusParams[]>([]);
   const [overlay, setOverlay] = createSignal<UiOverlayParams | null>(null);
-  const [uiResponder, setUiResponder] = createSignal(true);
+  const [editorState, setEditorState] = createSignal<UiEditorStateParams | null>(null);
+  const [editorHint, setEditorHint] = createSignal<string | null>(null);
+  const [editorConfig, setEditorConfig] = createSignal<UiEditorConfigParams | null>(null);
+  const [flags, setFlags] = createSignal<Record<string, boolean>>({});
+  const [keymapRevision, setKeymapRevision] = createSignal(0);
+  const [lastKeymapChange, setLastKeymapChange] = createSignal<Record<string, unknown> | null>(null);
+  const [uiResponder, setUiResponder] = createSignal(false);
   const [viewport, setViewport] = createSignal<UiViewport>(measureViewport(null));
   const [markdownPresenters, setMarkdownPresenters] = createSignal<MarkdownPresenterInfo[]>([]);
   const [markdownPresentations, setMarkdownPresentations] = createSignal<
@@ -161,6 +202,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let baselineCutSeq = 0;
   let bufferedEvents: AgentEventEnvelope[] = [];
   let subscribeGeneration = 0;
+  let attachGeneration = 0;
+  let subagentsGeneration = 0;
+  let sessionsFetchGen = 0;
   let hasLivePermission = false;
   let pendingTimelineTransition = false;
 
@@ -182,6 +226,20 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }
 
+  function clearUiSurfaces(keepPinnedStatus = false): void {
+    setWidgets([]);
+    setStatusSegments((prev) => (keepPinnedStatus ? prev.filter((s) => s.keep) : []));
+    setOverlay(null);
+    setWorkingLabel(null);
+    setWorkingDetail(null);
+    setEditorConfig(null);
+    setEditorHint(null);
+    setEditorState(null);
+    setFlags({});
+    setMarkdownPresentations({});
+    requestedPresentationKeys.clear();
+  }
+
   const rpc = new MareRpcClient({
     ...clientOptions,
     onStateChange: (state, detail) => {
@@ -190,17 +248,69 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       clientOptions.onStateChange?.(state, detail);
     },
     onConnected: (init) => {
+      setServerInfo(init.server ?? null);
+      const ver = init.protocol_version ?? null;
+      setProtocolVersion(ver);
+      if (ver) setLastKnownProtocolVersion(ver);
       setCapabilities(init.capabilities.callbacks);
       void hydrateAfterConnect(init);
       clientOptions.onConnected?.(init);
     },
     onDisconnected: (reason) => {
-      // Clear pending interactive prompts that belonged to the dropped connection.
-      setPendingApprovals([]);
-      setPendingDialogs([]);
+      // Clear attachment lease, stale UI surfaces, subagents, and pending interactive prompts on disconnect.
+      attachGeneration += 1;
+      subagentsGeneration += 1;
+      setProtocolVersion(null);
+      setUiResponder(false);
+      setSessionsCursor(null);
+      setSubagents([]);
+      clearUiSurfaces(false);
+      clearPendingInteractiveCallbacks(false);
       clientOptions.onDisconnected?.(reason);
     },
   });
+
+  function cancelPendingDialog(d: PendingDialog): void {
+    switch (d.kind) {
+      case "confirm":
+        d.resolve({ confirmed: null });
+        break;
+      case "input":
+      case "editor":
+        d.resolve({ text: null });
+        break;
+      case "select":
+        d.resolve({ index: null, reason: "cancelled" });
+        break;
+      case "questions":
+        d.resolve({ answers: {}, dismissed: true, reason: "cancelled" });
+        break;
+      case "elicitation":
+        d.resolve({ action: "cancel" });
+        break;
+    }
+  }
+
+  function clearPendingInteractiveCallbacks(sendCancelReply: boolean): void {
+    if (sendCancelReply) {
+      const settledIds = new Set<string>();
+      for (const approval of pendingApprovals()) {
+        settledIds.add(String(approval.rpcId));
+        approval.resolve({ decision: "deny", reason: "cancelled" });
+      }
+      for (const dlg of pendingDialogs()) {
+        settledIds.add(String(dlg.rpcId));
+        cancelPendingDialog(dlg);
+      }
+      setPendingApprovals([]);
+      setPendingDialogs([]);
+      rpc.abortInflightCallbacks(settledIds);
+      return;
+    }
+    rpc.abortInflightCallbacks();
+    setPendingApprovals([]);
+    setPendingDialogs([]);
+  }
 
   // Register bidirectional callbacks
   rpc.onCallback<ApprovalRequestParams, ApprovalRequestResult>(
@@ -260,18 +370,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     (rpcId, params, resolve) => ({ kind: "editor", rpcId, params, resolve }),
     { text: null },
   );
-  registerDialogCallback<
-    UiSelectParams,
-    { index: number | null; indices?: number[]; tab?: number; filter?: string }
-  >(
+  registerDialogCallback<UiSelectParams, UiSelectResult>(
     "ui.select",
     (rpcId, params, resolve) => ({ kind: "select", rpcId, params, resolve }),
-    { index: null },
+    { index: null, reason: "cancelled" },
   );
-  registerDialogCallback<UiQuestionsParams, { answers: Record<string, unknown> | null }>(
+  registerDialogCallback<UiQuestionsParams, UiQuestionsResult>(
     "ui.questions",
     (rpcId, params, resolve) => ({ kind: "questions", rpcId, params, resolve }),
-    { answers: null },
+    { answers: {}, dismissed: true, reason: "cancelled" },
   );
   registerDialogCallback<
     McpElicitationParams,
@@ -316,20 +423,33 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     return "";
   }
 
+  function widgetIdOf(w: UiWidgetParams): string {
+    return w.widget_id ?? w.id ?? "";
+  }
+
+  function statusIdOf(s: UiStatusParams): string {
+    return s.status_id ?? s.id ?? "";
+  }
+
   function upsertWidget(w: UiWidgetParams): void {
     if (!w || !isActiveSessionTarget(w.session_id)) return;
+    const id = widgetIdOf(w);
+    if (!id) return;
+    const normalized: UiWidgetParams = { ...w, id, widget_id: id };
     setWidgets((prev) => {
-      const rest = prev.filter((item) => item.widget_id !== w.widget_id);
-      if (w.node === null || w.node === undefined) return rest;
-      return [...rest, w].sort(
-        (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.widget_id.localeCompare(b.widget_id),
+      const rest = prev.filter((item) => widgetIdOf(item) !== id);
+      if (normalized.node === null || normalized.node === undefined) return rest;
+      return [...rest, normalized].sort(
+        (a, b) => (a.order ?? 0) - (b.order ?? 0) || widgetIdOf(a).localeCompare(widgetIdOf(b)),
       );
     });
   }
 
   function upsertStatusSegment(s: UiStatusParams): void {
     if (!s || !isActiveSessionTarget(s.session_id)) return;
-    if (s.status_id === "left" && s.node) {
+    const id = statusIdOf(s);
+    if (!id) return;
+    if (id === "left" && s.node) {
       const text = extractPlainNodeText(s.node);
       if (text.includes("READ")) {
         setPermission((p) => ({ ...p, preset: "read-only", label: "READ", partial: text.includes("PARTIAL") }));
@@ -339,11 +459,12 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         setPermission((p) => ({ ...p, preset: "full-access", label: "FULL", partial: text.includes("PARTIAL") }));
       }
     }
+    const normalized: UiStatusParams = { ...s, id, status_id: id };
     setStatusSegments((prev) => {
-      const rest = prev.filter((item) => item.status_id !== s.status_id);
-      if (s.node === null || s.node === undefined) return rest;
-      return [...rest, s].sort(
-        (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.status_id.localeCompare(b.status_id),
+      const rest = prev.filter((item) => statusIdOf(item) !== id);
+      if (normalized.node === null || normalized.node === undefined) return rest;
+      return [...rest, normalized].sort(
+        (a, b) => (a.order ?? 0) - (b.order ?? 0) || statusIdOf(a).localeCompare(statusIdOf(b)),
       );
     });
   }
@@ -363,6 +484,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setStatusSegments((prev) => prev.filter((s) => s.keep));
     setOverlay(null);
     setWorkingLabel(snap.working?.label ?? null);
+    setWorkingDetail(snap.working?.detail ?? null);
+    setEditorConfig(snap.editor_config ?? null);
+    setEditorHint(snap.editor_hint ? snap.editor_hint : null);
+    setEditorState(snap.editor_state ?? null);
+    setFlags(snap.flags ? { ...snap.flags } : {});
     for (const w of snap.widgets ?? []) upsertWidget(w);
     for (const s of snap.statuses ?? []) upsertStatusSegment(s);
     const activeOverlay = (snap.overlays ?? []).find((o) => o.open && o.node != null);
@@ -375,9 +501,51 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   rpc.onNotification<UiOverlayParams>("ui.overlay", applyOverlayState);
 
-  rpc.onNotification<{ session_id?: string | null; label?: string | null }>("ui.working", (params) => {
+  rpc.onNotification<{ session_id?: string | null; label?: string | null; detail?: string | null }>(
+    "ui.working",
+    (params) => {
+      if (!params || !isActiveSessionTarget(params.session_id)) return;
+      setWorkingLabel(params.label ?? null);
+      setWorkingDetail(params.detail ?? null);
+    },
+  );
+
+  rpc.onNotification<UiEditorStateParams>("ui.editor_state", (params) => {
     if (!params || !isActiveSessionTarget(params.session_id)) return;
-    setWorkingLabel(params.label ?? null);
+    setEditorState(params);
+  });
+
+  rpc.onNotification<UiSetEditorParams>("ui.set_editor", (params) => {
+    if (!params || !isActiveSessionTarget(params.session_id)) return;
+    setEditorState((prev) => {
+      const curText = prev?.text ?? "";
+      if (params.keep_draft && curText.length > 0) return prev;
+      let nextText = params.text ?? "";
+      if (params.prepend && curText.length > 0) {
+        if (!nextText) return prev;
+        nextText = `${nextText}\n\n${curText}`;
+      }
+      return {
+        session_id: params.session_id ?? prev?.session_id ?? activeSession()?.session_id,
+        text: nextText,
+        cursor: Array.from(nextText).length,
+        shell_mode: prev?.shell_mode ?? false,
+        image_markers: prev?.image_markers ?? [],
+        attachments: prev?.attachments ?? [],
+        external_editor_running: prev?.external_editor_running ?? false,
+        revision: (prev?.revision ?? 0) + 1,
+      };
+    });
+  });
+
+  rpc.onNotification<UiEditorHintParams>("ui.editor_hint", (params) => {
+    if (!params || !isActiveSessionTarget(params.session_id)) return;
+    setEditorHint(params.text ? params.text : null);
+  });
+
+  rpc.onNotification<UiEditorConfigParams>("ui.editor_config", (params) => {
+    if (!params || !isActiveSessionTarget(params.session_id)) return;
+    setEditorConfig(params);
   });
 
   function setBoundedPresentation(snap: MarkdownPresentationSnapshot): void {
@@ -398,14 +566,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setBoundedPresentation(snap);
   });
 
-  rpc.onNotification<UiComponentUpdateParams>("ui/component-updated", (params) => {
+  function handleComponentUpdate(params: UiComponentUpdateParams): void {
     if (!params || !isActiveSessionTarget(params.session_id)) return;
     const payload = params.payload as Record<string, unknown> | undefined;
-    if (params.component.startsWith("widget:") && payload && "widget_id" in payload) {
+    if (params.component.startsWith("widget:") && payload && ("id" in payload || "widget_id" in payload)) {
       upsertWidget(payload as unknown as UiWidgetParams);
       return;
     }
-    if (params.component === "status" && payload && "status_id" in payload) {
+    if (params.component === "status" && payload && ("id" in payload || "status_id" in payload)) {
       upsertStatusSegment(payload as unknown as UiStatusParams);
       return;
     }
@@ -413,12 +581,23 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       applyOverlayState(payload as unknown as UiOverlayParams);
       return;
     }
+    if (params.component === "working" && payload) {
+      const w = payload as unknown as UiWorkingSnapshot;
+      setWorkingLabel(w.label ?? null);
+      setWorkingDetail(w.detail ?? null);
+      return;
+    }
+    if (params.component === "editor" && payload && "text" in payload) {
+      setEditorState(payload as unknown as UiEditorStateParams);
+      return;
+    }
     if (params.component.startsWith("widget:") || params.component === "status") {
       void invalidateUi(params.component);
     }
-  });
+  }
 
-  rpc.onNotification("ui/select-updated", (params: { select_id: string; items?: UiSelectParams["items"]; tabs?: UiSelectParams["tabs"] }) => {
+  function handleSelectUpdate(params: UiSelectUpdateParams): void {
+    if (!params?.select_id) return;
     setPendingDialogs((prev) =>
       prev.map((d) =>
         d.kind === "select" && d.params.select_id === params.select_id
@@ -426,20 +605,39 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
               ...d,
               params: {
                 ...d.params,
-                ...(params.items ? { items: params.items } : {}),
-                ...(params.tabs ? { tabs: params.tabs } : {}),
+                ...(Array.isArray(params.tabs) && params.tabs.length > 0
+                  ? { tabs: params.tabs, items: params.items ?? [] }
+                  : Array.isArray(params.items) && params.items.length > 0
+                    ? { items: params.items, tabs: params.tabs ?? [] }
+                    : {
+                        ...(Array.isArray(params.items) ? { items: params.items } : {}),
+                        ...(Array.isArray(params.tabs) ? { tabs: params.tabs } : {}),
+                      }),
               },
             }
           : d,
       ),
     );
-  });
+  }
 
-  rpc.onNotification("ui/select-closed", (params: { select_id: string }) => {
-    setPendingDialogs((prev) =>
-      prev.filter((d) => !(d.kind === "select" && d.params.select_id === params.select_id)),
+  function handleSelectClose(params: UiSelectCloseParams): void {
+    if (!params?.select_id) return;
+    const matching = pendingDialogs().filter(
+      (d): d is Extract<PendingDialog, { kind: "select" }> =>
+        d.kind === "select" && d.params.select_id === params.select_id,
     );
-  });
+    for (const d of matching) {
+      d.resolve({ index: null });
+    }
+  }
+
+  // Subscribe to both RPC 3.0 (dot-separated) and RPC 3.1 (slash-separated) notification names.
+  rpc.onNotification<UiComponentUpdateParams>("ui.component.update", handleComponentUpdate);
+  rpc.onNotification<UiComponentUpdateParams>("ui/component-updated", handleComponentUpdate);
+  rpc.onNotification<UiSelectUpdateParams>("ui.select.update", handleSelectUpdate);
+  rpc.onNotification<UiSelectUpdateParams>("ui/select-updated", handleSelectUpdate);
+  rpc.onNotification<UiSelectCloseParams>("ui.select.close", handleSelectClose);
+  rpc.onNotification<UiSelectCloseParams>("ui/select-closed", handleSelectClose);
 
   rpc.onNotification<{ error: string }>("stream.failed", (params) => {
     pushToast(`Event stream failed: ${params?.error ?? "unknown"}`, "error");
@@ -499,6 +697,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     const themeEv = retained.events?.["theme/changed"] as ThemeSnapshot | undefined;
     if (themeEv?.styles) {
       applyThemeSnapshot(themeEv);
+    }
+    if (retained.events?.["ui/keymap-changed"]) {
+      setKeymapRevision((n) => n + 1);
+      setLastKeymapChange(retained.events["ui/keymap-changed"] as Record<string, unknown>);
     }
 
     try {
@@ -617,6 +819,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       if (sid) {
         void refreshUsage(sid);
         void refreshSessions();
+        void refreshSubagents(sid);
       }
     } else if (ev.type === "queue/changed") {
       const items = Array.isArray(data.items) ? (data.items as QueuedInput[]) : [];
@@ -638,7 +841,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     } else if (ev.type === "usage/changed") {
       const sid = activeSession()?.session_id;
       if (sid) void refreshUsage(sid);
-    } else if (ev.type === "host/notice" && typeof data.text === "string") {
+    } else if ((ev.type === "host/notice" || ev.type === "notice") && typeof data.text === "string") {
       const lvl =
         data.level === "warning" || data.level === "error" || data.level === "success"
           ? data.level
@@ -654,11 +857,22 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       applyReduceMotion(Boolean(data.value));
     } else if (ev.type === "ui/presenter-changed") {
       void refreshMarkdownPresenters();
-    } else if (ev.type === "session/changed" && typeof data.session_id === "string") {
-      if (data.session_id === activeSession()?.session_id && typeof data.name === "string") {
-        setActiveSession((cur) => (cur ? { ...cur, name: data.name as string } : cur));
+    } else if (ev.type === "ui/keymap-changed") {
+      setKeymapRevision((n) => n + 1);
+      setLastKeymapChange(data);
+    } else if (ev.type === "session/changed") {
+      const changedSid =
+        typeof data.session_id === "string"
+          ? data.session_id
+          : typeof data.id === "string"
+            ? data.id
+            : undefined;
+      if (changedSid) {
+        if (changedSid === activeSession()?.session_id && typeof data.name === "string") {
+          setActiveSession((cur) => (cur ? { ...cur, name: data.name as string } : cur));
+        }
+        void refreshSessions();
       }
-      void refreshSessions();
     }
   }
 
@@ -713,35 +927,51 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  function normalizeSessionSummary<T extends SessionSummary>(s: T): T {
+    const created = s.created_at_ms ?? s.created_at;
+    const updated = s.updated_at_ms ?? s.updated_at ?? created;
+    return {
+      ...s,
+      ...(created !== undefined ? { created_at_ms: created } : {}),
+      ...(updated !== undefined ? { updated_at_ms: updated } : {}),
+    };
+  }
+
   function mergeLiveSession(list: SessionSummary[], current: LiveSession | null): SessionSummary[] {
     if (!current || current.archived) return list;
-    const idx = list.findIndex((s) => s.session_id === current.session_id);
+    const normalizedCurrent = normalizeSessionSummary(current);
+    const idx = list.findIndex((s) => s.session_id === normalizedCurrent.session_id);
     if (idx === -1) {
-      return [current, ...list];
+      return [normalizedCurrent, ...list];
     }
     const next = list.slice();
-    next[idx] = { ...next[idx]!, ...current };
+    next[idx] = { ...next[idx]!, ...normalizedCurrent };
     return next;
   }
 
   async function attachSessionUi(sessionId: string): Promise<void> {
+    const myAttachGen = ++attachGeneration;
     try {
       const res = await rpc.call<UiAttachResult>("ui.attach", {
         session_id: sessionId,
         takeover: [],
         viewport: viewport(),
       });
-      if (activeSession()?.session_id !== sessionId) return;
-      setUiResponder(res.responder !== false);
+      if (myAttachGen !== attachGeneration || activeSession()?.session_id !== sessionId) return;
+      setUiResponder(Boolean(res.responder));
       applyShellSnapshot(res.snapshot);
     } catch {
-      // Older or restricted hosts may decline ui.attach; keep fallback event state.
+      if (myAttachGen !== attachGeneration || activeSession()?.session_id !== sessionId) return;
+      setUiResponder(false);
+      clearUiSurfaces(false);
+      clearPendingInteractiveCallbacks(true);
     }
   }
 
   async function hydrateSessionState(session: LiveSession, resetCursor = true): Promise<void> {
-    setActiveSession(session);
-    setSessions((prev) => mergeLiveSession(prev, session));
+    const normalized = normalizeSessionSummary(session);
+    setActiveSession(normalized);
+    setSessions((prev) => mergeLiveSession(prev, normalized));
     if (resetCursor) {
       lastSeq = null;
       subscribedEpoch = null;
@@ -755,6 +985,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       refreshPermissions(session.session_id, session.session_epoch),
       refreshMotionPreference(session.session_id),
     ]);
+    void refreshSubagents(session.session_id);
   }
 
   async function refreshMotionPreference(sessionId: string): Promise<void> {
@@ -844,24 +1075,68 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function refreshSessions(): Promise<void> {
+    const fetchGen = ++sessionsFetchGen;
     try {
-      const res = await rpc.call<{ data: SessionSummary[] }>("session.list", { limit: 50 });
-      const list = res.data ?? [];
+      const res = await rpc.call<{ data: SessionSummary[]; next_cursor?: string | null }>(
+        "session.list",
+        { limit: 50 },
+      );
+      if (fetchGen !== sessionsFetchGen) return;
+      const list = (res.data ?? []).map(normalizeSessionSummary);
+      setSessionsCursor(res.next_cursor ?? null);
       const cur = activeSession();
       if (cur) {
         const fresh = list.find((s) => s.session_id === cur.session_id);
+        const curUpdated = cur.updated_at_ms ?? cur.updated_at;
+        const freshUpdated = fresh?.updated_at_ms ?? fresh?.updated_at;
         if (
           fresh &&
           (fresh.name !== cur.name ||
             fresh.name_revision !== cur.name_revision ||
-            fresh.updated_at_ms !== cur.updated_at_ms)
+            freshUpdated !== curUpdated)
         ) {
-          setActiveSession((prev) => (prev ? { ...prev, ...fresh } : prev));
+          setActiveSession((prev) => (prev ? normalizeSessionSummary({ ...prev, ...fresh }) : prev));
         }
       }
       setSessions(mergeLiveSession(list, activeSession()));
     } catch {
       // Non-fatal
+    }
+  }
+
+  async function loadMoreSessions(): Promise<void> {
+    const cursor = sessionsCursor();
+    if (!cursor || loadingMoreSessions()) return;
+    const fetchGen = sessionsFetchGen;
+    setLoadingMoreSessions(true);
+    try {
+      const res = await rpc.call<{ data: SessionSummary[]; next_cursor?: string | null }>(
+        "session.list",
+        { limit: 50, cursor },
+      );
+      if (fetchGen !== sessionsFetchGen) return;
+      const more = (res.data ?? []).map(normalizeSessionSummary);
+      setSessionsCursor(res.next_cursor ?? null);
+      setSessions((prev) => {
+        const seen = new Set(prev.map((s) => s.session_id));
+        const merged = [...prev];
+        for (const item of more) {
+          if (!seen.has(item.session_id)) {
+            seen.add(item.session_id);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+    } catch (err) {
+      if (fetchGen !== sessionsFetchGen) return;
+      if (err instanceof RpcCallError && err.rpcCode === "stale_session") {
+        await refreshSessions();
+      } else {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    } finally {
+      setLoadingMoreSessions(false);
     }
   }
 
@@ -925,6 +1200,58 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  async function refreshSubagents(sessionId: string): Promise<void> {
+    const myGen = ++subagentsGeneration;
+    const myAttachGen = attachGeneration;
+    try {
+      const res = await rpc.call<{ data?: SubagentSummary[] }>("subagent.list", {
+        session_id: sessionId,
+        limit: 50,
+      });
+      if (
+        myGen !== subagentsGeneration ||
+        myAttachGen !== attachGeneration ||
+        activeSession()?.session_id !== sessionId
+      ) {
+        return;
+      }
+      setSubagents(Array.isArray(res?.data) ? res.data : []);
+    } catch {
+      if (
+        myGen === subagentsGeneration &&
+        myAttachGen === attachGeneration &&
+        activeSession()?.session_id === sessionId
+      ) {
+        setSubagents([]);
+      }
+    }
+  }
+
+  async function listWorkspaceFiles(dirPath?: string): Promise<string[]> {
+    const cwd = activeSession()?.cwd ?? hostStatus()?.cwd;
+    const target = dirPath
+      ? dirPath.startsWith("/")
+        ? dirPath
+        : cwd
+          ? `${cwd.replace(/\/+$/, "")}/${dirPath}`
+          : dirPath
+      : cwd;
+    if (!target) return [];
+    try {
+      const res = await rpc.call<{ data?: FsListEntry[] }>("fs.list", { path: target });
+      const entries = res?.data ?? [];
+      return entries
+        .filter((e) => !e.file_name.startsWith("."))
+        .sort((a, b) => Number(b.is_directory) - Number(a.is_directory) || a.file_name.localeCompare(b.file_name))
+        .map((e) => {
+          const base = dirPath ? `${dirPath.replace(/\/+$/, "")}/${e.file_name}` : e.file_name;
+          return e.is_directory ? `${base}/` : base;
+        });
+    } catch {
+      return [];
+    }
+  }
+
   function applyPermissionSnapshot(res: PermissionStateSnapshot): void {
     setPermission({
       preset: res.preset,
@@ -981,18 +1308,39 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  function clearTransientSessionUi(): void {
+    attachGeneration += 1;
+    subagentsGeneration += 1;
+    setTimeline([]);
+    setQueue([]);
+    setSubagents([]);
+    clearUiSurfaces(true);
+  }
+
+  function syncDraftText(text: string): void {
+    setEditorState((prev) => {
+      if ((prev?.text ?? "") === text && (prev !== null || text === "")) {
+        return prev;
+      }
+      return {
+        session_id: prev?.session_id ?? activeSession()?.session_id,
+        text,
+        cursor: Array.from(text).length,
+        shell_mode: prev?.shell_mode ?? false,
+        image_markers: prev?.image_markers ?? [],
+        attachments: prev?.attachments ?? [],
+        external_editor_running: prev?.external_editor_running ?? false,
+        revision: prev?.revision ?? 0,
+      };
+    });
+  }
+
   // Public actions
   async function createSession(opts?: { cwd?: string; name?: string }): Promise<void> {
     setSessionLoading(true);
     try {
       const s = await rpc.call<LiveSession>("session.create", opts ?? {});
-      setTimeline([]);
-      setQueue([]);
-      setWidgets([]);
-      setOverlay(null);
-      setStatusSegments((prev) => prev.filter((seg) => seg.keep));
-      setMarkdownPresentations({});
-      requestedPresentationKeys.clear();
+      clearTransientSessionUi();
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -1008,13 +1356,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     try {
       const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
       pendingTimelineTransition = true;
-      setTimeline([]);
-      setQueue([]);
-      setWidgets([]);
-      setOverlay(null);
-      setStatusSegments((prev) => prev.filter((seg) => seg.keep));
-      setMarkdownPresentations({});
-      requestedPresentationKeys.clear();
+      clearTransientSessionUi();
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -1031,13 +1373,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         session_id: sessionId,
         ...(beforeItemId ? { before_item_id: beforeItemId } : {}),
       });
-      setTimeline([]);
-      setQueue([]);
-      setWidgets([]);
-      setOverlay(null);
-      setStatusSegments((prev) => prev.filter((seg) => seg.keep));
-      setMarkdownPresentations({});
-      requestedPresentationKeys.clear();
+      clearTransientSessionUi();
       await hydrateSessionState(s, true);
       await refreshSessions();
     } catch (err) {
@@ -1056,30 +1392,75 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function deleteSession(sessionId: string): Promise<void> {
-    const wasActive = activeSession()?.session_id === sessionId;
-    await rpc.call("session.delete", { session_id: sessionId });
-    if (wasActive) {
-      setActiveSession(null);
-    }
-    await refreshSessions();
-    if (wasActive) {
-      const remaining = sessions();
-      if (remaining.length > 0) {
-        await switchSession(remaining[0]!.session_id);
-      } else {
-        await createSession();
+    try {
+      const wasActive = activeSession()?.session_id === sessionId;
+      await rpc.call("session.delete", { session_id: sessionId });
+      if (wasActive) {
+        setActiveSession(null);
       }
+      await refreshSessions();
+      if (wasActive) {
+        const remaining = sessions();
+        if (remaining.length > 0) {
+          await switchSession(remaining[0]!.session_id);
+        } else {
+          await createSession();
+        }
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   }
 
-  async function sendPrompt(text: string, mode: "prompt" | "steer" = "prompt"): Promise<void> {
+  function buildPromptInput(
+    text: string,
+    attachments?: ComposerAttachment[],
+  ): string | Array<Record<string, unknown>> {
+    if (!attachments || attachments.length === 0) {
+      return text;
+    }
+    const parts: Array<Record<string, unknown>> = [];
+    if (text) {
+      parts.push({ type: "text", text });
+    }
+    for (const att of attachments) {
+      if (att.kind === "image" && att.data) {
+        parts.push({
+          type: "image",
+          mime: att.mime,
+          data: att.data,
+          ...(att.path ? { path: att.path } : {}),
+        });
+      } else if (att.path) {
+        parts.push({
+          type: "file",
+          path: att.path,
+          name: att.name,
+          ...(att.mime ? { mime: att.mime } : {}),
+        });
+      } else if (att.textContent !== undefined) {
+        parts.push({
+          type: "text",
+          text: `\n<attached_file name="${att.name}">\n${att.textContent}\n</attached_file>`,
+        });
+      }
+    }
+    return parts.length > 0 ? parts : text;
+  }
+
+  async function sendPrompt(
+    text: string,
+    mode: "prompt" | "steer" = "prompt",
+    attachments?: ComposerAttachment[],
+  ): Promise<void> {
     const s = activeSession();
     if (!s) throw new Error("No active session");
     const trimmed = text.trim();
-    if (!trimmed) return;
+    const hasAttachments = Boolean(attachments && attachments.length > 0);
+    if (!trimmed && !hasAttachments) return;
 
     try {
-      if (trimmed.startsWith("/") && mode === "prompt") {
+      if (trimmed.startsWith("/") && mode === "prompt" && !hasAttachments) {
         const res = await rpc.call<{ result?: unknown }>("commands.run", {
           line: trimmed,
           session_id: s.session_id,
@@ -1097,12 +1478,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         typeof crypto !== "undefined" && "randomUUID" in crypto
           ? crypto.randomUUID()
           : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const input = buildPromptInput(trimmed, attachments);
 
       if (mode === "steer" && busy()) {
         await rpc.call("agent.steer", {
           session_id: s.session_id,
           expected_epoch: s.session_epoch,
-          input: trimmed,
+          input,
           request_id: requestId,
           source: "web",
         });
@@ -1112,7 +1494,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       await rpc.call("agent.prompt", {
         session_id: s.session_id,
         expected_epoch: s.session_epoch,
-        input: trimmed,
+        input,
         request_id: requestId,
         source: "web",
       });
@@ -1144,46 +1526,87 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     });
   }
 
-  async function selectModel(ref: string): Promise<void> {
+  async function updateQueuedInput(
+    inputId: string,
+    opts: { text?: string; lane?: "steer" | "follow_up" },
+  ): Promise<void> {
     const s = activeSession();
     if (!s) return;
-    const model = await rpc.call<ModelInfo>("llm.set_model", {
-      session_id: s.session_id,
-      expected_epoch: s.session_epoch,
-      ref,
-      target: "global",
-      save: true,
-    });
-    setCurrentModel(model);
-    await refreshAgentState(s.session_id);
-    await refreshUsage(s.session_id);
+    try {
+      const updated = await rpc.call<QueuedInput>("agent.update_queued", {
+        session_id: s.session_id,
+        input_id: inputId,
+        ...(opts.text !== undefined ? { input: opts.text } : {}),
+        ...(opts.lane ? { lane: opts.lane } : {}),
+      });
+      if (updated?.input_id ?? updated?.id) {
+        setQueue((prev) =>
+          prev.map((q) => ((q.input_id ?? q.id) === inputId ? { ...q, ...updated } : q)),
+        );
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      throw err;
+    }
   }
 
-  async function selectEffort(effort: string): Promise<void> {
+  async function selectModel(ref: string, target: ModelTargetScope = "global"): Promise<void> {
     const s = activeSession();
     if (!s) return;
-    await rpc.call("llm.set_effort", {
-      session_id: s.session_id,
-      expected_epoch: s.session_epoch,
-      effort,
-      target: "global",
-      save: true,
-    });
-    setCurrentEffort(effort);
+    try {
+      const model = await rpc.call<ModelInfo>("llm.set_model", {
+        session_id: s.session_id,
+        expected_epoch: s.session_epoch,
+        ref,
+        target,
+        save: target === "global",
+      });
+      setModelScope(target);
+      setCurrentModel(model);
+      await refreshAgentState(s.session_id);
+      await refreshUsage(s.session_id);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      throw err;
+    }
+  }
+
+  async function selectEffort(effort: string, target: ModelTargetScope = "global"): Promise<void> {
+    const s = activeSession();
+    if (!s) return;
+    try {
+      await rpc.call("llm.set_effort", {
+        session_id: s.session_id,
+        expected_epoch: s.session_epoch,
+        effort,
+        target,
+        save: target === "global",
+      });
+      setEffortScope(target);
+      setCurrentEffort(effort);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      throw err;
+    }
   }
 
   async function selectPermissionPreset(preset: string): Promise<void> {
     const s = activeSession();
     if (!s) throw new Error("No active session");
-    const res = await rpc.call<PermissionStateSnapshot>("permissions.set", {
-      session_id: s.session_id,
-      expected_epoch: s.session_epoch,
-      name: preset,
-      confirm: true,
-    });
-    if (res && typeof res.preset === "string") {
-      hasLivePermission = true;
-      applyPermissionSnapshot(res);
+    try {
+      const res = await rpc.call<PermissionStateSnapshot>("permissions.set", {
+        session_id: s.session_id,
+        expected_epoch: s.session_epoch,
+        name: preset,
+        confirm: true,
+      });
+      if (res && typeof res.preset === "string") {
+        hasLivePermission = true;
+        applyPermissionSnapshot(res);
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      throw err;
     }
   }
 
@@ -1332,6 +1755,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     rpc,
     connectionState,
     connectionDetail,
+    serverInfo,
+    protocolVersion,
+    lastKnownProtocolVersion,
     capabilities,
     sessions,
     activeSession,
@@ -1341,9 +1767,12 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     busy,
     activeTurnId,
     queue,
+    subagents,
     models,
     currentModel,
     currentEffort,
+    modelScope,
+    effortScope,
     usage,
     commands,
     permission,
@@ -1351,22 +1780,47 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     hostStatus,
     theme,
     workingLabel,
+    workingDetail,
     widgets,
     statusSegments,
     overlay,
+    editorState,
+    editorHint,
+    editorConfig,
+    flags,
+    keymapRevision,
+    lastKeymapChange,
+    hasMoreSessions,
+    loadingMoreSessions,
     uiResponder,
     viewport,
     markdownPresentations,
     pendingApprovals,
     pendingDialogs,
     toasts,
+    notify: pushToast,
     dismissToast,
     start: () => rpc.start(),
-    stop: () => rpc.stop(),
+    stop: () => {
+      attachGeneration += 1;
+      subagentsGeneration += 1;
+      sessionsFetchGen += 1;
+      rpc.stop();
+      setProtocolVersion(null);
+      setLastKnownProtocolVersion(null);
+      setUiResponder(false);
+      setSessionsCursor(null);
+      setSubagents([]);
+      clearUiSurfaces(false);
+      clearPendingInteractiveCallbacks(false);
+    },
     reconnect: () => rpc.reconnect(),
     probeOrReconnect: () => rpc.probeOrReconnect(),
     setNetworkAvailable: (ok: boolean) => rpc.setNetworkAvailable(ok),
     refreshSessions,
+    refreshSubagents,
+    listWorkspaceFiles,
+    loadMoreSessions,
     createSession,
     switchSession,
     forkSession,
@@ -1375,6 +1829,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     sendPrompt,
     cancelTurn,
     deleteQueuedInput,
+    updateQueuedInput,
     selectModel,
     selectEffort,
     selectPermissionPreset,
@@ -1387,6 +1842,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     callKeymap,
     requestMarkdownPresentation,
     applyShellSnapshot,
+    syncDraftText,
   };
 }
 

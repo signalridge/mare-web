@@ -25,8 +25,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           src=$(git rev-parse HEAD)
+          bun run build:manifest --source-commit "$src" --release-tag "v$VERSION"
+          bun run verify:manifest
           git switch -C release
-          git add -f plugins/web-ui/dist
+          git add -f plugins/web-ui/dist plugins/web-ui/web-build.json
           git commit -m "release v$VERSION (built from $src)"
           git tag "v$VERSION"
           git push -f origin release "v$VERSION"

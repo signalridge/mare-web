@@ -144,7 +144,9 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
     if (decos.length > 0) decls.push(`text-decoration: ${decos.join(" ")};`);
 
     if (decls.length > 0) {
-      rules.push(`.${sanitizeHlClassName(name)} { ${decls.join(" ")} }`);
+      rules.push(
+        `:where(:root[data-mare-appearance="${appearance}"]) .${sanitizeHlClassName(name)} { ${decls.join(" ")} }`,
+      );
     }
   }
 
@@ -156,63 +158,63 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
   const accentOk =
     styleOklch("MareAccent", "fg") ??
     styleOklch("MareTitle", "fg") ??
-    (isLight ? "oklch(0.51 0.19 266)" : "oklch(0.75 0.14 275)");
+    (isLight ? "oklch(0.49 0.16 212)" : "oklch(0.74 0.145 205)");
   const codeBgOk =
     styleOklch("MareCodeBlock", "bg") ??
-    (isLight ? "oklch(0.935 0.006 264)" : "oklch(0.20 0.02 276)");
+    (isLight ? "oklch(0.958 0.006 250)" : "oklch(0.145 0.014 252)");
   const fgOk =
     styleOklch("MareText", "fg") ??
-    (isLight ? "oklch(0.32 0.025 268)" : "oklch(0.89 0.025 274)");
+    (isLight ? "oklch(0.21 0.018 252)" : "oklch(0.92 0.012 248)");
+  const bgApp = isLight
+    ? `color-mix(in oklch, ${codeBgOk} 28%, oklch(0.985 0.003 250))`
+    : `color-mix(in oklch, ${codeBgOk} 82%, oklch(0.16 0.014 252))`;
+  const bgSurface = isLight
+    ? `oklch(0.998 0.002 250)`
+    : `color-mix(in oklch, ${bgApp} 92%, white)`;
+  const bgElevated = isLight
+    ? `color-mix(in oklch, ${codeBgOk} 54%, white)`
+    : `color-mix(in oklch, ${bgApp} 84%, white)`;
+  const bgHover = isLight
+    ? `color-mix(in oklch, ${codeBgOk} 76%, white)`
+    : `color-mix(in oklch, ${bgApp} 76%, white)`;
+
   const mutedOk =
     styleOklch("MareMuted", "fg") ??
-    `color-mix(in oklch, ${fgOk} 70%, transparent)`;
+    `color-mix(in oklch, ${fgOk} 76%, ${bgApp})`;
   const dimOk =
     styleOklch("MareDim", "fg") ??
-    `color-mix(in oklch, ${fgOk} 48%, transparent)`;
+    `color-mix(in oklch, ${fgOk} 62%, ${bgApp})`;
   const borderSeedOk =
     styleOklch("MareBorder", "fg") ??
-    `color-mix(in oklch, ${fgOk} 25%, transparent)`;
+    `color-mix(in oklch, ${fgOk} 26%, ${bgApp})`;
   const selectionOk =
     styleOklch("MareUserMessage", "bg") ??
     styleOklch("MareSelection", "bg") ??
-    `color-mix(in oklch, ${accentOk} ${isLight ? "18%" : "22%"}, ${codeBgOk})`;
+    `color-mix(in oklch, ${accentOk} ${isLight ? "14%" : "18%"}, ${codeBgOk})`;
   const onColorOk =
     styleOklch("MareModeReadOnly", "fg") ??
-    (isLight ? "oklch(0.99 0 0)" : "oklch(0.20 0.02 270)");
+    (isLight ? "oklch(0.99 0.002 250)" : "oklch(0.15 0.02 220)");
   const successOk =
     styleOklch("MareSuccess", "fg") ??
-    (isLight ? "oklch(0.54 0.14 155)" : "oklch(0.82 0.11 155)");
+    (isLight ? "oklch(0.47 0.14 156)" : "oklch(0.78 0.135 156)");
   const warningOk =
     styleOklch("MareWarning", "fg") ??
-    (isLight ? "oklch(0.60 0.14 82)" : "oklch(0.86 0.11 85)");
+    (isLight ? "oklch(0.56 0.15 72)" : "oklch(0.83 0.13 78)");
   const dangerOk =
     styleOklch("MareError", "fg") ??
-    (isLight ? "oklch(0.55 0.19 10)" : "oklch(0.74 0.16 5)");
+    (isLight ? "oklch(0.52 0.19 18)" : "oklch(0.71 0.175 18)");
   const infoOk =
     styleOklch("MareInfo", "fg") ??
     styleOklch("MareLink", "fg") ??
-    accentOk;
+    (isLight ? "oklch(0.50 0.14 232)" : "oklch(0.76 0.115 225)");
   const diffAddBgOk =
-    styleOklch("MareDiffAdd", "bg") ?? `color-mix(in oklch, ${successOk} 16%, transparent)`;
+    styleOklch("MareDiffAdd", "bg") ?? `color-mix(in oklch, ${successOk} 15%, transparent)`;
   const diffAddFgOk = styleOklch("MareDiffAddText", "fg") ?? successOk;
   const diffDelBgOk =
-    styleOklch("MareDiffDelete", "bg") ?? `color-mix(in oklch, ${dangerOk} 16%, transparent)`;
+    styleOklch("MareDiffDelete", "bg") ?? `color-mix(in oklch, ${dangerOk} 15%, transparent)`;
   const diffDelFgOk = styleOklch("MareDiffDeleteText", "fg") ?? dangerOk;
 
-  const bgApp = isLight
-    ? `color-mix(in oklch, ${codeBgOk} 34%, oklch(0.994 0.002 264))`
-    : `color-mix(in oklch, ${codeBgOk} 86%, oklch(0.11 0.012 272))`;
-  const bgSurface = isLight
-    ? `oklch(0.996 0.002 264)`
-    : `color-mix(in oklch, ${bgApp} 90%, white)`;
-  const bgElevated = isLight
-    ? `color-mix(in oklch, ${codeBgOk} 54%, white)`
-    : `color-mix(in oklch, ${bgApp} 82%, white)`;
-  const bgHover = isLight
-    ? `color-mix(in oklch, ${codeBgOk} 76%, white)`
-    : `color-mix(in oklch, ${bgApp} 74%, white)`;
-
-  vars.push(
+  const appTokens = [
     `  --bg-app: ${bgApp};`,
     `  --bg-surface: ${bgSurface};`,
     `  --bg-elevated: ${bgElevated};`,
@@ -238,9 +240,9 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
     `  --diff-del-bg: ${diffDelBgOk};`,
     `  --diff-del-text: ${diffDelFgOk};`,
     `  --user-bg: color-mix(in oklch, ${selectionOk} ${isLight ? "42%" : "55%"}, ${bgSurface});`,
-  );
+  ];
 
-  return `:root {\n${vars.join("\n")}\n}\n${rules.join("\n")}\n`;
+  return `:where(:root[data-mare-appearance="${appearance}"]) {\n${vars.join("\n")}\n${appTokens.join("\n")}\n}\n${rules.join("\n")}\n`;
 }
 
 /**
@@ -250,11 +252,13 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
 export function applyThemeToDocument(
   theme: ThemeSnapshot | null | undefined,
   doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+  appearanceOverride?: ThemeAppearance | null,
 ): void {
   if (!doc || !theme) return;
-  const appearance = resolveThemeAppearance(theme);
-  doc.documentElement.dataset.mareAppearance = appearance;
-  doc.documentElement.style.colorScheme = appearance;
+  const themeAppearance = resolveThemeAppearance(theme);
+  const effectiveAppearance = appearanceOverride ?? themeAppearance;
+  doc.documentElement.dataset.mareAppearance = effectiveAppearance;
+  doc.documentElement.style.colorScheme = effectiveAppearance;
 
   let tag = doc.getElementById(STYLE_TAG_ID) as HTMLStyleElement | null;
   if (!tag) {
@@ -262,7 +266,7 @@ export function applyThemeToDocument(
     tag.id = STYLE_TAG_ID;
     doc.head?.appendChild(tag);
   }
-  const key = `${theme.revision}:${appearance}:${theme.active ?? ""}`;
+  const key = `${theme.revision}:${themeAppearance}:${theme.active ?? ""}`;
   if (tag.dataset.themeKey === key && tag.textContent) return;
   tag.dataset.themeKey = key;
   tag.textContent = buildThemeStylesheet(theme);
@@ -273,12 +277,18 @@ const ThemeAppearanceContext = createContext<Accessor<ThemeAppearance>>(defaultA
 
 export function MareThemeProvider(props: {
   theme: ThemeSnapshot | null | undefined;
+  appearanceOverride?: ThemeAppearance | null;
   children: JSX.Element;
 }) {
-  const appearance = createMemo(() => resolveThemeAppearance(props.theme));
+  const appearance = createMemo<ThemeAppearance>(
+    () => props.appearanceOverride ?? resolveThemeAppearance(props.theme),
+  );
   createEffect(() => {
     if (props.theme) {
-      applyThemeToDocument(props.theme);
+      applyThemeToDocument(props.theme, undefined, props.appearanceOverride);
+    } else if (props.appearanceOverride && typeof document !== "undefined") {
+      document.documentElement.dataset.mareAppearance = props.appearanceOverride;
+      document.documentElement.style.colorScheme = props.appearanceOverride;
     }
   });
   return (

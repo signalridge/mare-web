@@ -1,5 +1,6 @@
 import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
 import { For, Show, type JSX } from "solid-js";
+import { countDiffLines } from "../../lib/utils";
 import type { ToolCallView } from "../../state/timeline";
 import { DiffView, type DiffViewProps } from "../DiffView";
 import { CodeBlock, isSafeHref, Markdown } from "../Markdown";
@@ -133,7 +134,7 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
                   >
                     {label}
                   </span>
-                  <span class="rich-chip">{status.replace("_", " ")}</span>
+                  <span class="tool-meta-inline">{status.replace("_", " ")}</span>
                 </li>
               );
             }}
@@ -159,7 +160,7 @@ export function PlanToolView(props: { tool: ToolCallView }): JSX.Element | null 
     <div class="rich-tool-panel" data-rich-tool="plan">
       <div class="rich-tool-header">
         <span class="font-medium text-foreground">Implementation plan</span>
-        <span class={`rich-chip ${props.tool.isError ? "text-destructive" : "text-success"}`}>
+        <span class={`tool-meta-inline ${props.tool.isError ? "text-destructive" : "text-success"}`}>
           {props.tool.isError ? "Needs revision" : props.tool.status}
         </span>
       </div>
@@ -200,7 +201,7 @@ export function GoalToolView(props: { tool: ToolCallView }): JSX.Element | null 
     <div class="rich-tool-panel" data-rich-tool="goal">
       <div class="rich-tool-header">
         <span class="font-medium text-foreground">{objective || "Active goal"}</span>
-        <span class="rich-chip">{status}</span>
+        <span class="tool-meta-inline">{status}</span>
       </div>
       <div class="flex flex-wrap gap-3 text-[13px] text-muted-foreground tabular-nums">
         <Show when={usedTokens !== undefined || budgetTokens !== undefined}>
@@ -249,7 +250,7 @@ export function AskUserQuestionView(props: { tool: ToolCallView }): JSX.Element 
               <div class="flex items-center justify-between gap-2">
                 <span class="font-medium text-foreground">{String(q.question ?? "")}</span>
                 <Show when={typeof q.header === "string"}>
-                  <span class="rich-chip">{String(q.header)}</span>
+                  <span class="tool-meta-inline">{String(q.header)}</span>
                 </Show>
               </div>
               <Show when={formatted}>
@@ -287,7 +288,7 @@ export function MermaidToolView(props: { tool: ToolCallView }): JSX.Element | nu
         </For>
       </Show>
       <Show when={source}>
-        <MermaidDiagram source={source} />
+        <MermaidDiagram source={source} streaming={props.tool.status === "running"} />
       </Show>
     </div>
   );
@@ -324,7 +325,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
                   <span class="text-[13px] text-muted-foreground truncate flex-1">
                     {String(r.cwd ?? r.command ?? "")}
                   </span>
-                  <span class="rich-chip">{String(r.status ?? r.state ?? "live")}</span>
+                  <span class="tool-meta-inline">{String(r.status ?? r.state ?? "live")}</span>
                 </li>
               )}
             </For>
@@ -367,15 +368,15 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
             {cmd || props.tool.name}
           </span>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0 tabular-nums">
+        <div class="flex items-center gap-2 shrink-0 tabular-nums">
           <Show when={sid}>
-            <span class="rich-chip">{sid!.slice(0, 10)}</span>
+            <span class="tool-meta-inline">{sid!.slice(0, 10)}</span>
           </Show>
           <Show when={waitReason}>
-            <span class="rich-chip">{waitReason}</span>
+            <span class="tool-meta-inline">{waitReason}</span>
           </Show>
           <Show when={exitCode !== undefined}>
-            <span class={`rich-chip ${exitCode === 0 ? "text-success" : "text-destructive"}`}>
+            <span class={`tool-meta-inline ${exitCode === 0 ? "text-success" : "text-destructive"}`}>
               exit {exitCode}
             </span>
           </Show>
@@ -402,7 +403,7 @@ export function CodemodeToolView(props: { tool: ToolCallView }): JSX.Element | n
       <Show when={cellId}>
         <div class="rich-tool-header">
           <span class="font-mono text-[13px] text-muted-foreground">cell {cellId}</span>
-          <span class="rich-chip">{props.tool.status}</span>
+          <span class="tool-meta-inline">{props.tool.status}</span>
         </div>
       </Show>
       <Show when={input}>
@@ -434,7 +435,7 @@ export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | n
               <span class="text-[13px] text-muted-foreground flex-1 truncate">
                 {String(a.model ?? "")}
               </span>
-              <span class="rich-chip">{String(a.status ?? "unknown")}</span>
+              <span class="tool-meta-inline">{String(a.status ?? "unknown")}</span>
             </div>
           )}
         </For>
@@ -457,7 +458,7 @@ export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | n
       <div class="rich-tool-header">
         <div class="flex items-center gap-2">
           <Show when={role}>
-            <span class="rich-chip text-primary">{role}</span>
+            <span class="tool-meta-inline text-primary">{role}</span>
           </Show>
           <Show when={typeof payload?.subagent_id === "string"}>
             <span class="font-mono text-[13px] text-dim-foreground">
@@ -465,7 +466,7 @@ export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | n
             </span>
           </Show>
         </div>
-        <span class="rich-chip">{String(payload?.status ?? props.tool.status)}</span>
+        <span class="tool-meta-inline">{String(payload?.status ?? props.tool.status)}</span>
       </div>
       <Show when={prompt}>
         <div class="text-[13px] text-muted-foreground">Prompt: {prompt}</div>
@@ -494,8 +495,8 @@ export function WebToolView(props: { tool: ToolCallView }): JSX.Element | null {
   return (
     <div class="rich-tool-panel" data-rich-tool="web">
       <Show when={queries.length > 0}>
-        <div class="flex flex-wrap gap-1.5">
-          <For each={queries}>{(q) => <span class="rich-chip">“{q}”</span>}</For>
+        <div class="flex flex-wrap gap-2">
+          <For each={queries}>{(q) => <span class="tool-meta-inline">“{q}”</span>}</For>
         </div>
       </Show>
       <Show when={targetUrl}>
@@ -511,7 +512,7 @@ export function WebToolView(props: { tool: ToolCallView }): JSX.Element | null {
             )}
           </Show>
           <Show when={typeof payload?.status === "number"}>
-            <span class="rich-chip tabular-nums">HTTP {String(payload!.status)}</span>
+            <span class="tool-meta-inline tabular-nums">HTTP {String(payload!.status)}</span>
           </Show>
         </div>
       </Show>
@@ -572,7 +573,9 @@ export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Elemen
           {query ? `Query: “${query}”` : props.tool.name}
         </span>
         <Show when={hits}>
-          <span class="rich-chip tabular-nums">{hits!.length} matches</span>
+          <span class="tool-meta-inline tabular-nums">
+            {hits!.length} {hits!.length === 1 ? "match" : "matches"}
+          </span>
         </Show>
       </div>
       <Show
@@ -614,7 +617,7 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
         <div class="rich-tool-header">
           <span class="font-medium text-foreground">Action: {String(props.tool.arguments!.action)}</span>
           <Show when={typeof props.tool.arguments?.branch === "string"}>
-            <span class="rich-chip font-mono">{String(props.tool.arguments!.branch)}</span>
+            <span class="tool-meta-inline font-mono">{String(props.tool.arguments!.branch)}</span>
           </Show>
         </div>
       </Show>
@@ -633,7 +636,7 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
                   {String(w.path ?? "")}
                 </span>
                 <Show when={w.dirty}>
-                  <span class="rich-chip text-warning">dirty</span>
+                  <span class="tool-meta-inline text-warning">dirty</span>
                 </Show>
               </li>
             )}
@@ -668,7 +671,7 @@ export function PeersToolView(props: { tool: ToolCallView }): JSX.Element | null
                 <span class="text-[13px] text-muted-foreground truncate flex-1">
                   {String(p.cwd ?? "")}
                 </span>
-                <span class="rich-chip">{String(p.status ?? p.state ?? "online")}</span>
+                <span class="tool-meta-inline">{String(p.status ?? p.state ?? "online")}</span>
               </li>
             )}
           </For>
@@ -699,7 +702,7 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
             <div class="flex items-center justify-between gap-2">
               <span class="font-medium text-foreground">{String(t().title ?? "Scheduled job")}</span>
               <Show when={typeof t().active === "boolean"}>
-                <span class={`rich-chip ${t().active ? "text-success" : "text-dim-foreground"}`}>
+                <span class={`tool-meta-inline ${t().active ? "text-success" : "text-dim-foreground"}`}>
                   {t().active ? "active" : "paused"}
                 </span>
               </Show>
@@ -720,7 +723,7 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
                 <span class="font-medium text-foreground truncate flex-1">
                   {String(t.title ?? t.id ?? "task")}
                 </span>
-                <span class="rich-chip">{t.active === false ? "paused" : "active"}</span>
+                <span class="tool-meta-inline">{t.active === false ? "paused" : "active"}</span>
               </li>
             )}
           </For>
@@ -731,23 +734,6 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
       </Show>
     </div>
   );
-}
-
-function countUnifiedStats(diff: DiffViewProps | null): { adds: number; dels: number } | null {
-  if (!diff) return null;
-  if (diff.unified) {
-    let adds = 0;
-    let dels = 0;
-    for (const line of diff.unified.split("\n")) {
-      if (line.startsWith("--- ") || line.startsWith("+++ ")) continue;
-      if (line.startsWith("+")) adds++;
-      else if (line.startsWith("-")) dels++;
-    }
-    return { adds, dels };
-  }
-  const oldLines = diff.oldText ? diff.oldText.split("\n").length : 0;
-  const newLines = diff.newText ? diff.newText.split("\n").length : 0;
-  return { adds: newLines, dels: oldLines };
 }
 
 function compactDisplayPath(path: string | undefined): string {
@@ -780,7 +766,7 @@ export function FileToolView(props: {
   if (isWrite && contentArg === undefined && !diffData && !rawOut) return null;
   if (isEdit && !diffData && !rawOut) return null;
 
-  const diffStats = countUnifiedStats(diffData);
+  const diffStats = diffData ? countDiffLines(diffData) : null;
   const writeLineCount =
     contentArg !== undefined
       ? contentArg.replace(/\n$/, "").split("\n").filter((l, i, arr) => l !== "" || i < arr.length - 1 || arr.length > 1).length
@@ -797,10 +783,10 @@ export function FileToolView(props: {
             <span class="truncate">{compactDisplayPath(path)}</span>
           </span>
           <Show when={lang !== "text"}>
-            <span class="rich-chip font-mono">{lang}</span>
+            <span class="tool-meta-inline">{lang}</span>
           </Show>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0 tabular-nums">
+        <div class="flex items-center gap-2 shrink-0 tabular-nums">
           <Show when={isWrite && writeLineCount !== undefined && !diffStats}>
             <span class="file-stat-add">+{writeLineCount}</span>
           </Show>
@@ -826,10 +812,10 @@ export function FileToolView(props: {
         <CodeBlock code={rawOut} lang={lang} />
       </Show>
       <Show when={diffData && !(isWrite && contentArg !== undefined)}>
-        <DiffView {...diffData!} />
+        <DiffView {...diffData!} hideHeader />
       </Show>
       <Show when={rawOut && (isWrite || isEdit)}>
-        <div class="px-3 py-1.5 text-[12.5px] text-muted-foreground border-t border-border/70">
+        <div class="px-3 py-1.5 text-[13px] text-muted-foreground border-t border-border">
           {rawOut}
         </div>
       </Show>
@@ -847,7 +833,7 @@ export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null
       <div class="rich-tool-header">
         <code class="font-mono text-[13px] text-primary">{handle || "spill"}</code>
         <Show when={props.tool.arguments?.offset !== undefined}>
-          <span class="rich-chip tabular-nums">
+          <span class="tool-meta-inline tabular-nums">
             offset {String(props.tool.arguments!.offset)} · limit {String(props.tool.arguments!.limit ?? "")}
           </span>
         </Show>

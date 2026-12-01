@@ -109,8 +109,12 @@ export function ToolCard(props: {
           <ToolTypeIcon name={props.tool.name} />
           <span class="collapsible-title">{presenter().summarize(props.tool)}</span>
         </span>
-        <span class="inline-flex items-center gap-1.5 text-[12.5px] text-dim-foreground tabular-nums shrink-0">
-          <span>{props.tool.status}</span>
+        <span class="inline-flex items-center gap-1.5 text-[13px] text-dim-foreground tabular-nums shrink-0">
+          <span>
+            {props.tool.resultStatus === "persist-failed" || props.tool.resultStatus === "persist_failed"
+              ? "persist failed"
+              : props.tool.status}
+          </span>
           {open() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </span>
       </AppCollapsibleTrigger>

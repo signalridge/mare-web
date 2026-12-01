@@ -124,18 +124,20 @@ function messageToBlocks(msg: WireMessage): AssistantBlock[] {
   const blocks: AssistantBlock[] = [];
   for (const b of msg.content ?? []) {
     if (!b || typeof b !== "object") continue;
-    if (b.type === "reasoning" && typeof b.text === "string") {
-      blocks.push({ type: "reasoning", text: b.text, byteOffset: utf8ByteLength(b.text) });
+    if ((b.type === "reasoning" || b.type === "thinking") && typeof (b.text ?? b.reasoning) === "string") {
+      const text = (b.text ?? b.reasoning) as string;
+      blocks.push({ type: "reasoning", text, byteOffset: utf8ByteLength(text) });
     } else if (b.type === "text" && typeof b.text === "string") {
       blocks.push({ type: "text", text: b.text, byteOffset: utf8ByteLength(b.text) });
-    } else if (b.type === "tool_call" && typeof b.id === "string" && typeof b.name === "string") {
+    } else if (b.type === "tool_call" && typeof (b.id ?? b.call_id) === "string" && typeof b.name === "string") {
+      const cid = (b.id ?? b.call_id) as string;
       const args = (b.arguments && typeof b.arguments === "object" ? b.arguments : {}) as Record<
         string,
         unknown
       >;
       blocks.push({
         type: "tool_call",
-        toolCallId: b.id,
+        toolCallId: cid,
         name: b.name,
         argumentsText: JSON.stringify(args),
         arguments: args,
@@ -151,7 +153,7 @@ function messageToBlocks(msg: WireMessage): AssistantBlock[] {
 function findToolCallMatch(
   entries: TimelineEntry[],
   toolCallId: string,
-): { entryIndex: number; tool: ToolCallView } | undefined {
+): { entryIndex: number; blockIndex?: number; tool: ToolCallView } | undefined {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
     if (entry.kind === "tool_call" && entry.tool.toolCallId === toolCallId) {
@@ -161,7 +163,7 @@ function findToolCallMatch(
       for (let j = entry.blocks.length - 1; j >= 0; j--) {
         const blk = entry.blocks[j]!;
         if (blk.type === "tool_call" && blk.toolCallId === toolCallId) {
-          return { entryIndex: i, tool: blk };
+          return { entryIndex: i, blockIndex: j, tool: blk };
         }
       }
     }
@@ -173,13 +175,9 @@ function findToolCall(entries: TimelineEntry[], toolCallId: string): ToolCallVie
   return findToolCallMatch(entries, toolCallId)?.tool;
 }
 
-function findToolCallEntryIndex(entries: TimelineEntry[], toolCallId: string): number {
-  return findToolCallMatch(entries, toolCallId)?.entryIndex ?? -1;
-}
-
 function cloneTimelineEntry(e: TimelineEntry): TimelineEntry {
   if (e.kind === "assistant") {
-    return { ...e, blocks: e.blocks.map((b) => ({ ...b })) };
+    return { ...e, blocks: e.blocks.slice() };
   }
   if (e.kind === "tool_call") {
     return { ...e, tool: { ...e.tool } };
@@ -189,7 +187,8 @@ function cloneTimelineEntry(e: TimelineEntry): TimelineEntry {
 
 /**
  * Copy-on-write wrapper around `applyTimelineEvent` so streaming deltas clone only the
- * single mutated entry rather than all O(N) entries in long sessions.
+ * single mutated entry (and only the single mutated block inside an assistant entry)
+ * rather than cloning all entries or untouched sibling blocks.
  */
 export function applyTimelineEventImmutable(
   entries: TimelineEntry[],
@@ -199,31 +198,76 @@ export function applyTimelineEventImmutable(
   const data = ev.data ?? {};
   const itemId = typeof data.item_id === "string" ? data.item_id : "";
   const cloned = new Set<number>();
-  const ensureCloned = (idx: number) => {
-    if (idx >= 0 && idx < next.length && !cloned.has(idx)) {
+  const ensureCloned = (idx: number, blockIndex?: number) => {
+    if (idx < 0 || idx >= next.length) return;
+    if (!cloned.has(idx)) {
       cloned.add(idx);
       next[idx] = cloneTimelineEntry(next[idx]!);
+    }
+    if (blockIndex !== undefined) {
+      const entry = next[idx];
+      if (entry?.kind === "assistant" && entry.blocks[blockIndex]) {
+        entry.blocks[blockIndex] = { ...entry.blocks[blockIndex]! };
+      }
     }
   };
 
   if (itemId) {
     for (let i = next.length - 1; i >= 0; i--) {
-      if (next[i]!.id === itemId) {
-        ensureCloned(i);
+      const entry = next[i]!;
+      if (entry.id === itemId) {
+        let blockIdx: number | undefined;
+        if (ev.type === "item/delta" && entry.kind === "assistant") {
+          const kind = typeof data.kind === "string" ? data.kind : "text";
+          if (kind === "text" || kind === "reasoning" || kind === "thinking") {
+            const blockKind = kind === "text" ? "text" : "reasoning";
+            for (let j = entry.blocks.length - 1; j >= 0; j--) {
+              if (entry.blocks[j]!.type === blockKind) {
+                blockIdx = j;
+                break;
+              }
+            }
+          } else if (kind === "tool_arguments") {
+            const deltaCid =
+              typeof data.tool_call_id === "string"
+                ? data.tool_call_id
+                : typeof data.call_id === "string"
+                  ? data.call_id
+                  : "";
+            if (deltaCid) {
+              const foundIdx = entry.blocks.findIndex(
+                (b) => b.type === "tool_call" && b.toolCallId === deltaCid,
+              );
+              if (foundIdx >= 0) blockIdx = foundIdx;
+            }
+          }
+        }
+        ensureCloned(i, blockIdx);
         break;
       }
     }
   }
+  const itemObj = data.item as SessionItem | undefined;
   const cid =
     typeof data.tool_call_id === "string"
       ? data.tool_call_id
-      : (data.item as SessionItem | undefined)?.tool_call_id;
-  if (typeof cid === "string" && cid) {
-    ensureCloned(findToolCallEntryIndex(next, cid));
-  } else if (ev.type === "item/delta" && data.kind === "tool_output" && itemId) {
-    ensureCloned(findToolCallEntryIndex(next, itemId));
+      : typeof data.call_id === "string"
+        ? data.call_id
+        : (itemObj?.tool_call_id ?? itemObj?.call_id);
+  const effectiveCid =
+    typeof cid === "string" && cid
+      ? cid
+      : (ev.type === "item/delta" && data.kind === "tool_output" && itemId) ||
+          ((ev.type === "item/started" || ev.type === "item/completed") &&
+            itemObj?.type === "tool_call" &&
+            itemId)
+        ? itemId
+        : undefined;
+  if (effectiveCid) {
+    const match = findToolCallMatch(next, effectiveCid);
+    if (match) ensureCloned(match.entryIndex, match.blockIndex);
   }
-  if (ev.type === "item/started" && (data.item as SessionItem | undefined)?.type === "tool_call") {
+  if (ev.type === "item/started" && itemObj?.type === "tool_call") {
     for (let i = next.length - 1; i >= 0; i--) {
       if (next[i]!.kind === "assistant") {
         ensureCloned(i);
@@ -232,10 +276,11 @@ export function applyTimelineEventImmutable(
     }
   }
   if (ev.type === "item/completed") {
-    const item = data.item as SessionItem | undefined;
-    const msg = item?.message;
-    if (msg?.role === "tool_result" && typeof msg.tool_call_id === "string") {
-      ensureCloned(findToolCallEntryIndex(next, msg.tool_call_id));
+    const msg = itemObj?.message;
+    const resultCallId = msg?.tool_call_id ?? msg?.call_id;
+    if (msg?.role === "tool_result" && typeof resultCallId === "string") {
+      const match = findToolCallMatch(next, resultCallId);
+      if (match) ensureCloned(match.entryIndex, match.blockIndex);
     }
   }
 
@@ -250,7 +295,12 @@ function applyToolResultToView(
   resultStatus?: string,
   itemStatus?: string,
 ): void {
-  const isError = Boolean(msg?.is_error || resultMeta?.is_error);
+  const isPersistFailed =
+    resultStatus === "persist-failed" ||
+    resultStatus === "persist_failed" ||
+    itemStatus === "persist-failed" ||
+    itemStatus === "persist_failed";
+  const isError = Boolean(msg?.is_error || resultMeta?.is_error || isPersistFailed);
   const status =
     resultStatus === "denied"
       ? "denied"
@@ -261,7 +311,7 @@ function applyToolResultToView(
           : "completed";
   tool.status = status;
   tool.isError = isError;
-  tool.resultStatus = resultStatus;
+  tool.resultStatus = resultStatus ?? (isPersistFailed ? itemStatus : undefined);
   if (msg) {
     tool.resultText = extractTextFromBlocks(msg.content);
     const imgs = extractImagesFromBlocks(msg.content);
@@ -310,23 +360,24 @@ function normalizeJournalEntries(rawEntries: unknown[]): TimelineEntry[] {
   for (let i = 0; i < rawEntries.length; i++) {
     const raw = rawEntries[i] as Record<string, unknown> | undefined;
     if (!raw || typeof raw !== "object") continue;
-    const entryId =
+    const rawEntryId =
       typeof raw.entry_id === "string"
         ? raw.entry_id
         : typeof raw.id === "string"
           ? raw.id
-          : `entry-${i}`;
+          : undefined;
+    const id = rawEntryId ?? `entry-${i}`;
 
     if (raw.type === "message" && raw.message && typeof raw.message === "object") {
       const msg = raw.message as WireMessage;
       if (msg.role === "user") {
-        const entry = userMessageToTimelineEntry(entryId, entryId, msg);
+        const entry = userMessageToTimelineEntry(id, rawEntryId, msg);
         if (entry) entries.push(entry);
       } else if (msg.role === "assistant") {
         entries.push({
           kind: "assistant",
-          id: entryId,
-          entryId,
+          id,
+          entryId: rawEntryId,
           streaming: false,
           blocks: messageToBlocks(msg),
           providerId: msg.provider_id,
@@ -335,8 +386,8 @@ function normalizeJournalEntries(rawEntries: unknown[]): TimelineEntry[] {
           error: msg.error,
           timestamp: msg.timestamp,
         });
-      } else if (msg.role === "tool_result" && typeof msg.tool_call_id === "string") {
-        const target = findToolCall(entries, msg.tool_call_id);
+      } else if (msg.role === "tool_result" && typeof (msg.tool_call_id ?? msg.call_id) === "string") {
+        const target = findToolCall(entries, (msg.tool_call_id ?? msg.call_id) as string);
         if (target) {
           applyToolResultToView(target, msg);
         }
@@ -344,13 +395,13 @@ function normalizeJournalEntries(rawEntries: unknown[]): TimelineEntry[] {
     } else if (raw.type === "compaction") {
       entries.push({
         kind: "compaction",
-        id: entryId,
+        id,
         summary: typeof raw.summary === "string" ? raw.summary : "Conversation compacted",
         tokensBefore: typeof raw.tokens_before === "number" ? raw.tokens_before : undefined,
         tokensAfter: typeof raw.tokens_after === "number" ? raw.tokens_after : undefined,
       });
     } else if (raw.type === "custom") {
-      const entry = customEntryToTimelineEntry(entryId, raw);
+      const entry = customEntryToTimelineEntry(id, raw);
       if (entry) entries.push(entry);
     }
   }
@@ -420,7 +471,7 @@ export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEnt
         timestamp: item.message.timestamp,
       });
     } else if (item.type === "tool_call") {
-      const cid = item.tool_call_id ?? item.item_id;
+      const cid = item.tool_call_id ?? item.call_id ?? item.item_id;
       const existing = findToolCall(entries, cid);
       if (existing) {
         if (item.arguments) existing.arguments = item.arguments;
@@ -462,13 +513,22 @@ export function buildTimelineFromBaseline(
     if (active.item?.type === "assistant_message") {
       const blocks: AssistantBlock[] = [];
       for (const blk of active.content ?? []) {
-        if (blk.kind === "reasoning") {
+        if (blk.kind === "reasoning" || blk.kind === "thinking") {
           const text = blk.text ?? "";
-          blocks.push({ type: "reasoning", text, byteOffset: blk.offset ?? utf8ByteLength(text) });
+          blocks.push({
+            type: "reasoning",
+            text,
+            byteOffset: blk.offset ?? blk.byte_offset ?? utf8ByteLength(text),
+          });
         } else if (blk.kind === "text") {
           const text = blk.text ?? "";
-          blocks.push({ type: "text", text, byteOffset: blk.offset ?? utf8ByteLength(text) });
-        } else if (blk.kind === "tool_call" && blk.id) {
+          blocks.push({
+            type: "text",
+            text,
+            byteOffset: blk.offset ?? blk.byte_offset ?? utf8ByteLength(text),
+          });
+        } else if (blk.kind === "tool_call" && (blk.id ?? blk.call_id ?? blk.tool_call_id)) {
+          const blkId = (blk.id ?? blk.call_id ?? blk.tool_call_id) as string;
           let parsedArgs: Record<string, unknown> | undefined;
           try {
             if (blk.text) parsedArgs = JSON.parse(blk.text) as Record<string, unknown>;
@@ -477,7 +537,7 @@ export function buildTimelineFromBaseline(
           }
           blocks.push({
             type: "tool_call",
-            toolCallId: blk.id,
+            toolCallId: blkId,
             name: blk.name ?? "tool",
             argumentsText: blk.text ?? "",
             arguments: parsedArgs,
@@ -490,13 +550,14 @@ export function buildTimelineFromBaseline(
       entries.push({
         kind: "assistant",
         id: active.item_id,
+        entryId: active.item.entry_id,
         streaming: true,
         blocks,
         providerId: active.item.message?.provider_id,
         modelId: active.item.message?.model_id,
       });
     } else if (active.item?.type === "tool_call") {
-      const cid = active.item.tool_call_id ?? active.item_id;
+      const cid = active.item.tool_call_id ?? active.item.call_id ?? active.item_id;
       const outputBlock = active.content?.find((c) => c.kind === "tool_output");
       const existing = findToolCall(entries, cid);
       if (existing) {
@@ -504,7 +565,8 @@ export function buildTimelineFromBaseline(
         if (active.item.arguments) existing.arguments = active.item.arguments;
         if (outputBlock) {
           existing.output = outputBlock.text ?? "";
-          existing.outputByteOffset = outputBlock.offset ?? utf8ByteLength(existing.output);
+          existing.outputByteOffset =
+            outputBlock.offset ?? outputBlock.byte_offset ?? utf8ByteLength(existing.output);
         }
       } else {
         const output = outputBlock?.text ?? "";
@@ -519,7 +581,8 @@ export function buildTimelineFromBaseline(
             arguments: active.item.arguments,
             status: "running",
             output,
-            outputByteOffset: outputBlock?.offset ?? utf8ByteLength(output),
+            outputByteOffset:
+              outputBlock?.offset ?? outputBlock?.byte_offset ?? utf8ByteLength(output),
           },
         });
       }
@@ -556,6 +619,7 @@ export function applyTimelineEvent(
         entries.push({
           kind: "assistant",
           id: itemId,
+          entryId: item.entry_id,
           turnId: typeof data.turn_id === "string" ? data.turn_id : ev.turn_id ?? undefined,
           streaming: true,
           blocks: [],
@@ -564,7 +628,7 @@ export function applyTimelineEvent(
         });
       }
     } else if (item.type === "tool_call") {
-      const cid = item.tool_call_id ?? itemId;
+      const cid = item.tool_call_id ?? item.call_id ?? itemId;
       const existing = findToolCall(entries, cid);
       const nextStatus = item.status === "pending" ? "pending" : "running";
       if (existing) {
@@ -615,10 +679,15 @@ export function applyTimelineEvent(
     const itemId = typeof data.item_id === "string" ? data.item_id : "";
     const kind = typeof data.kind === "string" ? data.kind : "";
     const delta = typeof data.delta === "string" ? data.delta : "";
-    const offset = typeof data.offset === "number" ? data.offset : 0;
+    const offset =
+      typeof data.offset === "number"
+        ? data.offset
+        : typeof data.byte_offset === "number"
+          ? data.byte_offset
+          : 0;
 
-    if (kind === "text" || kind === "reasoning") {
-      const blockKind: "text" | "reasoning" = kind;
+    if (kind === "text" || kind === "reasoning" || kind === "thinking") {
+      const blockKind: "text" | "reasoning" = kind === "text" ? "text" : "reasoning";
       const assistant = entries.find(
         (e): e is Extract<TimelineEntry, { kind: "assistant" }> =>
           e.kind === "assistant" && e.id === itemId,
@@ -658,7 +727,12 @@ export function applyTimelineEvent(
         (e): e is Extract<TimelineEntry, { kind: "assistant" }> =>
           e.kind === "assistant" && e.id === itemId,
       );
-      const cid = typeof data.tool_call_id === "string" ? data.tool_call_id : "";
+      const cid =
+        typeof data.tool_call_id === "string"
+          ? data.tool_call_id
+          : typeof data.call_id === "string"
+            ? data.call_id
+            : "";
       if (!assistant || !cid) return { offsetMismatch: false };
       const toolName =
         typeof data.name === "string"
@@ -693,7 +767,12 @@ export function applyTimelineEvent(
     }
 
     if (kind === "tool_output") {
-      const cid = typeof data.tool_call_id === "string" ? data.tool_call_id : itemId;
+      const cid =
+        typeof data.tool_call_id === "string"
+          ? data.tool_call_id
+          : typeof data.call_id === "string"
+            ? data.call_id
+            : itemId;
       const tool = findToolCall(entries, cid);
       if (!tool) return { offsetMismatch: false };
       const partial = data.partial as Record<string, unknown> | undefined;
@@ -766,6 +845,7 @@ export function applyTimelineEvent(
         });
         entries[existingIdx] = {
           ...current,
+          entryId: item.entry_id ?? current.entryId,
           streaming: false,
           blocks: mergedBlocks.length > 0 ? mergedBlocks : current.blocks,
           providerId: msg?.provider_id ?? current.providerId,
@@ -787,7 +867,7 @@ export function applyTimelineEvent(
         });
       }
     } else if (item.type === "tool_call") {
-      const cid = item.tool_call_id ?? itemId;
+      const cid = item.tool_call_id ?? item.call_id ?? itemId;
       const target = findToolCall(entries, cid);
       const resultMeta =
         item.result && typeof item.result === "object"
@@ -861,9 +941,19 @@ export function applyTimelineEvent(
         node: data.node as WireNode | undefined,
       });
     }
-  } else if (ev.type === "turn/completed" && data.status === "failed") {
-    const errObj = data.error as { message?: string } | undefined;
-    const msg = errObj?.message ?? (typeof data.error_kind === "string" ? data.error_kind : "Turn failed");
+  } else if (
+    ev.type === "turn/completed" &&
+    (data.status === "failed" || data.status === "error" || Boolean(data.error))
+  ) {
+    const rawErr = data.error;
+    const msg =
+      typeof rawErr === "string"
+        ? rawErr
+        : rawErr && typeof rawErr === "object" && typeof (rawErr as { message?: unknown }).message === "string"
+          ? (rawErr as { message: string }).message
+          : typeof data.error_kind === "string"
+            ? data.error_kind
+            : "Turn failed";
     entries.push({
       kind: "notice",
       id: `turn-err-${ev.seq}`,

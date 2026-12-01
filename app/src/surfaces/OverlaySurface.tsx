@@ -1,6 +1,8 @@
+import { Dialog } from "@kobalte/core/dialog";
 import { X } from "lucide-solid";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
+import { Button } from "../components/ui/button";
 import type { KeymapActionInfo, KeymapSnapshot, UiOverlayParams } from "../rpc/types";
 import { keyboardEventToMareKey } from "./keymap";
 
@@ -8,6 +10,8 @@ export interface OverlaySurfaceProps {
   overlay: UiOverlayParams | null;
   widthCols?: number;
   uiResponder?: boolean;
+  keymapRevision?: number;
+  hasPendingApproval?: boolean;
   onClose: () => void;
   onGetKeymap?: (context?: string) => Promise<KeymapSnapshot | null>;
   onCallKeymap?: (opts: { context?: string; key?: string; action?: string }) => Promise<boolean>;
@@ -17,17 +21,88 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
   const active = () =>
     props.overlay && props.overlay.open && props.overlay.node != null ? props.overlay : null;
   const [keymap, setKeymap] = createSignal<KeymapSnapshot | null>(null);
-  let backdropRef: HTMLDivElement | undefined;
+  let panelRef: HTMLDivElement | undefined;
+  let prevPendingApproval = Boolean(props.hasPendingApproval);
+
+  const isApprovalEventTarget = (target: EventTarget | null): boolean =>
+    Boolean(target instanceof Element && target.closest('[data-component="approval-card"]'));
+
+  const hasTopLayerDialog = (): boolean =>
+    typeof document !== "undefined" &&
+    Boolean(
+      document.querySelector(
+        '[role="dialog"]:not([data-component="overlay-surface"]):not([data-closed]), [role="alertdialog"]:not([data-closed])',
+      ),
+    );
+
+  const [topDialogPresent, setTopDialogPresent] = createSignal(hasTopLayerDialog());
+
+  onMount(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const syncTopDialog = () => setTopDialogPresent(hasTopLayerDialog());
+    syncTopDialog();
+    const observer = new MutationObserver(syncTopDialog);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["role", "data-closed", "data-component"],
+    });
+    onCleanup(() => observer.disconnect());
+  });
+
+  // Kobalte's layerStack orders by mount sequence rather than CSS z-index.
+  // If a higher modal dialog is already open when ui.overlay activates, defer
+  // mounting Kobalte <Dialog> until the higher dialog closes so it stays topmost
+  // for pointer events and Escape handling.
+  let prevActive = false;
+  let latchedDefer = false;
+  const deferKobalte = createMemo(() => {
+    const isActive = Boolean(active());
+    const topOpen = topDialogPresent() || hasTopLayerDialog();
+    if (!isActive) {
+      prevActive = false;
+      latchedDefer = false;
+      return false;
+    }
+    if (!prevActive) {
+      prevActive = true;
+      latchedDefer = topOpen;
+    } else if (latchedDefer && !topOpen) {
+      latchedDefer = false;
+    }
+    return latchedDefer;
+  });
+
+  createEffect(() => {
+    const pending = Boolean(props.hasPendingApproval);
+    const ov = active();
+    if (prevPendingApproval && !pending && ov) {
+      queueMicrotask(() => {
+        const hasHigherModal = Array.from(
+          document.querySelectorAll(
+            '[role="dialog"][aria-modal="true"]:not([data-closed]), [role="alertdialog"][aria-modal="true"]:not([data-closed])',
+          ),
+        ).some((el) => el !== panelRef);
+        if (panelRef && !hasHigherModal && !panelRef.contains(document.activeElement)) {
+          panelRef.focus();
+        }
+      });
+    }
+    prevPendingApproval = pending;
+  });
 
   createEffect(() => {
     const ov = active();
+    void props.keymapRevision;
     if (!ov) {
       setKeymap(null);
       return;
     }
-    queueMicrotask(() => backdropRef?.focus());
     const onDocKeyDown = (e: KeyboardEvent) => {
-      if (backdropRef && e.target instanceof Node && backdropRef.contains(e.target)) return;
+      if (e.defaultPrevented || props.hasPendingApproval || isApprovalEventTarget(e.target)) return;
+      if (panelRef && e.target instanceof Node && panelRef.contains(e.target)) return;
+      if (hasTopLayerDialog()) return;
       handleKeyDown(e);
     };
     document.addEventListener("keydown", onDocKeyDown);
@@ -71,18 +146,51 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     return derived;
   });
 
-  const handleKeyDown = (e: KeyboardEvent) => {
+  const handleEscape = () => {
     const ov = active();
     if (!ov) return;
+    if (ov.context && props.onCallKeymap && props.uiResponder !== false) {
+      void props.onCallKeymap({
+        context: ov.context,
+        key: "esc",
+      }).then((handled) => {
+        if (!handled) props.onClose();
+      });
+      return;
+    }
+    props.onClose();
+  };
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    const ov = active();
+    if (
+      !ov ||
+      e.defaultPrevented ||
+      props.hasPendingApproval ||
+      isApprovalEventTarget(e.target) ||
+      hasTopLayerDialog()
+    ) {
+      return;
+    }
+    if (e.key === "Tab") return;
+    if (
+      (e.key === "Enter" || e.key === " ") &&
+      e.target instanceof HTMLElement &&
+      e.target.closest("button, a, input, select, textarea, [role='button']")
+    ) {
+      return;
+    }
     const key = keyboardEventToMareKey(e);
     if (!key) return;
     if (key === "esc" && !ov.context) {
       e.preventDefault();
+      e.stopPropagation();
       props.onClose();
       return;
     }
     if (ov.context && props.onCallKeymap && props.uiResponder !== false) {
       e.preventDefault();
+      e.stopPropagation();
       void props.onCallKeymap({
         context: ov.context,
         key,
@@ -95,71 +203,150 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     }
     if (key === "esc") {
       e.preventDefault();
+      e.stopPropagation();
       props.onClose();
     }
   };
 
-  return (
-    <Show when={active()}>
-      {(ov) => (
-        <div
-          ref={(el) => {
-            backdropRef = el;
-            queueMicrotask(() => el.focus());
-          }}
-          class="overlay-backdrop"
-          data-component="overlay-surface"
-          role="dialog"
-          aria-modal="true"
-          tabIndex={0}
-          onKeyDown={handleKeyDown}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) props.onClose();
-          }}
+  const renderPanelContent = (ov: UiOverlayParams, useDialogTitle: boolean) => (
+    <>
+      <div class="overlay-header">
+        {useDialogTitle ? (
+          <Dialog.Title class="overlay-title">{ov.title || "Overlay"}</Dialog.Title>
+        ) : (
+          <h2 class="overlay-title">{ov.title || "Overlay"}</h2>
+        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label="Close overlay"
+          onClick={props.onClose}
         >
-          <div class="overlay-panel">
-            <div class="overlay-header">
-              <span class="overlay-title">{ov().title || "Overlay"}</span>
-              <button
-                type="button"
-                class="btn btn-ghost btn-sm"
-                aria-label="Close overlay"
-                onClick={props.onClose}
+          <X size={14} />
+        </Button>
+      </div>
+      <div class="overlay-body">
+        <NodeView node={ov.node as WireNode} widthCols={props.widthCols} />
+      </div>
+      <Show when={contextActions().length > 0}>
+        <div class="overlay-actions" data-component="overlay-actions">
+          <For each={contextActions()}>
+            {(act) => (
+              <Button
+                size="sm"
+                disabled={props.uiResponder === false}
+                title={act.desc || act.name}
+                onClick={() =>
+                  void props.onCallKeymap?.({
+                    context: ov.context ?? undefined,
+                    action: act.name,
+                  })
+                }
               >
-                <X size={14} />
-              </button>
-            </div>
-            <div class="overlay-body">
-              <NodeView node={ov().node as WireNode} widthCols={props.widthCols} />
-            </div>
-            <Show when={contextActions().length > 0}>
-              <div class="overlay-actions" data-component="overlay-actions">
-                <For each={contextActions()}>
-                  {(act) => (
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      disabled={props.uiResponder === false}
-                      title={act.desc || act.name}
-                      onClick={() =>
-                        void props.onCallKeymap?.({
-                          context: ov().context ?? undefined,
-                          action: act.name,
-                        })
-                      }
-                    >
-                      <Show when={act.keys && act.keys.length > 0}>
-                        <kbd class="overlay-kbd">{act.keys![0]}</kbd>{" "}
-                      </Show>
-                      <span>{act.desc || act.name}</span>
-                    </button>
-                  )}
-                </For>
-              </div>
-            </Show>
-          </div>
+                <Show when={act.keys && act.keys.length > 0}>
+                  <kbd class="overlay-kbd">{act.keys![0]}</kbd>{" "}
+                </Show>
+                <span>{act.desc || act.name}</span>
+              </Button>
+            )}
+          </For>
         </div>
-      )}
-    </Show>
+      </Show>
+    </>
+  );
+
+  return (
+    <>
+      <Show when={deferKobalte() ? active() : null}>
+        {(ov) => (
+          <>
+            <div class="overlay-backdrop" style={{ "z-index": "48" }} />
+            <div
+              class="dialog-positioner"
+              style={{ "z-index": "49", "pointer-events": "none" }}
+            >
+              <div
+                ref={panelRef}
+                role="dialog"
+                tabIndex={-1}
+                class="overlay-panel"
+                style={{ "pointer-events": "auto" }}
+                data-component="overlay-surface"
+                onKeyDown={handleKeyDown}
+              >
+                {renderPanelContent(ov(), false)}
+              </div>
+            </div>
+          </>
+        )}
+      </Show>
+      <Dialog
+        open={Boolean(active()) && !deferKobalte()}
+        modal={!props.hasPendingApproval}
+        onOpenChange={(open) => {
+          if (!open && !props.hasPendingApproval && !deferKobalte()) {
+            props.onClose();
+          }
+        }}
+      >
+        <Show when={active() && !deferKobalte() ? active() : null}>
+          {(ov) => (
+            <>
+              <Dialog.Overlay class="overlay-backdrop" style={{ "z-index": "48" }} />
+              <div
+                class="dialog-positioner"
+                style={{ "z-index": "49", "pointer-events": "none" }}
+              >
+                <Dialog.Content
+                  ref={panelRef}
+                  class="overlay-panel"
+                  style={{ "pointer-events": "auto" }}
+                  data-component="overlay-surface"
+                  aria-modal={!props.hasPendingApproval ? "true" : undefined}
+                  onOpenAutoFocus={(e) => {
+                    if (props.hasPendingApproval) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onEscapeKeyDown={(e) => {
+                    const wasDefaultPrevented = e.defaultPrevented;
+                    e.preventDefault();
+                    if (
+                      !wasDefaultPrevented &&
+                      !props.hasPendingApproval &&
+                      !isApprovalEventTarget(e.target) &&
+                      !hasTopLayerDialog()
+                    ) {
+                      handleEscape();
+                    }
+                  }}
+                  onPointerDownOutside={(e) => {
+                    if (props.hasPendingApproval || isApprovalEventTarget(e.target) || hasTopLayerDialog()) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onFocusOutside={(e) => {
+                    e.preventDefault();
+                  }}
+                  onInteractOutside={(e) => {
+                    if (
+                      props.hasPendingApproval ||
+                      isApprovalEventTarget(e.target) ||
+                      hasTopLayerDialog() ||
+                      e.detail?.originalEvent?.type === "focusin"
+                    ) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onKeyDown={handleKeyDown}
+                >
+                  {renderPanelContent(ov(), true)}
+                </Dialog.Content>
+              </div>
+            </>
+          )}
+        </Show>
+      </Dialog>
+    </>
   );
 }

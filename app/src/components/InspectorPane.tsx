@@ -1,0 +1,896 @@
+import {
+  Activity,
+  AlertTriangle,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Clock,
+  FileDiff,
+  Gauge,
+  GitCommitHorizontal,
+  Layers,
+  ListTodo,
+  X,
+} from "lucide-solid";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import {
+  countDiffLines,
+  formatCompactNum,
+  formatWindowLabel,
+  splitMultiFileDiff,
+} from "../lib/utils";
+import type {
+  LiveSession,
+  ModelInfo,
+  ServerInfo,
+  StatusSnapshot,
+  SubagentSummary,
+  UsageSnapshot,
+} from "../rpc/types";
+import type { ModelTargetScope, PermissionState } from "../state/store";
+import type { TimelineEntry, ToolCallView } from "../state/timeline";
+import { DiffView, type DiffViewProps } from "./DiffView";
+import { resolveToolPresenter } from "./tool-registry";
+import { Button } from "./ui/button";
+
+export type InspectorTab = "changes" | "tasks" | "runtime";
+
+export interface InspectorPaneProps {
+  open: boolean;
+  activeTab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
+  onClose: () => void;
+  entries: TimelineEntry[];
+  subagents: SubagentSummary[];
+  pendingApprovalsCount: number;
+  usage: UsageSnapshot | null;
+  model: ModelInfo | null;
+  effort: string | null;
+  modelScope: ModelTargetScope;
+  effortScope: ModelTargetScope;
+  permission: PermissionState;
+  uiResponder: boolean;
+  session: LiveSession | null;
+  hostStatus: StatusSnapshot | null;
+  serverInfo: ServerInfo | null;
+  protocolVersion: string | null;
+}
+
+interface AggregatedFileChange {
+  path: string;
+  ops: number;
+  lastTool: string;
+  adds: number;
+  dels: number;
+  diffs: DiffViewProps[];
+}
+
+interface ExtractedTodoItem {
+  content: string;
+  status: string;
+  activeForm?: string;
+}
+
+interface ExtractedGoal {
+  objective: string;
+  status: string;
+  tokensUsed?: number;
+  tokenBudget?: number;
+  rounds?: number;
+  maxRounds?: number;
+}
+
+interface ExtractedAgentRow {
+  id: string;
+  label: string;
+  detail?: string;
+  status: string;
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function formatResetCountdown(rawEpoch: number | undefined): string | null {
+  if (typeof rawEpoch !== "number" || !Number.isFinite(rawEpoch)) return null;
+  const ms = rawEpoch > 1e12 ? rawEpoch : rawEpoch * 1000;
+  const diffMin = Math.max(0, Math.round((ms - Date.now()) / 60_000));
+  if (diffMin < 60) return `resets in ${diffMin}m`;
+  const hrs = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  if (hrs < 24) return mins > 0 ? `resets in ${hrs}h ${mins}m` : `resets in ${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  return `resets in ${days}d`;
+}
+
+function collectToolCalls(entries: TimelineEntry[]): ToolCallView[] {
+  const out: ToolCallView[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "tool_call") {
+      out.push(entry.tool);
+    } else if (entry.kind === "assistant") {
+      for (const blk of entry.blocks) {
+        if (blk.type === "tool_call") out.push(blk);
+      }
+    }
+  }
+  return out;
+}
+
+function parseDetailsOrResult(tool: ToolCallView): Record<string, unknown> | null {
+  if (tool.details && typeof tool.details === "object") return tool.details;
+  const raw = (tool.resultText ?? tool.output ?? "").trim();
+  if (!raw || raw[0] !== "{") return null;
+  try {
+    return asRecord(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function InspectorPane(props: InspectorPaneProps) {
+  const [expandedFiles, setExpandedFiles] = createSignal<Record<string, boolean>>({});
+  const tabRefs: Partial<Record<InspectorTab, HTMLSpanElement>> = {};
+  const allTools = createMemo(() => collectToolCalls(props.entries));
+
+  const fileChanges = createMemo<AggregatedFileChange[]>(() => {
+    const byPath = new Map<string, AggregatedFileChange>();
+    const addEntry = (path: string, toolName: string, diff: DiffViewProps) => {
+      const existing = byPath.get(path) ?? {
+        path,
+        ops: 0,
+        lastTool: toolName,
+        adds: 0,
+        dels: 0,
+        diffs: [],
+      };
+      const st = countDiffLines(diff);
+      existing.ops += 1;
+      existing.lastTool = toolName;
+      existing.adds += st.adds;
+      existing.dels += st.dels;
+      existing.diffs.push(diff);
+      byPath.set(path, existing);
+    };
+
+    for (const tool of allTools()) {
+      if (tool.name !== "edit" && tool.name !== "write" && tool.name !== "apply_patch") continue;
+      if (tool.status !== "completed" || tool.isError) continue;
+      const presenter = resolveToolPresenter(tool.name);
+      const diff = presenter.extractDiff?.(tool) ?? null;
+      const details = parseDetailsOrResult(tool);
+      const argPath =
+        (typeof details?.path === "string" ? details.path : undefined) ??
+        (typeof tool.arguments?.path === "string" ? tool.arguments.path : undefined);
+
+      if (diff?.unified && (tool.name === "apply_patch" || diff.path === "apply_patch" || !argPath)) {
+        const split = splitMultiFileDiff(diff.unified, argPath ?? "workspace patch");
+        for (const chunk of split) {
+          addEntry(chunk.path, tool.name, { path: chunk.path, unified: chunk.unified });
+        }
+        continue;
+      }
+
+      const path = diff?.path ?? argPath ?? "workspace patch";
+      if (diff) {
+        addEntry(path, tool.name, { ...diff, path });
+      } else if (tool.name === "write" && typeof tool.arguments?.content === "string") {
+        addEntry(path, tool.name, {
+          path,
+          oldText: "",
+          newText: tool.arguments.content,
+        });
+      }
+    }
+    return Array.from(byPath.values());
+  });
+
+  const latestTodos = createMemo<{ items: ExtractedTodoItem[]; explanation?: string }>(() => {
+    for (let i = allTools().length - 1; i >= 0; i--) {
+      const tool = allTools()[i]!;
+      if (tool.name !== "todo_write") continue;
+      const details = parseDetailsOrResult(tool);
+      const raw =
+        (Array.isArray(tool.arguments?.todos) ? tool.arguments?.todos : null) ??
+        (Array.isArray(details?.todos) ? details?.todos : null);
+      if (!raw) continue;
+      const items = raw
+        .map((x) => asRecord(x))
+        .filter((x): x is Record<string, unknown> => Boolean(x))
+        .map((x) => ({
+          content: String(x.content ?? x.title ?? x.text ?? ""),
+          status: String(x.status ?? "pending"),
+          activeForm: typeof x.activeForm === "string" ? x.activeForm : undefined,
+        }));
+      const explanation =
+        typeof tool.arguments?.explanation === "string"
+          ? tool.arguments.explanation
+          : typeof details?.explanation === "string"
+            ? details.explanation
+            : undefined;
+      return { items, explanation };
+    }
+    return { items: [] };
+  });
+
+  const activeGoal = createMemo<ExtractedGoal | null>(() => {
+    for (let i = allTools().length - 1; i >= 0; i--) {
+      const tool = allTools()[i]!;
+      if (tool.name !== "create_goal" && tool.name !== "update_goal" && tool.name !== "get_goal") {
+        continue;
+      }
+      const details = parseDetailsOrResult(tool);
+      const goal = asRecord(details?.goal) ?? (typeof details?.objective === "string" ? details : null);
+      const objective =
+        (typeof goal?.objective === "string" ? goal.objective : undefined) ??
+        (typeof tool.arguments?.objective === "string" ? tool.arguments.objective : undefined);
+      if (!objective) continue;
+      return {
+        objective,
+        status: typeof goal?.status === "string" ? goal.status : String(tool.arguments?.status ?? "active"),
+        tokensUsed: typeof goal?.tokens_used === "number" ? goal.tokens_used : undefined,
+        tokenBudget:
+          typeof goal?.token_budget === "number"
+            ? goal.token_budget
+            : typeof tool.arguments?.token_budget === "number"
+              ? tool.arguments.token_budget
+              : undefined,
+        rounds: typeof goal?.rounds === "number" ? goal.rounds : undefined,
+        maxRounds: typeof goal?.max_rounds === "number" ? goal.max_rounds : undefined,
+      };
+    }
+    return null;
+  });
+
+  const agentRows = createMemo<ExtractedAgentRow[]>(() => {
+    const map = new Map<string, ExtractedAgentRow>();
+    for (const sa of props.subagents) {
+      map.set(sa.subagent_id, {
+        id: sa.subagent_id,
+        label: sa.name || sa.label || sa.subagent_id.slice(0, 10),
+        detail: sa.task || sa.error,
+        status: sa.status === "running" ? "working" : sa.status,
+      });
+    }
+    for (const tool of allTools()) {
+      if (!tool.name.startsWith("subagent")) continue;
+      const details = parseDetailsOrResult(tool);
+      const list = Array.isArray(details?.agents) ? details.agents : null;
+      if (list) {
+        for (const raw of list) {
+          const rec = asRecord(raw);
+          if (!rec) continue;
+          const id = String(rec.subagent_id ?? rec.id ?? rec.name ?? "");
+          if (!id) continue;
+          map.set(id, {
+            id,
+            label: String(rec.name ?? rec.type ?? id.slice(0, 10)),
+            detail: typeof rec.model === "string" ? rec.model : undefined,
+            status: String(rec.status ?? "unknown"),
+          });
+        }
+        continue;
+      }
+      const sid =
+        (typeof details?.subagent_id === "string" ? details.subagent_id : undefined) ??
+        (typeof details?.id === "string" ? details.id : undefined) ??
+        (typeof tool.arguments?.subagent_id === "string" ? tool.arguments.subagent_id : undefined) ??
+        tool.toolCallId;
+      const role =
+        (typeof tool.arguments?.role === "string" ? tool.arguments.role : undefined) ??
+        (typeof tool.arguments?.type === "string" ? tool.arguments.type : undefined) ??
+        tool.name;
+      const status =
+        typeof details?.status === "string"
+          ? details.status
+          : tool.status === "running"
+            ? "working"
+            : tool.status;
+      map.set(sid, {
+        id: sid,
+        label: role,
+        detail:
+          typeof tool.arguments?.prompt === "string"
+            ? tool.arguments.prompt
+            : typeof details?.summary === "string"
+              ? details.summary
+              : undefined,
+        status,
+      });
+    }
+    return Array.from(map.values());
+  });
+
+  const todoDoneCount = createMemo(
+    () => latestTodos().items.filter((t) => t.status === "completed").length,
+  );
+  const todoTotalCount = createMemo(() => latestTodos().items.length);
+  const todoPct = createMemo(() =>
+    todoTotalCount() > 0 ? Math.round((todoDoneCount() / todoTotalCount()) * 100) : 0,
+  );
+
+  const rateLimitEntries = createMemo(() =>
+    Object.entries(props.usage?.rate_limits ?? {}),
+  );
+
+  const contextPct = createMemo(() => {
+    const ctx = props.usage?.context_tokens ?? 0;
+    const win = props.model?.context_window ?? 0;
+    if (!win) return null;
+    return Math.min(100, Math.round((ctx / win) * 100));
+  });
+
+  const tabs: Array<{ id: InspectorTab; label: string; count?: () => number }> = [
+    { id: "changes", label: "Changes", count: () => fileChanges().length },
+    { id: "tasks", label: "Tasks", count: () => todoTotalCount() + agentRows().length },
+    { id: "runtime", label: "Runtime" },
+  ];
+
+  const activateTab = (nextId: InspectorTab, moveFocus = false) => {
+    props.onTabChange(nextId);
+    if (moveFocus) {
+      queueMicrotask(() => tabRefs[nextId]?.focus());
+    }
+  };
+
+  const handleTabKeyDown = (e: KeyboardEvent, idx: number) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      activateTab(tabs[idx]!.id);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      activateTab(tabs[(idx + 1) % tabs.length]!.id, true);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      activateTab(tabs[(idx - 1 + tabs.length) % tabs.length]!.id, true);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      activateTab(tabs[0]!.id, true);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      activateTab(tabs[tabs.length - 1]!.id, true);
+    }
+  };
+
+  const toggleFile = (path: string) => {
+    setExpandedFiles((prev) => ({ ...prev, [path]: !prev[path] }));
+  };
+
+  const setAllFilesExpanded = (expanded: boolean) => {
+    const next: Record<string, boolean> = {};
+    for (const f of fileChanges()) next[f.path] = expanded;
+    setExpandedFiles(next);
+  };
+
+  return (
+    <aside
+      id="workbench-inspector"
+      class={`inspector-pane ${props.open ? "" : "collapsed"}`}
+      data-component="inspector-pane"
+      aria-label="Workbench inspector"
+      aria-hidden={!props.open}
+    >
+      <div class="inspector-header">
+        <div class="segmented-tabs" role="tablist" aria-label="Inspector sections">
+          <For each={tabs}>
+            {(tab, idx) => {
+              const selected = () => props.activeTab === tab.id;
+              return (
+                <span
+                  ref={(el) => {
+                    tabRefs[tab.id] = el;
+                  }}
+                  id={`inspector-tab-${tab.id}`}
+                  role="tab"
+                  tabIndex={selected() ? 0 : -1}
+                  aria-selected={selected()}
+                  aria-controls={`inspector-panel-${tab.id}`}
+                  class="segmented-tab"
+                  data-inspector-tab={tab.id}
+                  onClick={() => activateTab(tab.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx())}
+                >
+                  <span>{tab.label}</span>
+                  <Show when={tab.count && tab.count() > 0}>
+                    <span class="text-dim-foreground tabular-nums">({tab.count!()})</span>
+                  </Show>
+                </span>
+              );
+            }}
+          </For>
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="inspector-close-btn"
+          aria-label="Close inspector"
+          onClick={props.onClose}
+        >
+          <X size={14} />
+        </Button>
+      </div>
+
+      <div
+        id={`inspector-panel-${props.activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`inspector-tab-${props.activeTab}`}
+        class="inspector-scroll"
+      >
+        <Switch>
+          <Match when={props.activeTab === "changes"}>
+            <section class="inspector-section" data-inspector-panel="changes">
+              <div class="inspector-section-title">
+                <span class="inline-flex items-center gap-2">
+                  <FileDiff size={15} class="text-primary" />
+                  <span>Modified files</span>
+                </span>
+                <Show when={fileChanges().length > 0}>
+                  <div class="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setAllFilesExpanded(true)}
+                    >
+                      Expand all
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setAllFilesExpanded(false)}
+                    >
+                      Collapse
+                    </Button>
+                  </div>
+                </Show>
+              </div>
+              <Show
+                when={fileChanges().length > 0}
+                fallback={
+                  <p class="m-0 text-[13px] text-dim-foreground">
+                    File edits, writes, and patches from this session appear here with unified diffs.
+                  </p>
+                }
+              >
+                <div class="inspector-list">
+                  <For each={fileChanges()}>
+                    {(item) => {
+                      const isExpanded = () => Boolean(expandedFiles()[item.path]);
+                      return (
+                        <div class="inspector-row">
+                          <button
+                            type="button"
+                            class="collapsible-trigger"
+                            style={{ padding: "4px 2px" }}
+                            aria-expanded={isExpanded()}
+                            onClick={() => toggleFile(item.path)}
+                          >
+                            <span class="collapsible-trigger-left">
+                              {isExpanded() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              <span class="collapsible-title" title={item.path}>
+                                {item.path}
+                              </span>
+                            </span>
+                            <span class="inline-flex items-center gap-2 shrink-0 tabular-nums font-mono text-[13px]">
+                              <Show when={item.adds > 0}>
+                                <span class="text-success">+{item.adds}</span>
+                              </Show>
+                              <Show when={item.dels > 0}>
+                                <span class="text-destructive">-{item.dels}</span>
+                              </Show>
+                            </span>
+                          </button>
+                          <Show when={isExpanded()}>
+                            <div class="flex flex-col gap-2 pt-1">
+                              <For each={item.diffs}>
+                                {(diff) => <DiffView {...diff} />}
+                              </For>
+                            </div>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </section>
+          </Match>
+
+          <Match when={props.activeTab === "tasks"}>
+            <Show when={props.pendingApprovalsCount > 0}>
+              <section class="inspector-section" data-inspector-panel="approvals-summary">
+                <div class="inspector-section-title text-warning">
+                  <span class="inline-flex items-center gap-2">
+                    <AlertTriangle size={15} />
+                    <span>Waiting approval</span>
+                  </span>
+                  <span class="tabular-nums font-mono text-[13px]">
+                    {props.pendingApprovalsCount} pending
+                  </span>
+                </div>
+              </section>
+            </Show>
+
+            <Show when={activeGoal()}>
+              {(goal) => (
+                <section class="inspector-section" data-inspector-panel="goal">
+                  <div class="inspector-section-title">
+                    <span class="inline-flex items-center gap-2">
+                      <Layers size={15} class="text-primary" />
+                      <span>Active goal</span>
+                    </span>
+                    <span class="tool-meta-inline">{goal().status}</span>
+                  </div>
+                  <p class="m-0 text-[13px] text-foreground">{goal().objective}</p>
+                  <div class="flex flex-wrap gap-3 text-[13px] text-muted-foreground tabular-nums">
+                    <Show when={goal().tokensUsed !== undefined}>
+                      <span>
+                        Tokens {formatCompactNum(goal().tokensUsed!)}
+                        {goal().tokenBudget !== undefined ? ` / ${formatCompactNum(goal().tokenBudget!)}` : ""}
+                      </span>
+                    </Show>
+                    <Show when={goal().rounds !== undefined}>
+                      <span>
+                        Rounds {goal().rounds}
+                        {goal().maxRounds ? ` / ${goal().maxRounds}` : ""}
+                      </span>
+                    </Show>
+                  </div>
+                </section>
+              )}
+            </Show>
+
+            <section class="inspector-section" data-inspector-panel="todos">
+              <div class="inspector-section-title">
+                <span class="inline-flex items-center gap-2">
+                  <ListTodo size={15} class="text-primary" />
+                  <span>Tasks</span>
+                </span>
+                <Show when={todoTotalCount() > 0}>
+                  <span class="tool-meta-inline">
+                    {todoDoneCount()}/{todoTotalCount()} ({todoPct()}%)
+                  </span>
+                </Show>
+              </div>
+              <Show when={todoTotalCount() > 0}>
+                <div class="rate-limit-track" aria-hidden="true">
+                  <div class="rate-limit-fill" style={{ width: `${todoPct()}%` }} />
+                </div>
+              </Show>
+              <Show when={latestTodos().explanation}>
+                <p class="m-0 text-[13px] text-muted-foreground">{latestTodos().explanation}</p>
+              </Show>
+              <Show
+                when={todoTotalCount() > 0}
+                fallback={
+                  <p class="m-0 text-[13px] text-dim-foreground">
+                    No active todo checklist in this session yet.
+                  </p>
+                }
+              >
+                <ul class="rich-list m-0 p-0 list-none">
+                  <For each={latestTodos().items}>
+                    {(item) => (
+                      <li class="rich-list-row">
+                        <Switch fallback={<Circle size={13} class="text-dim-foreground shrink-0" />}>
+                          <Match when={item.status === "completed"}>
+                            <CheckCircle2 size={13} class="text-success shrink-0" />
+                          </Match>
+                          <Match when={item.status === "in_progress"}>
+                            <Clock size={13} class="text-warning shrink-0" />
+                          </Match>
+                        </Switch>
+                        <span
+                          class={
+                            item.status === "completed"
+                              ? "text-[13px] line-through text-muted-foreground flex-1"
+                              : "text-[13px] text-foreground flex-1"
+                          }
+                        >
+                          {item.status === "in_progress" && item.activeForm ? item.activeForm : item.content}
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </section>
+
+            <section class="inspector-section" data-inspector-panel="agents">
+              <div class="inspector-section-title">
+                <span class="inline-flex items-center gap-2">
+                  <Bot size={15} class="text-primary" />
+                  <span>Subagents & workflows</span>
+                </span>
+                <Show when={agentRows().length > 0}>
+                  <span class="tool-meta-inline">{agentRows().length}</span>
+                </Show>
+              </div>
+              <Show
+                when={agentRows().length > 0}
+                fallback={
+                  <p class="m-0 text-[13px] text-dim-foreground">
+                    Spawned subagents and background workflows appear here with live state.
+                  </p>
+                }
+              >
+                <div class="inspector-list">
+                  <For each={agentRows()}>
+                    {(ag) => (
+                      <div class="inspector-row">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-mono text-[13px] font-medium text-foreground truncate">
+                            {ag.label}
+                          </span>
+                          <span
+                            class={`tool-meta-inline ${
+                              ag.status === "working" || ag.status === "running"
+                                ? "text-warning"
+                                : ag.status === "error" || ag.status === "failed"
+                                  ? "text-destructive"
+                                  : "text-success"
+                            }`}
+                          >
+                            {ag.status}
+                          </span>
+                        </div>
+                        <Show when={ag.detail}>
+                          <div class="text-[13px] text-muted-foreground truncate">{ag.detail}</div>
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </section>
+          </Match>
+
+          <Match when={props.activeTab === "runtime"}>
+            <section class="inspector-section" data-inspector-panel="usage">
+              <div class="inspector-section-title">
+                <span class="inline-flex items-center gap-2">
+                  <Gauge size={15} class="text-primary" />
+                  <span>Context & usage</span>
+                </span>
+                <Show when={contextPct() !== null}>
+                  <span class="tool-meta-inline">{contextPct()}%</span>
+                </Show>
+              </div>
+              <Show when={contextPct() !== null}>
+                <div class="rate-limit-track" aria-hidden="true">
+                  <div
+                    class={`rate-limit-fill ${contextPct()! >= 85 ? "danger" : contextPct()! >= 70 ? "warn" : ""}`}
+                    style={{ width: `${contextPct()}%` }}
+                  />
+                </div>
+              </Show>
+              <div class="inspector-list">
+                <div class="inspector-kv-row">
+                  <span class="inspector-kv-key">Context</span>
+                  <span class="inspector-kv-val">
+                    {formatCompactNum(props.usage?.context_tokens ?? 0)}
+                    {props.model?.context_window ? ` / ${formatCompactNum(props.model.context_window)}` : ""}
+                  </span>
+                </div>
+                <Show when={props.usage?.totals}>
+                  {(t) => (
+                    <>
+                      <div class="inspector-kv-row">
+                        <span class="inspector-kv-key">Input / Output</span>
+                        <span class="inspector-kv-val">
+                          {formatCompactNum(t().input ?? 0)} / {formatCompactNum(t().output ?? 0)}
+                        </span>
+                      </div>
+                      <div class="inspector-kv-row">
+                        <span class="inspector-kv-key">Cache read / write</span>
+                        <span class="inspector-kv-val">
+                          {formatCompactNum(t().cache_read ?? 0)} / {formatCompactNum(t().cache_write ?? 0)}
+                        </span>
+                      </div>
+                      <Show when={(t().cost ?? 0) > 0 || (t().requests ?? 0) > 0}>
+                        <div class="inspector-kv-row">
+                          <span class="inspector-kv-key">Requests / Cost</span>
+                          <span class="inspector-kv-val">
+                            {t().requests ?? 0}
+                            {(t().cost ?? 0) > 0 ? ` · $${t().cost!.toFixed(4)}` : ""}
+                          </span>
+                        </div>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </div>
+            </section>
+
+            <section class="inspector-section" data-inspector-panel="rate-limits">
+              <div class="inspector-section-title">
+                <span class="inline-flex items-center gap-2">
+                  <Activity size={15} class="text-primary" />
+                  <span>Rate limits</span>
+                </span>
+              </div>
+              <Show
+                when={rateLimitEntries().length > 0}
+                fallback={
+                  <p class="m-0 text-[13px] text-dim-foreground">
+                    Provider rate limit windows appear after the first metered response.
+                  </p>
+                }
+              >
+                <div class="inspector-list">
+                  <For each={rateLimitEntries()}>
+                    {([key, rl]) => {
+                      const primaryPct = () =>
+                        rl.primary ? Math.min(100, Math.max(0, Math.round(rl.primary.used_percent))) : null;
+                      const secondaryPct = () =>
+                        rl.secondary ? Math.min(100, Math.max(0, Math.round(rl.secondary.used_percent))) : null;
+                      const primaryReset = () =>
+                        formatResetCountdown(rl.primary?.reset_at ?? rl.primary?.reset_at_ms);
+                      const secondaryReset = () =>
+                        formatResetCountdown(rl.secondary?.reset_at ?? rl.secondary?.reset_at_ms);
+                      return (
+                        <div class="inspector-row">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="font-medium text-[13px] text-foreground">
+                              {rl.limit_name || key}
+                            </span>
+                            <Show when={rl.credits}>
+                              <span class="tool-meta-inline">{rl.credits}</span>
+                            </Show>
+                          </div>
+                          <Show when={rl.reached}>
+                            <div class="text-[13px] text-destructive">{rl.reached}</div>
+                          </Show>
+                          <Show when={primaryPct() !== null}>
+                            <div class="flex flex-col gap-1">
+                              <div class="flex items-center justify-between text-[13px] text-muted-foreground tabular-nums">
+                                <span>
+                                  {rl.primary?.window_minutes
+                                    ? formatWindowLabel(rl.primary.window_minutes)
+                                    : "Primary window"}
+                                  {primaryReset() ? ` · ${primaryReset()}` : ""}
+                                </span>
+                                <span class="font-mono">{primaryPct()}%</span>
+                              </div>
+                              <div class="rate-limit-track">
+                                <div
+                                  class={`rate-limit-fill ${primaryPct()! >= 90 ? "danger" : primaryPct()! >= 75 ? "warn" : ""}`}
+                                  style={{ width: `${primaryPct()}%` }}
+                                />
+                              </div>
+                            </div>
+                          </Show>
+                          <Show when={secondaryPct() !== null}>
+                            <div class="flex flex-col gap-1">
+                              <div class="flex items-center justify-between text-[13px] text-muted-foreground tabular-nums">
+                                <span>
+                                  {rl.secondary?.window_minutes
+                                    ? formatWindowLabel(rl.secondary.window_minutes)
+                                    : "Secondary window"}
+                                  {secondaryReset() ? ` · ${secondaryReset()}` : ""}
+                                </span>
+                                <span class="font-mono">{secondaryPct()}%</span>
+                              </div>
+                              <div class="rate-limit-track">
+                                <div
+                                  class={`rate-limit-fill ${secondaryPct()! >= 90 ? "danger" : secondaryPct()! >= 75 ? "warn" : ""}`}
+                                  style={{ width: `${secondaryPct()}%` }}
+                                />
+                              </div>
+                            </div>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </section>
+
+            <section class="inspector-section" data-inspector-panel="provenance">
+              <div class="inspector-section-title">
+                <span class="inline-flex items-center gap-2">
+                  <GitCommitHorizontal size={15} class="text-primary" />
+                  <span>Runtime & provenance</span>
+                </span>
+              </div>
+              <div class="inspector-list">
+                <div class="inspector-kv-row">
+                  <span class="inspector-kv-key">Model</span>
+                  <span class="inspector-kv-val" title={props.model?.ref}>
+                    {props.model?.ref ?? "none"}
+                    <span class="text-dim-foreground"> · {props.modelScope}</span>
+                  </span>
+                </div>
+                <Show when={props.effort}>
+                  <div class="inspector-kv-row">
+                    <span class="inspector-kv-key">Reasoning effort</span>
+                    <span class="inspector-kv-val">
+                      {props.effort}
+                      <span class="text-dim-foreground"> · {props.effortScope}</span>
+                    </span>
+                  </div>
+                </Show>
+                <div class="inspector-kv-row">
+                  <span class="inspector-kv-key">Permission</span>
+                  <span class="inspector-kv-val">
+                    {props.permission.label || props.permission.preset}
+                    {props.permission.partial ? " (partial)" : ""}
+                  </span>
+                </div>
+                <div class="inspector-kv-row">
+                  <span class="inspector-kv-key">UI lease</span>
+                  <span class="inspector-kv-val">
+                    {props.uiResponder ? "interactive responder" : "read-only"}
+                  </span>
+                </div>
+                <Show when={props.serverInfo}>
+                  {(srv) => (
+                    <>
+                      <div class="inspector-kv-row">
+                        <span class="inspector-kv-key">Host</span>
+                        <span class="inspector-kv-val">
+                          {srv().name} {srv().version}
+                          {props.protocolVersion ? ` (RPC ${props.protocolVersion})` : ""}
+                        </span>
+                      </div>
+                      <Show when={srv().branch || srv().commit}>
+                        <div class="inspector-kv-row">
+                          <span class="inspector-kv-key">Build</span>
+                          <span class="inspector-kv-val">
+                            {[srv().branch, srv().commit?.slice(0, 9), srv().dirty ? "dirty" : undefined]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </div>
+                      </Show>
+                      <Show when={srv().locked_commit}>
+                        <div class="inspector-kv-row">
+                          <span class="inspector-kv-key">Locked commit</span>
+                          <span class="inspector-kv-val">{srv().locked_commit!.slice(0, 9)}</span>
+                        </div>
+                      </Show>
+                      <Show when={srv().dist_digest}>
+                        <div class="inspector-kv-row">
+                          <span class="inspector-kv-key">Asset digest</span>
+                          <span class="inspector-kv-val" title={srv().dist_digest}>
+                            {srv().dist_digest!.slice(0, 14)}
+                          </span>
+                        </div>
+                      </Show>
+                      <Show when={srv().local !== undefined}>
+                        <div class="inspector-kv-row">
+                          <span class="inspector-kv-key">Source mode</span>
+                          <span class="inspector-kv-val">{srv().local ? "local checkout" : "bundled"}</span>
+                        </div>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+                <Show when={props.session}>
+                  {(sess) => (
+                    <>
+                      <div class="inspector-kv-row">
+                        <span class="inspector-kv-key">Session</span>
+                        <span class="inspector-kv-val" title={sess().session_id}>
+                          {sess().session_id.slice(0, 14)}
+                        </span>
+                      </div>
+                      <div class="inspector-kv-row">
+                        <span class="inspector-kv-key">Workspace</span>
+                        <span class="inspector-kv-val" title={sess().cwd}>
+                          {sess().cwd}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </Show>
+              </div>
+            </section>
+          </Match>
+        </Switch>
+      </div>
+    </aside>
+  );
+}
