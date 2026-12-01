@@ -21,6 +21,7 @@
         "@fontsource-variable/geist-mono": "^5.3.0",
         "@kobalte/core": "^0.13.14",
         "@mare-web/node-renderer": "workspace:*",
+        "@mare-web/panel-sdk": "workspace:*",
         "@tanstack/solid-virtual": "^3.13.55",
         "clsx": "^2.1.1",
         "lucide-solid": "^1.81.0",

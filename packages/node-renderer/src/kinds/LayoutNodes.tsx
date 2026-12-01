@@ -148,7 +148,7 @@ export function BlockView(props: {
   const borderHl = () => resolveHighlightName(props.node.border_style ?? "MareBorder") ?? "MareBorder";
   const borderCls = () =>
     `mare-node-block border-${props.node.border ?? "single"} ${sanitizeHlClassName(borderHl())}`;
-  const borderColor = () => `var(--mare-${borderHl().replace(/[^a-zA-Z0-9_-]/g, "_")}-fg, var(--border, #283142))`;
+  const borderColor = () => `var(--mare-${borderHl().replace(/[^a-zA-Z0-9_-]/g, "_")}-fg, var(--border))`;
 
   return (
     <div

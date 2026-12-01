@@ -830,3 +830,168 @@ export interface ConfigDescribeResult {
   options: Record<string, OptionDescriptor>;
   warnings?: string[];
 }
+
+export type ContentHashStatus = "matched" | "mismatch" | "skipped" | "absent";
+export type ProvenanceStatus =
+  | "release_verified"
+  | "commit_pin"
+  | "local_dev"
+  | "unverified"
+  | "mismatch";
+
+export interface WebProvenanceInfo {
+  status: ProvenanceStatus;
+  commit?: string;
+  locked_commit?: string;
+  branch?: string;
+  local?: boolean;
+  dirty?: boolean;
+  source_commit?: string;
+  release_tag?: string;
+}
+
+export interface WebAssetInfo {
+  asset_id: string;
+  asset_epoch?: string;
+  prefix: string;
+  dir?: string;
+  plugin?: string;
+  index?: string;
+  fallback?: string;
+  dist_digest?: string;
+  content_hash?: string;
+  content_hash_status?: ContentHashStatus;
+  commit?: string;
+  locked_commit?: string;
+  branch?: string;
+  local?: boolean;
+  dirty?: boolean;
+  source_commit?: string;
+  release_tag?: string;
+  provenance_status?: ProvenanceStatus;
+  assets_missing?: boolean;
+}
+
+export type PanelSlot = "main" | "inspector" | string;
+export type PanelScope = "session" | "host";
+
+export type PanelTarget =
+  | { scope: "host" }
+  | { scope: "session"; session_id: string; expected_epoch: string };
+
+export interface PanelServiceRequirement {
+  service: string;
+  methods?: string[];
+  capabilities?: string[];
+}
+
+export type PanelUnavailableCode =
+  | "service_missing"
+  | "method_unavailable"
+  | "capability_missing"
+  | "remote_admin_required"
+  | "permission_denied"
+  | "assets_missing"
+  | "integrity_failed"
+  | "reloading"
+  | string;
+
+export interface PanelUnavailableReason {
+  code: PanelUnavailableCode;
+  message?: string;
+  service?: string;
+  method?: string;
+  capability?: string;
+}
+
+export interface PanelView {
+  plugin: string;
+  panel_id: string;
+  title: string;
+  icon?: string;
+  slot: PanelSlot;
+  entry?: string;
+  entry_url?: string;
+  scope: PanelScope;
+  requires_services?: PanelServiceRequirement[];
+  requires_remote_admin?: boolean;
+  order?: number;
+  asset_epoch?: string;
+  mount_generation?: string;
+  asset_id?: string;
+  dist_digest?: string;
+  provenance?: WebProvenanceInfo;
+  methods?: string[];
+  ready: boolean;
+  unavailable_reason?: string | PanelUnavailableReason;
+  provenance_status?: ProvenanceStatus;
+  release_tag?: string;
+  source_commit?: string;
+  commit?: string;
+  locked_commit?: string;
+  branch?: string;
+  local?: boolean;
+  dirty?: boolean;
+  content_hash?: string;
+  content_hash_status?: ContentHashStatus;
+  assets_missing?: boolean;
+}
+
+export interface PanelSnapshot {
+  data: PanelView[];
+}
+
+export interface OpenPanelParams {
+  target: PanelTarget;
+  key: { plugin: string; panel_id: string };
+  mount_generation: string;
+}
+
+export interface OpenPanelResult {
+  instance_id: string;
+  mount_generation: string;
+  entry_url: string;
+  dist_digest?: string;
+  methods: string[];
+}
+
+export interface CallPanelParams {
+  instance_id: string;
+  method: string;
+  params?: unknown;
+}
+
+export interface ClosePanelParams {
+  instance_id: string;
+}
+
+export interface WebCatalogChangedEvent {
+  revision?: number;
+  session_id?: string;
+  reason?: string;
+  asset_epoch?: string;
+  plugin?: string;
+  prefix?: string;
+  dist_digest?: string;
+}
+
+export interface ServiceMethodDescriptor {
+  doc?: string;
+  expose?: string;
+  access?: string;
+  scope?: "host" | "workspace" | "session" | string;
+  parameters?: {
+    properties?: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export interface ServiceCatalogEntry {
+  name: string;
+  doc?: string;
+  methods?: Record<string, ServiceMethodDescriptor>;
+}
+
+export interface ServicesListResult {
+  data: ServiceCatalogEntry[];
+}

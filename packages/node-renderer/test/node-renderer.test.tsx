@@ -250,4 +250,26 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(added.length).toBe(2);
     expect(deleted.length).toBe(2);
   });
+
+  test("binds reverse styles, Block borders, and node-renderer.css Strictly to CSS theme tokens (#20)", async () => {
+    const { resolveWireStyle } = await import("../src/style");
+    const rev = resolveWireStyle({ reverse: true });
+    expect(rev.style?.color).toBe("var(--mare-bg, var(--bg-app))");
+    expect(rev.style?.["background-color"]).toBe("var(--mare-fg, var(--text, currentColor))");
+
+    const sampleTheme = goldenTheme as ThemeSnapshot;
+    const css = buildThemeStylesheet({
+      ...sampleTheme,
+      styles: {
+        ...sampleTheme.styles,
+        ReversedNoColors: { reverse: true },
+      },
+    });
+    expect(css).toContain(".hl-ReversedNoColors { color: var(--mare-bg, var(--bg-app)); background-color: var(--mare-fg, var(--text)); }");
+    expect(css).not.toMatch(/#0c0e13|#e6e9f0|#111318|#e6edf3|#283142/i);
+
+    const blockEl = mountNode({ type: "block", child: "hello" }).querySelector(".mare-node-block") as HTMLElement | null;
+    expect(blockEl).not.toBeNull();
+    expect(blockEl!.getAttribute("style") ?? "").not.toContain("#283142");
+  });
 });

@@ -25,6 +25,24 @@ jobs:
       - run: bun run check
       - run: bun run test
       - run: bun run build
+      - run: bun run build:manifest
+      - run: bun run verify:manifest
+
+  e2e-panels:
+    name: Sandboxed PanelHost Playwright E2E
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run build:manifest
+      - run: bun run verify:manifest
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Run sandboxed PanelHost E2E
+        run: bun run e2e:panels
 
   # smoke and browser e2e require a compiled `mare` binary, so this job stays manual
   # via workflow_dispatch (downloading a release asset from `signalridge/mare` or URL).

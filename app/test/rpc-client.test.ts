@@ -601,4 +601,61 @@ describe("MareRpcClient", () => {
       AbortSignal.prototype.removeEventListener = origRemoveListener;
     }
   });
+
+  test("call({ signal }) sends $/cancel_request and rejects aborted calls while ignoring late replies", async () => {
+    const sockets: MockWebSocket[] = [];
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      probeAuth: async () => true,
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    const ws = sockets[0]!;
+    ws.emitOpen();
+    await Bun.sleep(0);
+    const init = JSON.parse(ws.sent[0]!);
+    ws.emitMessage({
+      jsonrpc: "2.0",
+      id: init.id,
+      result: {
+        protocol_version: "3.1",
+        server: { name: "mare", version: "1.1.0" },
+        capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+      },
+    });
+    await Bun.sleep(0);
+
+    // Pre-aborted signal must not dispatch over WebSocket
+    const preAc = new AbortController();
+    preAc.abort();
+    const sentBefore = ws.sent.length;
+    await expect(client.call("usage.get", {}, { signal: preAc.signal })).rejects.toMatchObject({
+      rpcCode: "aborted",
+    });
+    expect(ws.sent.length).toBe(sentBefore);
+
+    // In-flight abort sends $/cancel_request with request id and ignores late result
+    const ac = new AbortController();
+    const pendingCall = client.call("usage.get", { session_id: "s1" }, { signal: ac.signal });
+    const reqMsg = JSON.parse(ws.sent[ws.sent.length - 1]!);
+    ac.abort();
+    await expect(pendingCall).rejects.toMatchObject({ rpcCode: "aborted" });
+
+    const cancelMsg = JSON.parse(ws.sent[ws.sent.length - 1]!);
+    expect(cancelMsg).toEqual({
+      jsonrpc: "2.0",
+      method: "$/cancel_request",
+      params: { id: reqMsg.id },
+    });
+
+    // Late response after abort should not throw
+    ws.emitMessage({ jsonrpc: "2.0", id: reqMsg.id, result: { late: true } });
+    client.stop();
+  });
 });

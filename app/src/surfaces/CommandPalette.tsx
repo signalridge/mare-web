@@ -6,7 +6,7 @@ import { isComposingKeyEvent } from "../lib/utils";
 
 export interface PaletteItem {
   id: string;
-  category: "Action" | "Command" | "Session" | "Shortcut";
+  category: "Action" | "Panel" | "Command" | "Session" | "Shortcut";
   title: string;
   subtitle?: string;
   shortcut?: string;

@@ -14,6 +14,7 @@ import {
   isPlainObject,
   sanitizePanelBinding,
   validateExactParentOrigin,
+  validatePanelEntryUrl,
   type FocusReleaseDirection,
   type PanelBinding,
   type PanelInitMessage,
@@ -54,6 +55,10 @@ export interface PanelCallContext {
   binding: PanelBinding;
 }
 
+const DEFAULT_REQUEST_SEQ_WINDOW = 1024;
+const DEFAULT_MAX_OPAQUE_REQUEST_IDS = 1024;
+const CANONICAL_SEQ_RE = /^(?:0|[1-9]\d*)$/;
+
 export interface PanelHostBridgeOptions {
   container?: HTMLElement | null;
   iframe?: HTMLIFrameElement;
@@ -64,12 +69,14 @@ export interface PanelHostBridgeOptions {
   theme?: PanelThemeSnapshotInput | SanitizedThemeSnapshot | null;
   connectionGeneration: number;
   viewGeneration: number;
-  triggerElement?: HTMLElement | null;
+  triggerElement?: HTMLElement | null | (() => HTMLElement | null | undefined);
   slotContainer?: HTMLElement | null;
   handshakeTimeoutMs?: number;
   disposeAckTimeoutMs?: number;
   maxConcurrentCalls?: number;
   maxMessageBytes?: number;
+  requestSeqWindowSize?: number;
+  maxTrackedRequestIds?: number;
   windowObj?: Window;
   documentObj?: Document;
   onCall: (method: string, params: unknown, ctx: PanelCallContext) => Promise<unknown> | unknown;
@@ -117,7 +124,12 @@ function toPanelErrorPayload(err: unknown): { code: string; message: string; dat
 }
 
 function isFocusableAttached(el: HTMLElement | null | undefined, doc: Document): el is HTMLElement {
-  return Boolean(el && el.isConnected && doc.contains(el));
+  if (!el || !el.isConnected || !doc.contains(el)) return false;
+  if ((el as HTMLButtonElement).disabled === true) return false;
+  if (typeof el.closest === "function" && el.closest("[inert], [hidden], [aria-hidden='true']")) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -129,6 +141,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   const win = options.windowObj ?? window;
   const doc = options.documentObj ?? win.document;
   const exactParentOrigin = validateExactParentOrigin(options.exactParentOrigin);
+  const safeEntryUrl = validatePanelEntryUrl(options.entryUrl, exactParentOrigin);
   const binding = sanitizePanelBinding(options.binding);
   const allowedMethods = new Set(options.methods.filter((m) => typeof m === "string" && m.length > 0));
 
@@ -136,6 +149,14 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   const disposeAckTimeoutMs = Math.max(1, options.disposeAckTimeoutMs ?? DEFAULT_DISPOSE_ACK_TIMEOUT_MS);
   const maxConcurrentCalls = Math.max(1, options.maxConcurrentCalls ?? DEFAULT_MAX_CONCURRENT_CALLS);
   const maxMessageBytes = Math.max(256, options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES);
+  const rawSeqWindow = options.requestSeqWindowSize ?? DEFAULT_REQUEST_SEQ_WINDOW;
+  const requestSeqWindowSize = Number.isFinite(rawSeqWindow)
+    ? Math.max(1, Math.floor(rawSeqWindow))
+    : DEFAULT_REQUEST_SEQ_WINDOW;
+  const rawMaxOpaque = options.maxTrackedRequestIds ?? DEFAULT_MAX_OPAQUE_REQUEST_IDS;
+  const maxOpaqueRequestIds = Number.isFinite(rawMaxOpaque)
+    ? Math.max(1, Math.floor(rawMaxOpaque))
+    : DEFAULT_MAX_OPAQUE_REQUEST_IDS;
 
   const iframe = options.iframe ?? doc.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");
@@ -152,8 +173,49 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   let currentTheme = sanitizeThemeSnapshot(options.theme ?? null);
   let lastThemeRevision = currentTheme ? currentTheme.revision : -Infinity;
 
-  const usedRequestIds = new Set<string>();
+  const instanceSeqPrefix = `${binding.instance_id}:`;
+  let seqWatermark = -1;
+  let maxInstanceSeq = -1;
+  const recentInstanceSeqs = new Set<number>();
+  const usedOpaqueRequestIds = new Set<string>();
   const pendingCalls = new Map<string, AbortController>();
+
+  const parseInstanceSeq = (id: string): number | null => {
+    if (!id.startsWith(instanceSeqPrefix)) return null;
+    const rawSeq = id.slice(instanceSeqPrefix.length);
+    if (!CANONICAL_SEQ_RE.test(rawSeq)) return null;
+    const n = Number(rawSeq);
+    return Number.isSafeInteger(n) ? n : null;
+  };
+
+  const isRequestIdSeen = (id: string): boolean => {
+    const seq = parseInstanceSeq(id);
+    if (seq !== null) {
+      return seq <= seqWatermark || recentInstanceSeqs.has(seq);
+    }
+    return usedOpaqueRequestIds.has(id);
+  };
+
+  const recordAcceptedRequestId = (id: string): void => {
+    const seq = parseInstanceSeq(id);
+    if (seq !== null) {
+      recentInstanceSeqs.add(seq);
+      if (seq > maxInstanceSeq) {
+        maxInstanceSeq = seq;
+      }
+      const targetWatermark = maxInstanceSeq - requestSeqWindowSize;
+      if (targetWatermark > seqWatermark) {
+        seqWatermark = targetWatermark;
+        for (const seen of recentInstanceSeqs) {
+          if (seen <= seqWatermark) {
+            recentInstanceSeqs.delete(seen);
+          }
+        }
+      }
+      return;
+    }
+    usedOpaqueRequestIds.add(id);
+  };
 
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let disposeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -207,7 +269,8 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
     if (typeof id !== "string" || id.length === 0) {
       return;
     }
-    if (usedRequestIds.has(id)) {
+    const instanceSeq = parseInstanceSeq(id);
+    if (isRequestIdSeen(id)) {
       try {
         postToPort({
           protocol: MARE_PANEL_PROTOCOL,
@@ -252,7 +315,25 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       return;
     }
 
-    usedRequestIds.add(id);
+    if (instanceSeq === null && usedOpaqueRequestIds.size >= maxOpaqueRequestIds) {
+      try {
+        postToPort({
+          protocol: MARE_PANEL_PROTOCOL,
+          v: MARE_PANEL_VERSION,
+          type: "ERROR",
+          id,
+          error: {
+            code: "invalid_request_id",
+            message: "Custom request id limit reached; use monotonic instance sequence ids",
+          },
+        });
+      } catch {
+        // Port may already be closing.
+      }
+      return;
+    }
+
+    recordAcceptedRequestId(id);
 
     const callController = new AbortController();
     pendingCalls.set(id, callController);
@@ -334,14 +415,18 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
     if (!focusInsideIframe) {
       return;
     }
-    const target = isFocusableAttached(options.triggerElement, doc)
-      ? options.triggerElement
-      : isFocusableAttached(options.slotContainer, doc)
-        ? options.slotContainer
-        : null;
-    if (target) {
-      target.focus();
-      options.onFocusRestored?.(target);
+    const resolvedTrigger =
+      typeof options.triggerElement === "function"
+        ? options.triggerElement()
+        : options.triggerElement;
+    const candidates = [resolvedTrigger, options.slotContainer];
+    for (const candidate of candidates) {
+      if (!isFocusableAttached(candidate, doc)) continue;
+      candidate.focus();
+      if (doc.activeElement === candidate) {
+        options.onFocusRestored?.(candidate);
+        return;
+      }
     }
   };
 
@@ -583,6 +668,8 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       ctrl.abort();
     }
     pendingCalls.clear();
+    recentInstanceSeqs.clear();
+    usedOpaqueRequestIds.clear();
     rejectReady(new PanelSdkError("disposed", `Panel bridge disposed (${reason})`));
 
     if (!instanceCloseNotified) {
@@ -634,13 +721,13 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   };
 
   win.addEventListener("message", onWindowMessage);
+  iframe.src = buildPanelEntryUrl(safeEntryUrl, nonce, exactParentOrigin);
   iframe.addEventListener("load", onIframeLoad);
 
   if (options.container && !iframe.isConnected) {
     options.container.appendChild(iframe);
   }
   expectedContentWindow = iframe.contentWindow;
-  iframe.src = buildPanelEntryUrl(options.entryUrl, nonce, exactParentOrigin);
 
   handshakeTimer = setTimeout(() => {
     handshakeTimer = undefined;
