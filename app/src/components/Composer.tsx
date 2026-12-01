@@ -709,7 +709,9 @@ export function Composer(props: ComposerProps) {
                           title={
                             editable()
                               ? "Edit queued input"
-                              : "Text edit unavailable after reload because media bytes are held on host; promote to steer or remove."
+                              : item.attachmentsKnown === false
+                                ? "Attachment metadata is still syncing; promote to steer or remove."
+                                : "Text edit unavailable after reload because media bytes are held on host; promote to steer or remove."
                           }
                           aria-label="Edit queued input"
                         >

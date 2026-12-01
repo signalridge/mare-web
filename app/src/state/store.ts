@@ -1,6 +1,5 @@
 import { createSignal } from "solid-js";
 import { applyThemeToDocument, type ThemeSnapshot, type WireNode } from "@mare-web/node-renderer";
-import { runViewTransition } from "../lib/utils";
 import { MareRpcClient, RpcCallError, type ConnectionState, type RpcClientOptions } from "../rpc/client";
 import type {
   AgentEventEnvelope,
@@ -210,7 +209,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [toasts, setToasts] = createSignal<ToastNotice[]>([]);
 
   let nextToastId = 1;
-  const requestedPresentationKeys = new Set<string>();
+  const presentationCache = new Map<
+    string,
+    { key: string | null; snap: MarkdownPresentationSnapshot }
+  >();
+  const inflightPresentations = new Map<
+    string,
+    { promise: Promise<void>; token: object }
+  >();
+  let presentationClearGen = 0;
   let lastSeq: number | null = null;
   let subscribedEpoch: string | null = null;
   let hydratingBaseline = false;
@@ -225,12 +232,23 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let attachGeneration = 0;
   let subagentsGeneration = 0;
   let sessionsFetchGen = 0;
+  let queueSyncGen = 0;
   let pendingSwitchSessionId: string | null = null;
   let hasLivePermission = false;
-  let pendingTimelineTransition = false;
   let failedPromptRetry: { key: string; requestId: string } | null = null;
   const localQueueAttachments = new Map<string, ComposerAttachment[]>();
   const [localQueueVersion, setLocalQueueVersion] = createSignal(0);
+
+  function hasImageBytes<T extends { mime?: unknown; data?: unknown }>(
+    img: T | undefined | null,
+  ): img is T & { mime: string; data: string } {
+    return (
+      typeof img?.mime === "string" &&
+      img.mime.length > 0 &&
+      typeof img?.data === "string" &&
+      img.data.length > 0
+    );
+  }
 
   function hasMethod(method: string): boolean {
     return hasMethodsList() ? allowedMethods().has(method) : true;
@@ -244,7 +262,12 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     failedPromptRetry = null;
   }
 
-  function mergeQueueWithLocal(items: QueuedInput[], pruneMissing = true): QueuedInput[] {
+  function mergeQueueWithLocal(
+    items: QueuedInput[],
+    opts: { pruneMissing?: boolean; authoritative?: boolean } = {},
+  ): QueuedInput[] {
+    const pruneMissing = opts.pruneMissing ?? true;
+    const authoritative = opts.authoritative ?? false;
     const prevById = new Map<string, QueuedInput>();
     for (const q of queue()) {
       const id = q.input_id ?? q.id;
@@ -258,18 +281,18 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const localAtts = id ? localQueueAttachments.get(id) : undefined;
       const hasImages = Array.isArray(item.images) && item.images.length > 0;
       const serverHasUsableImages =
-        hasImages && item.images!.every((img) => Boolean(img.data || img.path));
+        hasImages && item.images!.every((img) => hasImageBytes(img));
       const prevHasUsableImages =
         Array.isArray(prev?.images) &&
         prev!.images.length > 0 &&
-        prev!.images.every((img) => Boolean(img.data || img.path));
+        prev!.images.every((img) => hasImageBytes(img));
       const localImageParts = localAtts
-        ?.filter((a) => a.kind === "image" && Boolean(a.data || a.path))
+        ?.filter((a) => a.kind === "image" && hasImageBytes(a))
         .map((a) => ({
           mime: a.mime,
           size: a.size,
+          data: a.data!,
           ...(a.path ? { path: a.path } : {}),
-          ...(a.data ? { data: a.data } : {}),
         }));
       const nextImages = serverHasUsableImages
         ? item.images
@@ -281,7 +304,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
               ? item.images
               : prev?.images;
 
-      const hasContent = Array.isArray(item.content) && item.content.length > 0;
+      const hasServerContent = Array.isArray(item.content) && item.content.length > 0;
+      const serverContentHasUsableMedia =
+        hasServerContent &&
+        item.content!.every((b) => b.type !== "image" || hasImageBytes(b));
+      const prevContentHasUsableMedia =
+        Array.isArray(prev?.content) &&
+        prev!.content.length > 0 &&
+        prev!.content.every((b) => b.type !== "image" || hasImageBytes(b));
       const localFileContent = localAtts
         ?.filter((a) => a.kind === "file" && Boolean(a.path))
         .map((a) => ({
@@ -290,17 +320,25 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           name: a.name,
           ...(a.mime ? { mime: a.mime } : {}),
         }));
-      const nextContent = hasContent
+      const nextContent = serverContentHasUsableMedia
         ? item.content
-        : prev?.content?.length
-          ? prev.content
+        : prevContentHasUsableMedia
+          ? prev!.content
           : localFileContent && localFileContent.length > 0
             ? localFileContent
-            : undefined;
+            : hasServerContent
+              ? item.content
+              : prev?.content;
+
+      const itemHasExplicitMeta = Array.isArray(item.images) || Array.isArray(item.content);
+      const attachmentsKnown = Boolean(
+        authoritative || itemHasExplicitMeta || prev?.attachmentsKnown || localAtts !== undefined,
+      );
       return {
         ...item,
         ...(nextImages && nextImages.length > 0 ? { images: nextImages } : {}),
         ...(nextContent && nextContent.length > 0 ? { content: nextContent } : {}),
+        attachmentsKnown,
       };
     });
     if (pruneMissing) {
@@ -339,8 +377,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setEditorHint(null);
     setEditorState(null);
     setFlags({});
+    presentationClearGen += 1;
+    presentationCache.clear();
+    inflightPresentations.clear();
     setMarkdownPresentations({});
-    requestedPresentationKeys.clear();
   }
 
   const rpc = new MareRpcClient({
@@ -373,6 +413,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       subscribeGeneration += 1;
       attachGeneration += 1;
       subagentsGeneration += 1;
+      queueSyncGen += 1;
       pendingSwitchSessionId = null;
       hydratingBaseline = false;
       hydratingSnapshot = false;
@@ -670,26 +711,31 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setEditorConfig(params);
   });
 
-  function setBoundedPresentation(snap: MarkdownPresentationSnapshot): void {
-    setMarkdownPresentations((prev) => {
-      const next: Record<string, MarkdownPresentationSnapshot> = { ...prev };
-      if (snap.document_id in next) {
-        delete next[snap.document_id];
-      }
-      next[snap.document_id] = snap;
-      const keys = Object.keys(next);
-      if (keys.length > MAX_PRESENTATION_CACHE) {
-        for (let i = 0; i < keys.length - MAX_PRESENTATION_CACHE; i++) {
-          delete next[keys[i]!];
-        }
-      }
-      return next;
-    });
+  function syncMarkdownPresentationsSignal(): void {
+    const next: Record<string, MarkdownPresentationSnapshot> = {};
+    for (const [docId, entry] of presentationCache) {
+      next[docId] = entry.snap;
+    }
+    setMarkdownPresentations(next);
+  }
+
+  function setBoundedPresentation(
+    snap: MarkdownPresentationSnapshot,
+    cacheKey: string | null = null,
+  ): void {
+    presentationCache.delete(snap.document_id);
+    presentationCache.set(snap.document_id, { key: cacheKey, snap });
+    while (presentationCache.size > MAX_PRESENTATION_CACHE) {
+      const oldestDocId = presentationCache.keys().next().value;
+      if (oldestDocId === undefined) break;
+      presentationCache.delete(oldestDocId);
+    }
+    syncMarkdownPresentationsSignal();
   }
 
   rpc.onNotification<MarkdownPresentationSnapshot>("ui.markdown_changed", (snap) => {
     if (!snap || !snap.document_id || !isActiveSessionTarget(snap.session_id)) return;
-    setBoundedPresentation(snap);
+    setBoundedPresentation(snap, null);
   });
 
   function handleComponentUpdate(params: UiComponentUpdateParams): void {
@@ -769,7 +815,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     pushToast(`Event stream failed: ${params?.error ?? "unknown"}`, "error");
     const s = activeSession();
     if (s) {
-      void subscribeToSession(s.session_id, s.session_epoch, true, sessionTransitionGen);
+      triggerRecoverySubscribe(s.session_id, sessionTransitionGen);
     }
   });
 
@@ -896,7 +942,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setActiveTurnId(retained.active_turn?.turn_id ?? null);
     const steer = retained.queue?.steer ?? [];
     const follow = retained.queue?.follow_up ?? [];
-    setQueue(mergeQueueWithLocal([...steer, ...follow]));
+    queueSyncGen += 1;
+    setQueue(mergeQueueWithLocal([...steer, ...follow], { pruneMissing: true, authoritative: true }));
 
     const permEv = retained.events?.["permission/changed"] as
       | { preset?: string; label?: string; partial?: boolean }
@@ -994,56 +1041,26 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           buildTimelineFromSessionItems(items),
           activeItems,
         );
-        if (pendingTimelineTransition) {
-          pendingTimelineTransition = false;
-          runViewTransition(() => setTimeline(fromItems));
-        } else {
-          setTimeline(fromItems);
-        }
-        lastSeq = snap.seq;
-        hydratingBaseline = false;
-        hydratingSnapshot = false;
-        setSyncState("live");
-        replayBufferedEvents();
+        commitHydratedTimeline(
+          fromItems,
+          snap.seq,
+          snapSid,
+          myGen,
+          myTransGen,
+          snap.session_epoch,
+        );
         return;
       }
 
-      if (!isCurrent()) {
-        bail();
-        return;
-      }
       const nextEntries = buildTimelineFromBaseline(rawEntries, activeItems);
-      lastSeq = snap.seq;
-      hydratingBaseline = false;
-      hydratingSnapshot = false;
-      setSyncState("live");
-
-      // Apply buffered events with offset validation
-      bufferedEvents.sort((a, b) => a.seq - b.seq);
-      let mismatch = false;
-      for (const ev of bufferedEvents) {
-        if (ev.seq <= lastSeq) continue;
-        lastSeq = ev.seq;
-        const res = applyTimelineEvent(nextEntries, ev);
-        applySideEffects(ev);
-        if (res.offsetMismatch) {
-          mismatch = true;
-          break;
-        }
-      }
-      bufferedEvents = [];
-      if (pendingTimelineTransition) {
-        pendingTimelineTransition = false;
-        runViewTransition(() => setTimeline(nextEntries));
-      } else {
-        setTimeline(nextEntries);
-      }
-
-      if (mismatch && isCurrent()) {
-        triggerRecoverySubscribe(snapSid, myTransGen);
-      } else if (isCurrent()) {
-        recoveryRetryCount = 0;
-      }
+      commitHydratedTimeline(
+        nextEntries,
+        snap.seq,
+        snapSid,
+        myGen,
+        myTransGen,
+        snap.session_epoch,
+      );
     } catch (err) {
       if (myGen !== subscribeGeneration || myTransGen !== sessionTransitionGen) return;
       hydratingBaseline = false;
@@ -1074,15 +1091,53 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     void subscribeToSession(sid, undefined, true, transGen);
   }
 
-  function replayBufferedEvents(): void {
+  function commitHydratedTimeline(
+    entries: TimelineEntry[],
+    nextSeq: number | null,
+    sessionId: string,
+    myGen: number,
+    myTransGen: number,
+    expectedEpoch?: string | null,
+  ): boolean {
+    if (
+      myGen !== subscribeGeneration ||
+      myTransGen !== sessionTransitionGen ||
+      activeSession()?.session_id !== sessionId ||
+      (expectedEpoch && subscribedEpoch !== expectedEpoch)
+    ) {
+      if (myGen === subscribeGeneration) {
+        hydratingBaseline = false;
+        hydratingSnapshot = false;
+      }
+      return false;
+    }
+
     const pending = bufferedEvents;
     bufferedEvents = [];
     pending.sort((a, b) => a.seq - b.seq);
+    let resolvedSeq = nextSeq;
+    let mismatch = false;
     for (const ev of pending) {
-      if (lastSeq !== null && ev.seq <= lastSeq) continue;
-      lastSeq = ev.seq;
-      applyLiveEvent(ev);
+      if (resolvedSeq !== null && ev.seq <= resolvedSeq) continue;
+      resolvedSeq = ev.seq;
+      const res = applyTimelineEvent(entries, ev);
+      applySideEffects(ev);
+      if (res.offsetMismatch) {
+        mismatch = true;
+        break;
+      }
     }
+
+    lastSeq = resolvedSeq;
+    hydratingBaseline = false;
+    hydratingSnapshot = false;
+    setTimeline(entries);
+    setSyncState("live");
+
+    if (mismatch) {
+      triggerRecoverySubscribe(sessionId, myTransGen);
+    }
+    return true;
   }
 
   function applySideEffects(ev: AgentEventEnvelope): void {
@@ -1100,8 +1155,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         void refreshSubagents(sid);
       }
     } else if (ev.type === "queue/changed") {
+      queueSyncGen += 1;
       const items = Array.isArray(data.items) ? (data.items as QueuedInput[]) : [];
-      setQueue(mergeQueueWithLocal(items));
+      const merged = mergeQueueWithLocal(items, { pruneMissing: true, authoritative: false });
+      setQueue(merged);
+      const sid = activeSession()?.session_id;
+      if (sid && merged.some((q) => q.attachmentsKnown === false) && hasMethod("agent.list_queue")) {
+        void reconcileQueueMetadata(sid, sessionTransitionGen);
+      }
     } else if (ev.type === "item/started" || ev.type === "item/completed") {
       const sid = activeSession()?.session_id;
       const it = (data.item ?? data) as { name?: string; message?: { content?: Array<{ type?: string; name?: string }> } };
@@ -1249,16 +1310,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
             return;
           }
           const nextEntries = buildTimelineFromSessionItems(items);
-          if (pendingTimelineTransition) {
-            pendingTimelineTransition = false;
-            runViewTransition(() => setTimeline(nextEntries));
-          } else {
-            setTimeline(nextEntries);
-          }
-          lastSeq = snapSeq;
-          hydratingBaseline = false;
-          setSyncState("live");
-          replayBufferedEvents();
+          commitHydratedTimeline(
+            nextEntries,
+            snapSeq,
+            sessionId,
+            myGen,
+            transGen,
+            subscribedEpoch,
+          );
         } catch {
           if (isCurrent()) {
             hydratingBaseline = false;
@@ -1603,6 +1662,30 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  async function reconcileQueueMetadata(
+    sessionId: string,
+    transGen = sessionTransitionGen,
+  ): Promise<void> {
+    const myQueueGen = queueSyncGen;
+    try {
+      const qRes = await rpc.call<QueuedInput[] | { data?: QueuedInput[] }>(
+        "agent.list_queue",
+        { session_id: sessionId },
+      );
+      if (
+        myQueueGen !== queueSyncGen ||
+        transGen !== sessionTransitionGen ||
+        activeSession()?.session_id !== sessionId
+      ) {
+        return;
+      }
+      const list = Array.isArray(qRes) ? qRes : Array.isArray(qRes?.data) ? qRes.data : [];
+      setQueue(mergeQueueWithLocal(list, { pruneMissing: true, authoritative: true }));
+    } catch {
+      // Non-fatal; attachmentsKnown === false keeps replacement editing safely blocked.
+    }
+  }
+
   async function refreshAgentState(
     sessionId: string,
     transGen = sessionTransitionGen,
@@ -1618,18 +1701,26 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setCurrentEffort(res.effort ?? null);
       if (typeof res.queued === "number") {
         if (res.queued > 0 && !hydratingSnapshot) {
+          const myQueueGen = queueSyncGen;
           try {
             const qRes = await rpc.call<QueuedInput[] | { data?: QueuedInput[] }>(
               "agent.list_queue",
               { session_id: sessionId },
             );
-            if (transGen !== sessionTransitionGen || activeSession()?.session_id !== sessionId) return;
+            if (
+              myQueueGen !== queueSyncGen ||
+              transGen !== sessionTransitionGen ||
+              activeSession()?.session_id !== sessionId
+            ) {
+              return;
+            }
             const list = Array.isArray(qRes) ? qRes : Array.isArray(qRes?.data) ? qRes.data : [];
-            setQueue(mergeQueueWithLocal(list));
+            setQueue(mergeQueueWithLocal(list, { pruneMissing: true, authoritative: true }));
           } catch {
             // Non-fatal if host doesn't expose list_queue
           }
         } else if (res.queued === 0 && !hydratingSnapshot && queue().length > 0) {
+          queueSyncGen += 1;
           setQueue([]);
         }
       }
@@ -1771,6 +1862,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     subscribeGeneration += 1;
     attachGeneration += 1;
     subagentsGeneration += 1;
+    queueSyncGen += 1;
     hydratingBaseline = false;
     hydratingSnapshot = false;
     bufferedEvents = [];
@@ -1843,7 +1935,6 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
       if (myTransGen !== sessionTransitionGen) return;
       pendingSwitchSessionId = s.session_id;
-      pendingTimelineTransition = true;
       clearTransientSessionUi();
       await hydrateSessionState(s, true, myTransGen);
       if (myTransGen !== sessionTransitionGen) return;
@@ -1906,22 +1997,31 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function deleteSession(sessionId: string): Promise<void> {
+    const prevActive = activeSession();
+    const wasActive = prevActive?.session_id === sessionId;
+    const myTransGen = wasActive ? ++sessionTransitionGen : sessionTransitionGen;
     let deletingPending = false;
+    if (wasActive) {
+      pendingSwitchSessionId = "__deleting__";
+      deletingPending = true;
+      failedPromptRetry = null;
+      setSessionLoading(true);
+    }
     try {
-      const wasActive = activeSession()?.session_id === sessionId;
-      if (wasActive) {
-        sessionTransitionGen += 1;
-        pendingSwitchSessionId = "__deleting__";
-        deletingPending = true;
-        failedPromptRetry = null;
-        clearTransientSessionUi();
-      }
       await rpc.call("session.delete", { session_id: sessionId });
+      let ownedGen = wasActive ? myTransGen : -1;
       if (wasActive) {
+        if (myTransGen !== sessionTransitionGen) return;
+        clearTransientSessionUi();
+        setActiveSession(null);
+      } else if (activeSession()?.session_id === sessionId) {
+        ownedGen = ++sessionTransitionGen;
+        clearTransientSessionUi();
         setActiveSession(null);
       }
       await refreshSessions();
-      if (wasActive) {
+      if (ownedGen !== -1) {
+        if (ownedGen !== sessionTransitionGen) return;
         pendingSwitchSessionId = null;
         deletingPending = false;
         const remaining = sessions();
@@ -1932,10 +2032,20 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         }
       }
     } catch (err) {
+      if (wasActive && myTransGen === sessionTransitionGen) {
+        pendingSwitchSessionId = null;
+        deletingPending = false;
+        if (prevActive && activeSession()?.session_id === prevActive.session_id) {
+          void hydrateSessionState(prevActive, lastSeq === null, myTransGen);
+        }
+      }
       pushToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
-      if (deletingPending && pendingSwitchSessionId === "__deleting__") {
-        pendingSwitchSessionId = null;
+      if (wasActive && myTransGen === sessionTransitionGen) {
+        if (deletingPending && pendingSwitchSessionId === "__deleting__") {
+          pendingSwitchSessionId = null;
+        }
+        setSessionLoading(false);
       }
     }
   }
@@ -1952,14 +2062,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       parts.push({ type: "text", text });
     }
     for (const att of attachments) {
-      if (att.kind === "image" && (att.data || att.path)) {
+      if (att.kind === "image" && hasImageBytes(att)) {
         parts.push({
           type: "image",
           mime: att.mime,
-          ...(att.data ? { data: att.data } : {}),
+          data: att.data!,
           ...(att.path ? { path: att.path } : {}),
         });
-      } else if (att.path) {
+      } else if (att.kind !== "image" && att.path) {
         parts.push({
           type: "file",
           path: att.path,
@@ -2042,10 +2152,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           source: "web",
         });
         failedPromptRetry = null;
-        if (res?.input_id && hasAttachments && attachments) {
-          localQueueAttachments.set(res.input_id, attachments);
+        if (res?.input_id) {
+          localQueueAttachments.set(res.input_id, attachments ?? []);
           setLocalQueueVersion((n) => n + 1);
-          setQueue((prev) => mergeQueueWithLocal(prev, false));
+          setQueue((prev) => mergeQueueWithLocal(prev, { pruneMissing: false }));
         }
         return;
       }
@@ -2058,10 +2168,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         source: "web",
       });
       failedPromptRetry = null;
-      if (res?.input_id && hasAttachments && attachments) {
-        localQueueAttachments.set(res.input_id, attachments);
+      if (res?.input_id) {
+        localQueueAttachments.set(res.input_id, attachments ?? []);
         setLocalQueueVersion((n) => n + 1);
-        setQueue((prev) => mergeQueueWithLocal(prev, false));
+        setQueue((prev) => mergeQueueWithLocal(prev, { pruneMissing: false }));
       }
     } catch (err) {
       if (retryKey && isRetriableSendError(err)) {
@@ -2103,7 +2213,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     nextText: string,
   ): string | Array<Record<string, unknown>> {
     const localAtts = localQueueAttachments.get(inputId);
-    if (localAtts && localAtts.length > 0) {
+    if (localAtts !== undefined) {
+      if (localAtts.length === 0) {
+        return nextText;
+      }
+      if (localAtts.some((att) => att.kind === "image" && !hasImageBytes(att))) {
+        throw new Error(
+          "Queued image attachments cannot be preserved without image data; promote to steer or remove and resend.",
+        );
+      }
       const remainingAtts = localAtts.filter((att) => {
         if (att.kind === "image" || att.path) return true;
         if (att.textContent !== undefined) {
@@ -2114,6 +2232,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       return buildPromptInput(nextText, remainingAtts);
     }
     const existing = queue().find((q) => (q.input_id ?? q.id) === inputId);
+    if (existing?.attachmentsKnown === false) {
+      throw new Error(
+        "Queued attachment metadata is not confirmed yet; promote to steer or remove and resend.",
+      );
+    }
     const nonTextBlocks = (existing?.content ?? []).filter((b) => b.type !== "text");
     const hasImages = Boolean(existing?.images && existing.images.length > 0);
     if (!hasImages && nonTextBlocks.length === 0) {
@@ -2132,11 +2255,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
             ...(typeof blk.name === "string" ? { name: blk.name } : {}),
             ...(typeof blk.mime === "string" ? { mime: blk.mime } : {}),
           });
-        } else if (blk.type === "image" && typeof blk.mime === "string" && blk.mime && (blk.data || blk.path)) {
+        } else if (blk.type === "image" && hasImageBytes(blk)) {
           parts.push({
             type: "image",
             mime: blk.mime,
-            ...(blk.data ? { data: blk.data } : {}),
+            data: blk.data,
             ...(blk.path ? { path: blk.path } : {}),
           });
         } else {
@@ -2147,11 +2270,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
     } else if (existing?.images) {
       for (const img of existing.images) {
-        if (img.data || img.path) {
+        if (hasImageBytes(img)) {
           parts.push({
             type: "image",
             mime: img.mime,
-            ...(img.data ? { data: img.data } : {}),
+            data: img.data,
             ...(img.path ? { path: img.path } : {}),
           });
         } else {
@@ -2169,17 +2292,26 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     if (!item) return true;
     const id = item.input_id ?? item.id;
     const localAtts = id ? localQueueAttachments.get(id) : undefined;
-    if (localAtts && localAtts.length > 0) return true;
+    if (localAtts !== undefined) {
+      return localAtts.every((att) =>
+        att.kind === "image" ? hasImageBytes(att) : Boolean(att.path || att.textContent !== undefined),
+      );
+    }
+    if (item.attachmentsKnown === false) {
+      return false;
+    }
     const nonTextBlocks = (item.content ?? []).filter((b) => b.type !== "text");
     if (nonTextBlocks.length > 0) {
       return nonTextBlocks.every(
         (blk) =>
-          ((blk.type === "file" || blk.type === "mention") && typeof blk.path === "string" && blk.path.length > 0) ||
-          (blk.type === "image" && typeof blk.mime === "string" && blk.mime.length > 0 && Boolean(blk.data || blk.path)),
+          ((blk.type === "file" || blk.type === "mention") &&
+            typeof blk.path === "string" &&
+            blk.path.length > 0) ||
+          (blk.type === "image" && hasImageBytes(blk)),
       );
     }
     if (item.images && item.images.length > 0) {
-      return item.images.every((img) => Boolean(img.data || img.path));
+      return item.images.every((img) => hasImageBytes(img));
     }
     return true;
   }
@@ -2202,10 +2334,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       });
       if (sessionTransitionGen !== gen || activeSession()?.session_id !== s.session_id) return;
       if (updated?.input_id ?? updated?.id) {
+        queueSyncGen += 1;
         setQueue((prev) =>
           mergeQueueWithLocal(
             prev.map((q) => ((q.input_id ?? q.id) === inputId ? { ...q, ...updated } : q)),
-            false,
+            { pruneMissing: false, authoritative: true },
           ),
         );
       }
@@ -2404,35 +2537,54 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     return false;
   }
 
-  async function requestMarkdownPresentation(documentId: string, source: string): Promise<void> {
+  function requestMarkdownPresentation(documentId: string, source: string): Promise<void> {
     const sid = activeSession()?.session_id;
-    if (!sid || !source || !hasPresentableFence(source)) return;
-    const cacheKey = `${sid}\0${documentId}\0${source}`;
-    if (requestedPresentationKeys.has(cacheKey)) {
-      requestedPresentationKeys.delete(cacheKey);
-      requestedPresentationKeys.add(cacheKey);
-      return;
+    if (!sid || !source || !hasPresentableFence(source)) return Promise.resolve();
+    const vp = viewport();
+    const cacheKey = `${sid}\0${documentId}\0${vp.width ?? 0}x${vp.height ?? 0}\0${Boolean(vp.supports_artifact_images)}\0${source}`;
+    const cached = presentationCache.get(documentId);
+    if (cached && cached.key === cacheKey) {
+      presentationCache.delete(documentId);
+      presentationCache.set(documentId, cached);
+      syncMarkdownPresentationsSignal();
+      return Promise.resolve();
     }
-    if (requestedPresentationKeys.size >= MAX_PRESENTATION_CACHE) {
-      const oldestKey = requestedPresentationKeys.values().next().value;
-      if (oldestKey !== undefined) {
-        requestedPresentationKeys.delete(oldestKey);
+    const existingInflight = inflightPresentations.get(cacheKey);
+    if (existingInflight) {
+      return existingInflight.promise;
+    }
+    const myClearGen = presentationClearGen;
+    const token = {};
+    let settled = false;
+    const promise = (async () => {
+      try {
+        const snap = await rpc.call<MarkdownPresentationSnapshot>("ui.render_markdown", {
+          session_id: sid,
+          document_id: documentId,
+          source,
+          viewport: vp,
+        });
+        if (
+          myClearGen === presentationClearGen &&
+          snap &&
+          snap.document_id &&
+          activeSession()?.session_id === sid
+        ) {
+          setBoundedPresentation(snap, cacheKey);
+        }
+      } catch {
+        // Fall back silently to client Markdown rendering; do not cache failures.
+      } finally {
+        settled = true;
+        if (inflightPresentations.get(cacheKey)?.token === token) {
+          inflightPresentations.delete(cacheKey);
+        }
       }
+    })();
+    if (!settled) {
+      inflightPresentations.set(cacheKey, { promise, token });
     }
-    requestedPresentationKeys.add(cacheKey);
-    try {
-      const snap = await rpc.call<MarkdownPresentationSnapshot>("ui.render_markdown", {
-        session_id: sid,
-        document_id: documentId,
-        source,
-        viewport: viewport(),
-      });
-      if (snap && snap.document_id && activeSession()?.session_id === sid) {
-        setBoundedPresentation(snap);
-      }
-    } catch {
-      // Fall back silently to client Markdown rendering
-    }
+    return promise;
   }
 
   // ---- Plugins, MCP Servers & Options/Settings ----
@@ -2775,6 +2927,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       attachGeneration += 1;
       subagentsGeneration += 1;
       sessionsFetchGen += 1;
+      queueSyncGen += 1;
+      presentationClearGen += 1;
+      presentationCache.clear();
+      inflightPresentations.clear();
       pendingSwitchSessionId = null;
       hydratingBaseline = false;
       hydratingSnapshot = false;

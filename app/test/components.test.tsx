@@ -5528,4 +5528,135 @@ describe("Studio workbench shell & harness layout", () => {
       (globalThis as any).ResizeObserver = OrigRO;
     }
   });
+
+  test("SettingsView supports Core heterogeneous union schemas (integer|boolean, boolean|string|table, enum|object)", async () => {
+    const sent: any[] = [];
+
+    class UnionSettingsWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "events.subscribe", "config.describe", "options.get", "options.set"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-union", session_epoch: "ep-u", name: "Unions", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "config.describe") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                options: {
+                  "plugins.ui.diff_fold_lines": { effective: false, type: "integer|boolean" },
+                  "logo": { effective: "ascii", type: "boolean|string" },
+                  "ui.tool_call.spinner": { effective: true, type: "boolean|string|table" },
+                  "plugins.approvals.policy": { effective: "ask", type: "ask|never|untrusted|object" },
+                },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "options.get") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                "plugins.ui.diff_fold_lines": false,
+                "logo": "ascii",
+                "ui.tool_call.spinner": true,
+                "plugins.approvals.policy": "ask",
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "options.set") {
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }));
+          return;
+        }
+        queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: UnionSettingsWs;
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new UnionSettingsWs()) });
+    const root = mount(() => <SettingsView store={store} onBack={() => {}} />);
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(35);
+
+    // 1. integer|boolean: starts in boolean variant because effective is false, switches cleanly to integer
+    const foldSelect = root.querySelector('select[aria-label="Type for plugins.ui.diff_fold_lines"]') as HTMLSelectElement;
+    expect(foldSelect.value).toBe("boolean");
+    foldSelect.value = "integer";
+    foldSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(10);
+    const foldInput = root.querySelector('input[aria-label="Option plugins.ui.diff_fold_lines"]') as HTMLInputElement;
+    foldInput.value = "25";
+    foldInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // 2. boolean|string: starts in string variant ("ascii"), switches cleanly to boolean (false)
+    const logoSelect = root.querySelector('select[aria-label="Type for logo"]') as HTMLSelectElement;
+    expect(logoSelect.value).toBe("string");
+    logoSelect.value = "boolean";
+    logoSelect.dispatchEvent(new Event("change", { bubbles: true }));
+
+    // 3. boolean|string|table: switches to JSON variant and parses structured object
+    const spinnerSelect = root.querySelector('select[aria-label="Type for ui.tool_call.spinner"]') as HTMLSelectElement;
+    expect(Array.from(spinnerSelect.options).map((o) => o.value)).toEqual(["boolean", "string", "json"]);
+    spinnerSelect.value = "json";
+    spinnerSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(10);
+    const spinnerInput = root.querySelector('input[aria-label="Option ui.tool_call.spinner"]') as HTMLInputElement;
+    spinnerInput.value = '{"frames":["-","\\\\"]}';
+    spinnerInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // 4. enum|object deduplicates enum tokens cleanly into String + JSON
+    const policySelect = root.querySelector('select[aria-label="Type for plugins.approvals.policy"]') as HTMLSelectElement;
+    expect(Array.from(policySelect.options).map((o) => o.value)).toEqual(["string", "json"]);
+    await Bun.sleep(10);
+
+    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    await Bun.sleep(25);
+    const setCall = sent.find((m) => m.method === "options.set");
+    expect(setCall?.params?.values).toEqual({
+      "plugins.ui.diff_fold_lines": 25,
+      "logo": false,
+      "ui.tool_call.spinner": { frames: ["-", "\\"] },
+    });
+
+    store.stop();
+  });
 });

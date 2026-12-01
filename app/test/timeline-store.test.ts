@@ -3643,5 +3643,550 @@ describe("createMareStore baseline + callbacks", () => {
     });
     await dispose;
   });
+
+  test("P1-1 & P2-2: blocks editing bare Core queue/changed entries and path-only images, and reconciles safely with queueSyncGen", async () => {
+    const sent: any[] = [];
+    let listQueueMode: "fail" | "empty_images" | "real_image" = "fail";
+    let deferListQueue: (() => void) | null = null;
+    let releasePrompt: (() => void) | null = null;
+
+    class CoreQueueWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "events.subscribe", "agent.get", "agent.list_queue", "agent.prompt", "agent.steer", "agent.update_queued"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-qcore", session_epoch: "ep-qc", name: "CoreQ", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ session_id: "s-qcore", name: "CoreQ", cwd: "/repo", loaded: true }], next_cursor: null } }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-qc", seq: 1 } }),
+          );
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: true, queued: 0 } }));
+          return;
+        }
+        if (msg.method === "agent.list_queue") {
+          const respond = () => {
+            if (listQueueMode === "fail") {
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "unavailable" } });
+            } else if (listQueueMode === "empty_images") {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { data: [{ input_id: "q-bare", client_id: "cli-1", lane: "follow_up", text: "Bare text", images: [] }] },
+              });
+            } else {
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      input_id: "q-img-path",
+                      lane: "follow_up",
+                      text: "Path only",
+                      images: [{ mime: "image/png", path: "/tmp/img.png", size: 120 }],
+                    },
+                  ],
+                },
+              });
+            }
+          };
+          if (deferListQueue) {
+            const curResolve = deferListQueue;
+            deferListQueue = () => {
+              respond();
+              curResolve();
+            };
+            return;
+          }
+          queueMicrotask(respond);
+          return;
+        }
+        if (msg.method === "agent.prompt") {
+          releasePrompt = () =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { status: "queued", input_id: "q-local-text" } });
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                input_id: msg.params.input_id,
+                lane: msg.params.lane ?? "follow_up",
+                text: "Updated",
+                // Core strips bytes on update_queued response while retaining path
+                images: msg.params.input_id === "q-retained" ? [{ mime: "image/png", path: "/tmp/kept.png", size: 99 }] : [],
+              },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: CoreQueueWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new CoreQueueWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // 1. Bare Core queue/changed { input_id, client_id, lane, text } with failed list_queue stays non-editable
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 2,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-bare", client_id: "cli-1", lane: "follow_up", text: "Bare text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(false);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await expect(store.updateQueuedInput("q-bare", { text: "Overwrite" })).rejects.toThrow(/metadata/i);
+      // Lane promotion still works cleanly
+      await store.updateQueuedInput("q-bare", { lane: "steer" });
+
+      // 2. When list_queue returns images: [], editing unlocks cleanly; stale list_queue cannot resurrect cleared items
+      listQueueMode = "empty_images";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 3,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-bare", client_id: "cli-1", lane: "follow_up", text: "Bare text" }] },
+        },
+      });
+      await Bun.sleep(20);
+      expect(store.queue()[0]?.attachmentsKnown).toBe(true);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // Concurrent consume while reconcile list_queue is in flight must NOT resurrect q-bare
+      let listDoneResolve!: () => void;
+      deferListQueue = () => listDoneResolve();
+      const waited = new Promise<void>((r) => (listDoneResolve = r));
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 4,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-bare-2", client_id: "cli-1", lane: "follow_up", text: "Will finish" }] },
+        },
+      });
+      await Bun.sleep(5);
+      // Queue empties before deferred list_queue responds
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 5, session_id: "s-qcore", data: { items: [] } },
+      });
+      await Bun.sleep(5);
+      expect(store.queue().length).toBe(0);
+      deferListQueue?.();
+      await waited;
+      await Bun.sleep(15);
+      expect(store.queue().length).toBe(0);
+
+      // 3. Local text-only sendPrompt marks attachmentsKnown = true upon receiving input_id
+      const pLocal = store.sendPrompt("Local plain");
+      await Bun.sleep(5);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 6,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-local-text", lane: "follow_up", text: "Local plain" }] },
+        },
+      });
+      await Bun.sleep(5);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      releasePrompt?.();
+      await pLocal;
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      // 4. P2-2: path-only image stub { mime, path } WITHOUT data is never reconstructable; retained bytes beat path-only stubs
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 7,
+          session_id: "s-qcore",
+          data: { items: [{ input_id: "q-path-only", lane: "follow_up", text: "Img", images: [{ mime: "image/png", path: "/tmp/img.png" }] }] },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+      await expect(store.updateQueuedInput("q-path-only", { text: "Blocked" })).rejects.toThrow();
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 8,
+          session_id: "s-qcore",
+          data: {
+            items: [
+              {
+                input_id: "q-content-path",
+                lane: "follow_up",
+                text: "Block path",
+                content: [{ type: "image", mime: "image/png", path: "/tmp/img.png" }],
+              },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
+
+      // Bytes present -> path-only update_queued response preserves cached data bytes!
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "queue/changed",
+          seq: 9,
+          session_id: "s-qcore",
+          data: {
+            items: [
+              {
+                input_id: "q-retained",
+                lane: "follow_up",
+                text: "With bytes",
+                images: [{ mime: "image/png", data: "QUJD", path: "/tmp/kept.png" }],
+              },
+            ],
+          },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+      await store.updateQueuedInput("q-retained", { text: "Updated keep bytes" });
+      expect(store.queue()[0]?.images?.[0]?.data).toBe("QUJD");
+      expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("P2-1, P2-3, P2-5, P3-1: deleteSession overlap/failure, synchronous hydration under deferred startViewTransition, coherent presentation LRU + failure recovery, and stream.failed budget", async () => {
+    const sent: any[] = [];
+    let releaseDelete: (() => void) | null = null;
+    let rejectDelete = false;
+    let failDoc2Once = true;
+    const origStartVT = (document as any).startViewTransition;
+    const deferredVtCallbacks: Array<() => void> = [];
+    (document as any).startViewTransition = (cb: () => void) => {
+      deferredVtCallbacks.push(cb);
+      return { finished: Promise.resolve(), ready: Promise.resolve(), updateCallbackDone: Promise.resolve() };
+    };
+
+    class AuditSuiteWs {
+      static OPEN = 1;
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-a", session_epoch: "ep-a", name: "A", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-a", name: "A", cwd: "/repo", loaded: true },
+                  { session_id: "s-b", name: "B", cwd: "/repo", loaded: false },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.delete") {
+          releaseDelete = () => {
+            if (rejectDelete) {
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "delete denied" } });
+            } else {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });
+            }
+          };
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params?.session_id;
+          if (!sid) {
+            queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live" } }));
+            return;
+          }
+          if (sid === "s-b") {
+            queueMicrotask(() => {
+              this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-s-b", seq: 2 } });
+            });
+            return;
+          }
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: `ep-${sid}`, seq: 1 } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: sid,
+                session_epoch: `ep-${sid}`,
+                seq: 1,
+                retained: {
+                  state: "idle",
+                  active_items: [{ item_id: "a-init", item: { type: "assistant_message" }, content: [{ kind: "text", text: "Session A content" }] }],
+                },
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params?.session_id;
+          queueMicrotask(() => {
+            if (sid === "s-b") {
+              // Post-cut buffered event arrives while session.list_items is in flight (hydratingBaseline === true)
+              this.emit({
+                jsonrpc: "2.0",
+                method: "event",
+                params: {
+                  type: "item/started",
+                  seq: 2,
+                  session_id: "s-b",
+                  session_epoch: "ep-s-b",
+                  data: { item_id: "b-live-1", item: { type: "user_message", message: { role: "user", content: [{ type: "text", text: "Post-cut event B" }] } } },
+                },
+              });
+            }
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data:
+                  sid === "s-b"
+                    ? [{ item_id: "b-base-1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Baseline B" }] } }]
+                    : [],
+                next_cursor: null,
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "ui.list_markdown_presenters") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ language: "mermaid", preview: true, requires_artifact_images: false, timeout_ms: 1000 }] },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "ui.render_markdown") {
+          if (msg.params.document_id === "doc-fail" && failDoc2Once) {
+            failDoc2Once = false;
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "transient render fail" } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { document_id: msg.params.document_id, width: 80, lines: [`rendered:${msg.params.document_id}`] },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    try {
+      let ws!: AuditSuiteWs;
+      const dispose = createRoot(async (cleanup) => {
+        const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new AuditSuiteWs()) });
+        store.start();
+        await Bun.sleep(0);
+        ws.open();
+        await Bun.sleep(30);
+        expect(store.timeline().some((e) => e.id === "a-init")).toBe(true);
+
+        // 1. P2-1 failure recovery: rejected delete preserves timeline and recovers active session A
+        rejectDelete = true;
+        const failedDel = store.deleteSession("s-a");
+        await Bun.sleep(5);
+        releaseDelete?.();
+        await failedDel;
+        await Bun.sleep(25);
+        expect(store.activeSession()?.session_id).toBe("s-a");
+        expect(store.timeline().some((e) => e.id === "a-init")).toBe(true);
+        expect(store.toasts().some((t) => /delete denied/i.test(t.text))).toBe(true);
+
+        // 2. P2-1 + P2-3: delete(s-a) overlaps switchSession(s-b) -> s-b wins, and baseline+buffered events commit SYNCHRONOUSLY even if startViewTransition never flushes
+        rejectDelete = false;
+        const overlapDel = store.deleteSession("s-a");
+        await Bun.sleep(5);
+        await store.switchSession("s-b");
+        await Bun.sleep(30);
+        // Synchronous commit BEFORE any startViewTransition callback has executed
+        expect(store.activeSession()?.session_id).toBe("s-b");
+        expect(store.syncState()).toBe("live");
+        expect(store.timeline().some((e) => e.kind === "user" && e.text === "Baseline B")).toBe(true);
+        expect(store.timeline().some((e) => e.kind === "user" && e.text === "Post-cut event B")).toBe(true);
+
+        releaseDelete?.();
+        await overlapDel;
+        await Bun.sleep(20);
+        expect(store.activeSession()?.session_id).toBe("s-b");
+        expect(store.timeline().some((e) => e.kind === "user" && e.text === "Baseline B")).toBe(true);
+        expect(deferredVtCallbacks.length).toBe(0);
+
+        // 3. P2-5 coherent LRU & failure retry:
+        const src = "```mermaid\ngraph TD;\n```";
+        // Failed request does NOT poison cache -> retry succeeds
+        await store.requestMarkdownPresentation("doc-fail", src);
+        expect(store.markdownPresentations()["doc-fail"]).toBeUndefined();
+        await store.requestMarkdownPresentation("doc-fail", src);
+        expect(store.markdownPresentations()["doc-fail"]?.lines?.[0]).toBe("rendered:doc-fail");
+
+        // Fill up to 200 total entries (199 more + doc-fail = 200)
+        for (let i = 1; i <= 199; i++) {
+          await store.requestMarkdownPresentation(`doc-${i}`, src);
+        }
+        // Hit doc-fail -> promotes it to MRU cleanly so doc-1 becomes oldest!
+        const beforeHit = sent.filter((m) => m.method === "ui.render_markdown").length;
+        await store.requestMarkdownPresentation("doc-fail", src);
+        expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(beforeHit);
+
+        // Adding doc-200 evicts doc-1 (oldest), KEEPING doc-fail in BOTH dedup cache and markdownPresentations()
+        await store.requestMarkdownPresentation("doc-200", src);
+        expect(store.markdownPresentations()["doc-fail"]?.lines?.[0]).toBe("rendered:doc-fail");
+        expect(store.markdownPresentations()["doc-1"]).toBeUndefined();
+        // Re-requesting doc-fail takes 0 RPCs; re-requesting evicted doc-1 takes 1 RPC
+        const afterEvictCount = sent.filter((m) => m.method === "ui.render_markdown").length;
+        await store.requestMarkdownPresentation("doc-fail", src);
+        expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(afterEvictCount);
+        await store.requestMarkdownPresentation("doc-1", src);
+        expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(afterEvictCount + 1);
+
+        // 4. P3-1: repeated stream.failed is bounded by MAX_RECOVERY_RETRIES (3)
+        const subBeforeStreamFail = sent.filter((m) => m.method === "events.subscribe" && m.params?.session_id === "s-b").length;
+        for (let i = 0; i < 4; i++) {
+          ws.emit({ jsonrpc: "2.0", method: "stream.failed", params: { error: `drop-${i}` } });
+          await Bun.sleep(10);
+        }
+        const subAfterStreamFail = sent.filter((m) => m.method === "events.subscribe" && m.params?.session_id === "s-b").length;
+        expect(subAfterStreamFail - subBeforeStreamFail).toBe(3);
+        expect(store.syncState()).toBe("error");
+        expect(store.toasts().some((t) => /repeated retries/i.test(t.text))).toBe(true);
+
+        store.stop();
+        cleanup();
+      });
+      await dispose;
+    } finally {
+      (document as any).startViewTransition = origStartVT;
+    }
+  });
 });
 

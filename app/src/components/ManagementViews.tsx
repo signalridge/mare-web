@@ -881,6 +881,7 @@ type NormalizedOptionKind = "boolean" | "integer" | "number" | "string" | "json"
 
 interface OptionTypeInfo {
   kind: NormalizedOptionKind;
+  variants: NormalizedOptionKind[];
   nullable: boolean;
 }
 
@@ -888,43 +889,90 @@ interface DraftOptionState {
   value: unknown;
   rawText?: string;
   error?: string;
+  variant?: NormalizedOptionKind;
+}
+
+const OPTION_KIND_LABEL: Record<NormalizedOptionKind, string> = {
+  boolean: "Boolean",
+  integer: "Integer",
+  number: "Number",
+  string: "String",
+  json: "JSON",
+};
+
+function tokenToOptionKind(token: string): NormalizedOptionKind {
+  if (token === "boolean" || token === "bool") return "boolean";
+  if (token === "integer" || token === "int") return "integer";
+  if (token === "number" || token === "float") return "number";
+  if (
+    token === "object" ||
+    token === "table" ||
+    token === "array" ||
+    token === "json" ||
+    token.endsWith("[]") ||
+    token.startsWith("array<") ||
+    token.startsWith("record<")
+  ) {
+    return "json";
+  }
+  return "string";
+}
+
+function inferOptionKindFromValue(
+  value: unknown,
+  allowed: NormalizedOptionKind[],
+): NormalizedOptionKind {
+  if (typeof value === "boolean" && allowed.includes("boolean")) return "boolean";
+  if (typeof value === "number") {
+    if (Number.isInteger(value) && allowed.includes("integer")) return "integer";
+    if (allowed.includes("number")) return "number";
+  }
+  if (value !== null && value !== undefined && typeof value === "object" && allowed.includes("json")) {
+    return "json";
+  }
+  if (typeof value === "string" && allowed.includes("string")) return "string";
+  return allowed[0] ?? "string";
 }
 
 function parseOptionTypeInfo(typeStr?: string, current?: unknown): OptionTypeInfo {
   if (!typeStr) {
-    if (typeof current === "boolean") return { kind: "boolean", nullable: false };
-    if (typeof current === "number") {
-      return { kind: Number.isInteger(current) ? "integer" : "number", nullable: false };
-    }
-    if (current !== null && current !== undefined && typeof current === "object") {
-      return { kind: "json", nullable: false };
-    }
-    return { kind: "string", nullable: false };
+    const inferred =
+      typeof current === "boolean"
+        ? "boolean"
+        : typeof current === "number"
+          ? Number.isInteger(current)
+            ? "integer"
+            : "number"
+          : current !== null && current !== undefined && typeof current === "object"
+            ? "json"
+            : "string";
+    return { kind: inferred, variants: [inferred], nullable: false };
   }
   const parts = typeStr
     .split("|")
     .map((p) => p.trim().toLowerCase())
     .filter(Boolean);
   const nullable = parts.includes("null") || parts.includes("nil");
-  const base = parts.find((p) => p !== "null" && p !== "nil") ?? "string";
-  if (base === "boolean" || base === "bool") return { kind: "boolean", nullable };
-  if (base === "integer" || base === "int") return { kind: "integer", nullable };
-  if (base === "number" || base === "float") return { kind: "number", nullable };
-  if (
-    base === "object" ||
-    base === "table" ||
-    base === "array" ||
-    base === "json" ||
-    base.endsWith("[]") ||
-    base.startsWith("array<") ||
-    base.startsWith("record<")
-  ) {
-    return { kind: "json", nullable };
+  const variants: NormalizedOptionKind[] = [];
+  for (const part of parts) {
+    if (part === "null" || part === "nil") continue;
+    const mapped = tokenToOptionKind(part);
+    if (!variants.includes(mapped)) {
+      variants.push(mapped);
+    }
   }
-  if (current !== null && current !== undefined && typeof current === "object") {
-    return { kind: "json", nullable };
+  if (variants.length === 0) {
+    const fallback = inferOptionKindFromValue(current, [
+      "boolean",
+      "integer",
+      "number",
+      "json",
+      "string",
+    ]);
+    variants.push(fallback);
   }
-  return { kind: "string", nullable };
+  const kind = inferOptionKindFromValue(current, variants);
+  return { kind, variants, nullable };
 }
 
 export function SettingsView(props: { store: MareStore; onBack: () => void }) {
@@ -1116,6 +1164,7 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
               const effectiveVal = () =>
                 row.key in draftEdits() ? draft()!.value : row.current;
               const typeInfo = () => parseOptionTypeInfo(row.desc.type, row.current);
+              const activeKind = () => draft()?.variant ?? typeInfo().kind;
               const updateDraft = (next: DraftOptionState) => {
                 if (row.isSecret) return;
                 setDraftEdits((prev) => {
@@ -1134,6 +1183,55 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
                   }
                   return { ...prev, [row.key]: next };
                 });
+              };
+              const switchVariant = (nextKind: NormalizedOptionKind) => {
+                const curVal = effectiveVal();
+                if (nextKind === "boolean") {
+                  updateDraft({
+                    value: typeof curVal === "boolean" ? curVal : false,
+                    variant: nextKind,
+                  });
+                } else if (nextKind === "string") {
+                  const str = typeof curVal === "string" ? curVal : "";
+                  updateDraft({ value: str, rawText: str, variant: nextKind });
+                } else if (nextKind === "integer") {
+                  if (typeof curVal === "number" && Number.isInteger(curVal)) {
+                    updateDraft({ value: curVal, rawText: String(curVal), variant: nextKind });
+                  } else {
+                    updateDraft({
+                      value: "",
+                      rawText: "",
+                      variant: nextKind,
+                      error: `${row.key} requires a valid integer.`,
+                    });
+                  }
+                } else if (nextKind === "number") {
+                  if (typeof curVal === "number" && Number.isFinite(curVal)) {
+                    updateDraft({ value: curVal, rawText: String(curVal), variant: nextKind });
+                  } else {
+                    updateDraft({
+                      value: "",
+                      rawText: "",
+                      variant: nextKind,
+                      error: `${row.key} requires a valid number.`,
+                    });
+                  }
+                } else {
+                  if (curVal !== null && typeof curVal === "object") {
+                    updateDraft({
+                      value: curVal,
+                      rawText: formatOptionValue(curVal),
+                      variant: nextKind,
+                    });
+                  } else {
+                    updateDraft({
+                      value: "",
+                      rawText: "",
+                      variant: nextKind,
+                      error: `${row.key} requires valid JSON.`,
+                    });
+                  }
+                }
               };
               const inputValue = () => {
                 const st = draft();
@@ -1178,124 +1276,151 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
                           <span class="mgmt-mono-meta">{formatOptionValue(effectiveVal()) || "—"}</span>
                         }
                       >
-                        <Switch
-                          fallback={
-                            <div class="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                class="input input-sm mgmt-option-input"
-                                aria-label={`Option ${row.key}`}
-                                placeholder={typeInfo().nullable && effectiveVal() === null ? "null" : undefined}
-                                value={inputValue()}
-                                onInput={(e) => {
-                                  const raw = e.currentTarget.value;
-                                  const info = typeInfo();
-                                  const trimmed = raw.trim();
-                                  if (info.kind === "integer" || info.kind === "number") {
-                                    if (trimmed === "") {
-                                      if (info.nullable) {
-                                        updateDraft({ value: null, rawText: raw });
-                                      } else {
-                                        updateDraft({
-                                          value: raw,
-                                          rawText: raw,
-                                          error: `${row.key} requires a valid ${info.kind}.`,
-                                        });
-                                      }
-                                      return;
-                                    }
-                                    const num = Number(trimmed);
-                                    const valid =
-                                      info.kind === "integer"
-                                        ? Number.isInteger(num) && /^-?\d+$/.test(trimmed)
-                                        : Number.isFinite(num);
-                                    updateDraft(
-                                      valid
-                                        ? { value: num, rawText: raw }
-                                        : {
+                        <div class="flex items-center gap-1.5">
+                          <Show when={typeInfo().variants.length > 1}>
+                            <select
+                              class="input input-sm"
+                              aria-label={`Type for ${row.key}`}
+                              value={activeKind()}
+                              onChange={(e) =>
+                                switchVariant(e.currentTarget.value as NormalizedOptionKind)
+                              }
+                            >
+                              <For each={typeInfo().variants}>
+                                {(v) => <option value={v}>{OPTION_KIND_LABEL[v]}</option>}
+                              </For>
+                            </select>
+                          </Show>
+                          <Switch
+                            fallback={
+                              <div class="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  class="input input-sm mgmt-option-input"
+                                  aria-label={`Option ${row.key}`}
+                                  placeholder={typeInfo().nullable && effectiveVal() === null ? "null" : undefined}
+                                  value={inputValue()}
+                                  onInput={(e) => {
+                                    const raw = e.currentTarget.value;
+                                    const kind = activeKind();
+                                    const nullable = typeInfo().nullable;
+                                    const trimmed = raw.trim();
+                                    if (kind === "integer" || kind === "number") {
+                                      if (trimmed === "") {
+                                        if (nullable) {
+                                          updateDraft({ value: null, rawText: raw, variant: kind });
+                                        } else {
+                                          updateDraft({
                                             value: raw,
                                             rawText: raw,
-                                            error:
-                                              info.kind === "integer"
-                                                ? `${row.key} must be an integer.`
-                                                : `${row.key} must be a valid number.`,
-                                          },
-                                    );
-                                    return;
-                                  }
-                                  if (info.kind === "json") {
-                                    if (trimmed === "") {
-                                      if (info.nullable) {
-                                        updateDraft({ value: null, rawText: raw });
-                                      } else {
+                                            variant: kind,
+                                            error: `${row.key} requires a valid ${kind}.`,
+                                          });
+                                        }
+                                        return;
+                                      }
+                                      const num = Number(trimmed);
+                                      const valid =
+                                        kind === "integer"
+                                          ? Number.isInteger(num) && /^-?\d+$/.test(trimmed)
+                                          : Number.isFinite(num);
+                                      updateDraft(
+                                        valid
+                                          ? { value: num, rawText: raw, variant: kind }
+                                          : {
+                                              value: raw,
+                                              rawText: raw,
+                                              variant: kind,
+                                              error:
+                                                kind === "integer"
+                                                  ? `${row.key} must be an integer.`
+                                                  : `${row.key} must be a valid number.`,
+                                            },
+                                      );
+                                      return;
+                                    }
+                                    if (kind === "json") {
+                                      if (trimmed === "") {
+                                        if (nullable) {
+                                          updateDraft({ value: null, rawText: raw, variant: kind });
+                                        } else {
+                                          updateDraft({
+                                            value: raw,
+                                            rawText: raw,
+                                            variant: kind,
+                                            error: `${row.key} requires valid JSON.`,
+                                          });
+                                        }
+                                        return;
+                                      }
+                                      try {
+                                        const parsed = JSON.parse(trimmed);
+                                        if (parsed === null || typeof parsed !== "object") {
+                                          updateDraft({
+                                            value: raw,
+                                            rawText: raw,
+                                            variant: kind,
+                                            error: `${row.key} must be a JSON object or array.`,
+                                          });
+                                        } else {
+                                          updateDraft({ value: parsed, rawText: raw, variant: kind });
+                                        }
+                                      } catch {
                                         updateDraft({
                                           value: raw,
                                           rawText: raw,
-                                          error: `${row.key} requires valid JSON.`,
+                                          variant: kind,
+                                          error: `${row.key} must be valid JSON.`,
                                         });
                                       }
                                       return;
                                     }
-                                    try {
-                                      const parsed = JSON.parse(trimmed);
-                                      if (parsed === null || typeof parsed !== "object") {
-                                        updateDraft({
-                                          value: raw,
-                                          rawText: raw,
-                                          error: `${row.key} must be a JSON object or array.`,
-                                        });
-                                      } else {
-                                        updateDraft({ value: parsed, rawText: raw });
-                                      }
-                                    } catch {
-                                      updateDraft({
-                                        value: raw,
-                                        rawText: raw,
-                                        error: `${row.key} must be valid JSON.`,
-                                      });
-                                    }
-                                    return;
+                                    updateDraft({ value: raw, rawText: raw, variant: kind });
+                                  }}
+                                />
+                                <Show when={typeInfo().nullable && effectiveVal() !== null && effectiveVal() !== undefined}>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={`Reset ${row.key} to null`}
+                                    onClick={() => updateDraft({ value: null, rawText: "" })}
+                                  >
+                                    Unset
+                                  </Button>
+                                </Show>
+                              </div>
+                            }
+                          >
+                            <Match when={activeKind() === "boolean"}>
+                              <div class="flex items-center gap-1.5">
+                                <Button
+                                  size="sm"
+                                  variant={effectiveVal() ? "primary" : "ghost"}
+                                  aria-label={`Toggle ${row.key}`}
+                                  aria-pressed={Boolean(effectiveVal())}
+                                  onClick={() =>
+                                    updateDraft({
+                                      value: !Boolean(effectiveVal()),
+                                      variant: "boolean",
+                                    })
                                   }
-                                  updateDraft({ value: raw, rawText: raw });
-                                }}
-                              />
-                              <Show when={typeInfo().nullable && effectiveVal() !== null && effectiveVal() !== undefined}>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  aria-label={`Reset ${row.key} to null`}
-                                  onClick={() => updateDraft({ value: null, rawText: "" })}
                                 >
-                                  Unset
+                                  {effectiveVal() ? "Enabled" : effectiveVal() === null ? "Unset" : "Disabled"}
                                 </Button>
-                              </Show>
-                            </div>
-                          }
-                        >
-                          <Match when={typeInfo().kind === "boolean"}>
-                            <div class="flex items-center gap-1.5">
-                              <Button
-                                size="sm"
-                                variant={effectiveVal() ? "primary" : "ghost"}
-                                aria-label={`Toggle ${row.key}`}
-                                aria-pressed={Boolean(effectiveVal())}
-                                onClick={() => updateDraft({ value: !Boolean(effectiveVal()) })}
-                              >
-                                {effectiveVal() ? "Enabled" : effectiveVal() === null ? "Unset" : "Disabled"}
-                              </Button>
-                              <Show when={typeInfo().nullable && effectiveVal() !== null && effectiveVal() !== undefined}>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  aria-label={`Reset ${row.key} to null`}
-                                  onClick={() => updateDraft({ value: null })}
-                                >
-                                  Unset
-                                </Button>
-                              </Show>
-                            </div>
-                          </Match>
-                        </Switch>
+                                <Show when={typeInfo().nullable && effectiveVal() !== null && effectiveVal() !== undefined}>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={`Reset ${row.key} to null`}
+                                    onClick={() => updateDraft({ value: null })}
+                                  >
+                                    Unset
+                                  </Button>
+                                </Show>
+                              </div>
+                            </Match>
+                          </Switch>
+                        </div>
                       </Show>
                     </Show>
                   </div>

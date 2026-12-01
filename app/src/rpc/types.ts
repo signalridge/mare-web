@@ -192,6 +192,7 @@ export interface QueuedInput {
   images?: Array<{ data?: string; mime: string; path?: string; size?: number }>;
   content?: ContentBlock[];
   input_context?: unknown;
+  attachmentsKnown?: boolean;
 }
 
 export interface BaselineActiveBlock {
