@@ -1,3 +1,5 @@
+import { isComposingKeyEvent } from "../lib/utils";
+
 const NAMED_KEYS: Record<string, string> = {
   Escape: "esc",
   Enter: "enter",
@@ -21,7 +23,7 @@ const MODIFIER_ONLY = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock"]);
  * (`crates/mare-shared/src/bindings.rs:771-790`), returning null for IME or bare modifiers.
  */
 export function keyboardEventToMareKey(e: KeyboardEvent): string | null {
-  if (e.isComposing || MODIFIER_ONLY.has(e.key)) return null;
+  if (isComposingKeyEvent(e) || MODIFIER_ONLY.has(e.key)) return null;
 
   let base = NAMED_KEYS[e.key];
   const isNamed = Boolean(base);

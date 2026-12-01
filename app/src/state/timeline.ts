@@ -513,13 +513,20 @@ export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEnt
   return entries;
 }
 
-export function buildTimelineFromBaseline(
-  rawEntries: unknown[],
+export function mergeActiveItemsIntoTimeline(
+  entries: TimelineEntry[],
   activeItems: BaselineActiveItem[],
 ): TimelineEntry[] {
-  const entries = normalizeJournalEntries(rawEntries);
   for (const active of activeItems) {
     if (active.item?.type === "assistant_message") {
+      const alreadyPresent = entries.some(
+        (e) =>
+          e.id === active.item_id ||
+          (e.kind === "assistant" &&
+            Boolean(active.item?.entry_id) &&
+            e.entryId === active.item?.entry_id),
+      );
+      if (alreadyPresent) continue;
       const blocks: AssistantBlock[] = [];
       for (const blk of active.content ?? []) {
         if (blk.kind === "reasoning" || blk.kind === "thinking") {
@@ -570,12 +577,14 @@ export function buildTimelineFromBaseline(
       const outputBlock = active.content?.find((c) => c.kind === "tool_output");
       const existing = findToolCall(entries, cid);
       if (existing) {
-        existing.status = "running";
-        if (active.item.arguments) existing.arguments = active.item.arguments;
-        if (outputBlock) {
-          existing.output = outputBlock.text ?? "";
-          existing.outputByteOffset =
-            outputBlock.offset ?? outputBlock.byte_offset ?? utf8ByteLength(existing.output);
+        if (existing.status === "pending" || existing.status === "running") {
+          existing.status = "running";
+          if (active.item.arguments) existing.arguments = active.item.arguments;
+          if (outputBlock) {
+            existing.output = outputBlock.text ?? "";
+            existing.outputByteOffset =
+              outputBlock.offset ?? outputBlock.byte_offset ?? utf8ByteLength(existing.output);
+          }
         }
       } else {
         const output = outputBlock?.text ?? "";
@@ -598,6 +607,13 @@ export function buildTimelineFromBaseline(
     }
   }
   return entries;
+}
+
+export function buildTimelineFromBaseline(
+  rawEntries: unknown[],
+  activeItems: BaselineActiveItem[],
+): TimelineEntry[] {
+  return mergeActiveItemsIntoTimeline(normalizeJournalEntries(rawEntries), activeItems);
 }
 
 export interface ApplyEventResult {

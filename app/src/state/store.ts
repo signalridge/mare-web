@@ -67,6 +67,7 @@ import {
   applyTimelineEventImmutable,
   buildTimelineFromBaseline,
   buildTimelineFromSessionItems,
+  mergeActiveItemsIntoTimeline,
   type TimelineEntry,
 } from "./timeline";
 
@@ -229,6 +230,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let pendingTimelineTransition = false;
   let failedPromptRetry: { key: string; requestId: string } | null = null;
   const localQueueAttachments = new Map<string, ComposerAttachment[]>();
+  const [localQueueVersion, setLocalQueueVersion] = createSignal(0);
 
   function hasMethod(method: string): boolean {
     return hasMethodsList() ? allowedMethods().has(method) : true;
@@ -242,7 +244,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     failedPromptRetry = null;
   }
 
-  function mergeQueueWithLocal(items: QueuedInput[]): QueuedInput[] {
+  function mergeQueueWithLocal(items: QueuedInput[], pruneMissing = true): QueuedInput[] {
     const prevById = new Map<string, QueuedInput>();
     for (const q of queue()) {
       const id = q.input_id ?? q.id;
@@ -255,23 +257,56 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       const prev = id ? prevById.get(id) : undefined;
       const localAtts = id ? localQueueAttachments.get(id) : undefined;
       const hasImages = Array.isArray(item.images) && item.images.length > 0;
-      const hasContent = Array.isArray(item.content) && item.content.length > 0;
-      const nextImages = hasImages
+      const serverHasUsableImages =
+        hasImages && item.images!.every((img) => Boolean(img.data || img.path));
+      const prevHasUsableImages =
+        Array.isArray(prev?.images) &&
+        prev!.images.length > 0 &&
+        prev!.images.every((img) => Boolean(img.data || img.path));
+      const localImageParts = localAtts
+        ?.filter((a) => a.kind === "image" && Boolean(a.data || a.path))
+        .map((a) => ({
+          mime: a.mime,
+          size: a.size,
+          ...(a.path ? { path: a.path } : {}),
+          ...(a.data ? { data: a.data } : {}),
+        }));
+      const nextImages = serverHasUsableImages
         ? item.images
-        : prev?.images?.length
-          ? prev.images
-          : localAtts
-              ?.filter((a) => a.kind === "image")
-              .map((a) => ({ mime: a.mime, size: a.size, ...(a.path ? { path: a.path } : {}), ...(a.data ? { data: a.data } : {}) }));
-      const nextContent = hasContent ? item.content : prev?.content;
+        : prevHasUsableImages
+          ? prev!.images
+          : localImageParts && localImageParts.length > 0
+            ? localImageParts
+            : hasImages
+              ? item.images
+              : prev?.images;
+
+      const hasContent = Array.isArray(item.content) && item.content.length > 0;
+      const localFileContent = localAtts
+        ?.filter((a) => a.kind === "file" && Boolean(a.path))
+        .map((a) => ({
+          type: "file",
+          path: a.path!,
+          name: a.name,
+          ...(a.mime ? { mime: a.mime } : {}),
+        }));
+      const nextContent = hasContent
+        ? item.content
+        : prev?.content?.length
+          ? prev.content
+          : localFileContent && localFileContent.length > 0
+            ? localFileContent
+            : undefined;
       return {
         ...item,
         ...(nextImages && nextImages.length > 0 ? { images: nextImages } : {}),
         ...(nextContent && nextContent.length > 0 ? { content: nextContent } : {}),
       };
     });
-    for (const key of localQueueAttachments.keys()) {
-      if (!activeIds.has(key)) localQueueAttachments.delete(key);
+    if (pruneMissing) {
+      for (const key of localQueueAttachments.keys()) {
+        if (!activeIds.has(key)) localQueueAttachments.delete(key);
+      }
     }
     return merged;
   }
@@ -637,7 +672,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   function setBoundedPresentation(snap: MarkdownPresentationSnapshot): void {
     setMarkdownPresentations((prev) => {
-      const next: Record<string, MarkdownPresentationSnapshot> = { ...prev, [snap.document_id]: snap };
+      const next: Record<string, MarkdownPresentationSnapshot> = { ...prev };
+      if (snap.document_id in next) {
+        delete next[snap.document_id];
+      }
+      next[snap.document_id] = snap;
       const keys = Object.keys(next);
       if (keys.length > MAX_PRESENTATION_CACHE) {
         for (let i = 0; i < keys.length - MAX_PRESENTATION_CACHE; i++) {
@@ -816,6 +855,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function handleSnapshot(snap: SnapshotNotification): Promise<void> {
+    if (pendingSwitchSessionId && (!snap.session_id || snap.session_id !== pendingSwitchSessionId)) {
+      return;
+    }
     const active = activeSession();
     if (!active) return;
     if (snap.session_id && snap.session_id !== active.session_id) return;
@@ -934,11 +976,24 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           myTransGen,
           snap.session_epoch,
         );
-        if (items === null || !isCurrent()) {
+        if (items === null) {
+          if (isCurrent()) {
+            hydratingBaseline = false;
+            hydratingSnapshot = false;
+            setSyncState("error");
+          } else {
+            bail();
+          }
+          return;
+        }
+        if (!isCurrent()) {
           bail();
           return;
         }
-        const fromItems = buildTimelineFromSessionItems(items);
+        const fromItems = mergeActiveItemsIntoTimeline(
+          buildTimelineFromSessionItems(items),
+          activeItems,
+        );
         if (pendingTimelineTransition) {
           pendingTimelineTransition = false;
           runViewTransition(() => setTimeline(fromItems));
@@ -1132,6 +1187,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     transGen = sessionTransitionGen,
   ): Promise<void> {
     const myGen = ++subscribeGeneration;
+    hydratingSnapshot = false;
     const canResume = !resetCursor && epoch && subscribedEpoch === epoch && lastSeq !== null;
     if (resetCursor) {
       setSyncState("syncing");
@@ -1141,14 +1197,24 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       transGen === sessionTransitionGen &&
       activeSession()?.session_id === sessionId;
 
-    const res = await rpc.call<{ mode?: string; session_epoch?: string; seq?: number }>(
-      "events.subscribe",
-      {
-        session_id: sessionId,
-        ...(canResume ? { session_epoch: epoch, last_seq: lastSeq } : { last_seq: 0 }),
-        include: ["*"],
-      },
-    );
+    let res: { mode?: string; session_epoch?: string; seq?: number } | undefined;
+    try {
+      res = await rpc.call<{ mode?: string; session_epoch?: string; seq?: number }>(
+        "events.subscribe",
+        {
+          session_id: sessionId,
+          ...(canResume ? { session_epoch: epoch, last_seq: lastSeq } : { last_seq: 0 }),
+          include: ["*"],
+        },
+      );
+    } catch {
+      if (isCurrent()) {
+        hydratingBaseline = false;
+        hydratingSnapshot = false;
+        setSyncState("error");
+      }
+      return;
+    }
     if (!isCurrent()) return;
     if (res?.mode === "live") {
       if (typeof res.session_epoch === "string" && res.session_epoch) {
@@ -1169,7 +1235,16 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
             transGen,
             subscribedEpoch ?? undefined,
           );
-          if (items === null || !isCurrent()) {
+          if (items === null) {
+            if (isCurrent()) {
+              hydratingBaseline = false;
+              setSyncState("error");
+            } else if (myGen === subscribeGeneration) {
+              hydratingBaseline = false;
+            }
+            return;
+          }
+          if (!isCurrent()) {
             if (myGen === subscribeGeneration) hydratingBaseline = false;
             return;
           }
@@ -1333,6 +1408,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     subscribeGeneration += 1;
     attachGeneration += 1;
     subagentsGeneration += 1;
+    hydratingBaseline = false;
+    hydratingSnapshot = false;
     try {
       await Promise.all([
         refreshSessions(),
@@ -1694,6 +1771,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     attachGeneration += 1;
     subagentsGeneration += 1;
     hydratingBaseline = false;
+    hydratingSnapshot = false;
     bufferedEvents = [];
     lastSeq = null;
     subscribedEpoch = null;
@@ -1756,6 +1834,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     attachGeneration += 1;
     subagentsGeneration += 1;
     hydratingBaseline = false;
+    hydratingSnapshot = false;
     bufferedEvents = [];
     setSessionLoading(true);
     try {
@@ -1915,9 +1994,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
     const isSlash = trimmed.startsWith("/") && mode === "prompt" && !hasAttachments;
     const input = isSlash ? trimmed : buildPromptInput(trimmed, attachments);
+    const retryMethod = mode === "steer" && busy() ? "agent.steer" : "agent.prompt";
     const retryKey = isSlash
       ? ""
-      : JSON.stringify([s.session_id, s.session_epoch ?? "", mode, input]);
+      : JSON.stringify([s.session_id, s.session_epoch ?? "", retryMethod, input]);
     const requestId =
       retryKey && failedPromptRetry?.key === retryKey
         ? failedPromptRetry.requestId
@@ -1940,7 +2020,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         return;
       }
 
-      if (mode === "steer" && busy()) {
+      if (retryMethod === "agent.steer") {
         const res = await rpc.call<{ input_id?: string }>("agent.steer", {
           session_id: s.session_id,
           expected_epoch: s.session_epoch,
@@ -1951,6 +2031,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         failedPromptRetry = null;
         if (res?.input_id && hasAttachments && attachments) {
           localQueueAttachments.set(res.input_id, attachments);
+          setLocalQueueVersion((n) => n + 1);
+          setQueue((prev) => mergeQueueWithLocal(prev, false));
         }
         return;
       }
@@ -1965,6 +2047,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       failedPromptRetry = null;
       if (res?.input_id && hasAttachments && attachments) {
         localQueueAttachments.set(res.input_id, attachments);
+        setLocalQueueVersion((n) => n + 1);
+        setQueue((prev) => mergeQueueWithLocal(prev, false));
       }
     } catch (err) {
       if (retryKey && isRetriableSendError(err)) {
@@ -2007,7 +2091,14 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   ): string | Array<Record<string, unknown>> {
     const localAtts = localQueueAttachments.get(inputId);
     if (localAtts && localAtts.length > 0) {
-      return buildPromptInput(nextText, localAtts);
+      const remainingAtts = localAtts.filter((att) => {
+        if (att.kind === "image" || att.path) return true;
+        if (att.textContent !== undefined) {
+          return !nextText.includes(`<attached_file name="${att.name}">`);
+        }
+        return true;
+      });
+      return buildPromptInput(nextText, remainingAtts);
     }
     const existing = queue().find((q) => (q.input_id ?? q.id) === inputId);
     const nonTextBlocks = (existing?.content ?? []).filter((b) => b.type !== "text");
@@ -2061,6 +2152,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   function canEditQueuedItem(item: QueuedInput | undefined): boolean {
+    void localQueueVersion();
     if (!item) return true;
     const id = item.input_id ?? item.id;
     const localAtts = id ? localQueueAttachments.get(id) : undefined;
@@ -2100,6 +2192,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         setQueue((prev) =>
           mergeQueueWithLocal(
             prev.map((q) => ((q.input_id ?? q.id) === inputId ? { ...q, ...updated } : q)),
+            false,
           ),
         );
       }
@@ -2302,9 +2395,16 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     const sid = activeSession()?.session_id;
     if (!sid || !source || !hasPresentableFence(source)) return;
     const cacheKey = `${sid}\0${documentId}\0${source}`;
-    if (requestedPresentationKeys.has(cacheKey)) return;
+    if (requestedPresentationKeys.has(cacheKey)) {
+      requestedPresentationKeys.delete(cacheKey);
+      requestedPresentationKeys.add(cacheKey);
+      return;
+    }
     if (requestedPresentationKeys.size >= MAX_PRESENTATION_CACHE) {
-      requestedPresentationKeys.clear();
+      const oldestKey = requestedPresentationKeys.values().next().value;
+      if (oldestKey !== undefined) {
+        requestedPresentationKeys.delete(oldestKey);
+      }
     }
     requestedPresentationKeys.add(cacheKey);
     try {
@@ -2442,7 +2542,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   async function setOptions(
     values: Record<string, unknown>,
     descriptors?: Record<string, { redacted?: boolean; sensitive?: boolean; effective?: unknown }>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const sid = activeSession()?.session_id;
     if (!sid) throw new Error("No active session");
     const safeValues: Record<string, unknown> = {};
@@ -2458,8 +2558,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
       safeValues[k] = v;
     }
-    if (Object.keys(safeValues).length === 0) return;
+    if (Object.keys(safeValues).length === 0) return false;
     await rpc.call("options.set", { session_id: sid, values: safeValues });
+    return true;
   }
 
   // ---- Subagent inspection & live control ----
@@ -2547,12 +2648,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         const listRes = await rpc.call<{ data?: SessionItem[] }>("session.list_items", {
           session_id: matchingChildSession.session_id,
           branch: "current",
+          direction: "desc",
           limit: 40,
         });
         if (gen !== sessionTransitionGen || activeSession()?.session_id !== sid) {
           return { summary: null, wait: null, items: [] };
         }
-        items = Array.isArray(listRes?.data) ? listRes.data : [];
+        items = Array.isArray(listRes?.data) ? [...listRes.data].reverse() : [];
       } catch {
         // Non-fatal; wait/summary text remains available
       }

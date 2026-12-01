@@ -478,4 +478,127 @@ describe("MareRpcClient", () => {
     client.stop();
     expect(client.getLastProtocolVersion()).toBeNull();
   });
+
+  test("probeOrReconnect clears probe timer on early settle and loop wait detaches abort listeners across cycles (#17)", async () => {
+    const sockets: MockWebSocket[] = [];
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      reconnect: { backoffBaseMs: 5, probeTimeoutMs: 9500 },
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      probeAuth: async () => false,
+    });
+
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const probeTimers = new Set<unknown>();
+    const clearedProbeTimers = new Set<unknown>();
+
+    (globalThis as any).setTimeout = (fn: any, ms?: number, ...args: any[]) => {
+      const handle = origSetTimeout(fn, ms, ...args);
+      if (ms === 9500) probeTimers.add(handle);
+      return handle;
+    };
+    (globalThis as any).clearTimeout = (handle: any) => {
+      if (probeTimers.has(handle)) clearedProbeTimers.add(handle);
+      return origClearTimeout(handle);
+    };
+
+    const origRemoveListener = AbortSignal.prototype.removeEventListener;
+    let abortRemoveCount = 0;
+    AbortSignal.prototype.removeEventListener = function (type: string, listener: any, opts?: any) {
+      if (type === "abort") abortRemoveCount += 1;
+      return origRemoveListener.call(this, type, listener, opts);
+    };
+
+    try {
+      client.start();
+      await Bun.sleep(0);
+      const ws1 = sockets[0]!;
+      ws1.emitOpen();
+      await Bun.sleep(0);
+      const init1 = JSON.parse(ws1.sent[0]!);
+      ws1.emitMessage({
+        jsonrpc: "2.0",
+        id: init1.id,
+        result: {
+          protocol_version: "3.1",
+          server: { name: "mare", version: "1.2.0" },
+          capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+        },
+      });
+      await Bun.sleep(0);
+
+      const probePromise = client.probeOrReconnect();
+      await Bun.sleep(0);
+      const statusReq = ws1.sent.map((raw) => JSON.parse(raw)).find((m) => m.method === "status.get");
+      expect(statusReq).toBeDefined();
+      ws1.emitMessage({ jsonrpc: "2.0", id: statusReq.id, result: {} });
+      expect(await probePromise).toBe(true);
+      expect(probeTimers.size).toBe(1);
+      for (const t of probeTimers) {
+        expect(clearedProbeTimers.has(t)).toBe(true);
+      }
+
+      // Cycle 3 auth_required -> reconnect transitions and 3 offline -> online transitions
+      for (let i = 0; i < 3; i++) {
+        const curWs = sockets[sockets.length - 1]!;
+        curWs.emitClose(4001, "auth");
+        await Bun.sleep(10);
+        expect(client.getState()).toBe("auth_required");
+        client.reconnect();
+        await Bun.sleep(5);
+        const nextWs = sockets[sockets.length - 1]!;
+        nextWs.emitOpen();
+        await Bun.sleep(0);
+        const initNext = JSON.parse(nextWs.sent[0]!);
+        nextWs.emitMessage({
+          jsonrpc: "2.0",
+          id: initNext.id,
+          result: {
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.2.0" },
+            capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+          },
+        });
+        await Bun.sleep(0);
+      }
+
+      for (let i = 0; i < 3; i++) {
+        client.setNetworkAvailable(false);
+        await Bun.sleep(0);
+        // Reject/drop socket via offline probe or close so offline wait loop enters
+        const curWs = sockets[sockets.length - 1]!;
+        curWs.emitClose(1006, "offline");
+        await Bun.sleep(10);
+        client.setNetworkAvailable(true);
+        await Bun.sleep(10);
+        const nextWs = sockets[sockets.length - 1]!;
+        nextWs.emitOpen();
+        await Bun.sleep(0);
+        const initNext = JSON.parse(nextWs.sent[0]!);
+        nextWs.emitMessage({
+          jsonrpc: "2.0",
+          id: initNext.id,
+          result: {
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.2.0" },
+            capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+          },
+        });
+        await Bun.sleep(0);
+      }
+
+      // waitForAbortSignal removes both primary & secondary abort listeners on every wait exit
+      expect(abortRemoveCount).toBeGreaterThanOrEqual(6);
+      client.stop();
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+      AbortSignal.prototype.removeEventListener = origRemoveListener;
+    }
+  });
 });

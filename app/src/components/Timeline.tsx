@@ -299,11 +299,13 @@ function collectTurnSubagents(
     const rec = parseToolDetailsRecord(blk);
     const args = blk.arguments;
 
-    const listCandidate = Array.isArray(rec?.data)
-      ? rec.data
-      : Array.isArray(rec?.subagents)
-        ? rec.subagents
-        : null;
+    const listCandidate = Array.isArray(rec?.agents)
+      ? rec.agents
+      : Array.isArray(rec?.data)
+        ? rec.data
+        : Array.isArray(rec?.subagents)
+          ? rec.subagents
+          : null;
     if (listCandidate && blk.name === "subagent_list") {
       for (const raw of listCandidate) {
         if (!raw || typeof raw !== "object") continue;
@@ -413,16 +415,19 @@ function SubagentRunCard(props: {
     let completed = 0;
     let failed = 0;
     let cancelled = 0;
+    let interrupted = 0;
     for (const s of props.subagents) {
       if (s.status === "running") running += 1;
       else if (s.status === "completed") completed += 1;
       else if (s.status === "failed") failed += 1;
+      else if (s.status === "interrupted") interrupted += 1;
       else cancelled += 1;
     }
     const parts: string[] = [];
     if (running > 0) parts.push(`${running} running`);
     if (completed > 0) parts.push(`${completed} completed`);
     if (failed > 0) parts.push(`${failed} failed`);
+    if (interrupted > 0) parts.push(`${interrupted} interrupted`);
     if (cancelled > 0) parts.push(`${cancelled} cancelled`);
     return parts.join(" · ");
   });
@@ -551,6 +556,17 @@ function SubagentRunCard(props: {
                       placeholder="Send steering instruction…"
                       value={steerText()}
                       onInput={(e) => setSteerText(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (isComposingKeyEvent(e)) {
+                          if (e.key === "Enter") e.preventDefault();
+                          e.stopPropagation();
+                          return;
+                        }
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void submitSteer(sub.subagent_id);
+                        }
+                      }}
                     />
                     <Button
                       size="sm"

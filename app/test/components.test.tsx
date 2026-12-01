@@ -9,11 +9,12 @@ import { DiffView } from "../src/components/DiffView";
 import { InspectorPane, type InspectorTab } from "../src/components/InspectorPane";
 import { InteractionDialog } from "../src/components/InteractionDialog";
 import { Markdown } from "../src/components/Markdown";
+import { PluginsView, SettingsView } from "../src/components/ManagementViews";
 import { Sidebar } from "../src/components/Sidebar";
 import { StatusBar } from "../src/components/StatusBar";
 import { ReasoningBlock, serializeEntryToMarkdown, Timeline, TimelineEntryView } from "../src/components/Timeline";
 import { MareThemeProvider } from "@mare-web/node-renderer";
-import { aggregateTimelineFileChanges } from "../src/components/tool-registry";
+import { aggregateEntryFileChanges, aggregateTimelineFileChanges } from "../src/components/tool-registry";
 import { ToolCard } from "../src/components/ToolCard";
 import { keyboardEventToMareKey } from "../src/surfaces/keymap";
 import { CommandPalette } from "../src/surfaces/CommandPalette";
@@ -4130,8 +4131,7 @@ describe("Studio workbench shell & harness layout", () => {
     let entries: TimelineEntry[] = [
       {
         kind: "assistant",
-        id: "turn-cache-1",
-        itemId: "item-cache-1",
+        id: "item-cache-1",
         streaming: true,
         blocks: [completedTool, { type: "text", text: "Start ", byteOffset: 6 }],
       },
@@ -4147,14 +4147,36 @@ describe("Studio workbench shell & harness layout", () => {
       entries = applyTimelineEventImmutable(entries, {
         type: "item/delta",
         seq: i + 1,
-        data: { item_id: "item-cache-1", delta: chunk, offset, block_kind: "text" },
+        data: { item_id: "item-cache-1", delta: chunk, offset, kind: "text" },
       }).next;
       offset += chunk.length;
       const summary = aggregateTimelineFileChanges(entries);
       expect(summary[0]?.adds).toBe(1);
     }
-    // Zero extra recomputations of completedTool across all 200 text deltas
+    // Verify text deltas genuinely mutated the assistant block AND completedTool cached across all 200 deltas
+    const finalAssistant = entries[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    const finalText = finalAssistant.blocks[1] as Extract<(typeof finalAssistant.blocks)[number], { type: "text" }>;
+    expect(finalText.text).toContain("w199 ");
     expect(oldStringReads).toBe(1);
+
+    // Pending tool call entry must not be cached before completion
+    const pendingEntry: TimelineEntry = {
+      kind: "tool_call",
+      id: "tc-pending-entry",
+      tool: {
+        type: "tool_call",
+        toolCallId: "tc-pending",
+        name: "edit",
+        argumentsText: "",
+        output: "",
+        outputByteOffset: 0,
+        status: "pending",
+      },
+    };
+    expect(aggregateEntryFileChanges(pendingEntry).length).toBe(0);
+    pendingEntry.tool.status = "completed";
+    pendingEntry.tool.arguments = { path: "src/pending.ts", old_string: "old\n", new_string: "new\n" };
+    expect(aggregateEntryFileChanges(pendingEntry)[0]?.path).toBe("src/pending.ts");
 
     // Collapsed ToolCard defers diff/details evaluation until opened
     let detailReads = 0;
@@ -5041,6 +5063,465 @@ describe("Studio workbench shell & harness layout", () => {
       (Array.from(detail.querySelectorAll("button")).find((b) => b.textContent?.includes("Open thread")) as HTMLButtonElement).click();
       await Bun.sleep(30);
       expect(store.activeSession()?.session_id).toBe("sa-run-1");
+
+      store.stop();
+    } finally {
+      (globalThis as any).ResizeObserver = OrigRO;
+    }
+  });
+
+  test("SettingsView & PluginsView handle union/integer/object schemas, warnings, validation, and error banners", async () => {
+    const sent: any[] = [];
+    let denyOptionsSet = false;
+    let failPluginsCheck = true;
+
+    class MgmtEdgeWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list", "events.subscribe", "config.describe", "options.get", "options.set", "plugins.list", "plugins.check"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-opt", session_epoch: "ep-o", name: "Opts", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "config.describe") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                warnings: ["Deprecated option `legacy.flag` detected in config."],
+                options: {
+                  "agent.max_steps": { effective: 12, type: "integer", description: "Max integer steps" },
+                  "ui.nullable_bool": { effective: true, type: "boolean|null", description: "Nullable bool" },
+                  "agent.tags": { effective: { env: "prod" }, type: "object", description: "Structured JSON tags" },
+                },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "options.get") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { "agent.max_steps": 12, "ui.nullable_bool": true, "agent.tags": { env: "prod" } },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "options.set") {
+          if (denyOptionsSet) {
+            queueMicrotask(() =>
+              this.emitMsg({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "Permission denied for options.set", data: { code: "denied" } },
+              }),
+            );
+            return;
+          }
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }));
+          return;
+        }
+        if (msg.method === "plugins.list") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { plugins: [], plugin_dirs: [], diagnostics: [] },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "plugins.check") {
+          if (failPluginsCheck) {
+            queueMicrotask(() =>
+              this.emitMsg({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "Registry unavailable", data: { code: "error" } },
+              }),
+            );
+            return;
+          }
+        }
+        queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: MgmtEdgeWs;
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new MgmtEdgeWs()) });
+    const root = mount(() => <SettingsView store={store} onBack={() => {}} />);
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(35);
+
+    // Warnings surface from config.describe
+    expect(root.querySelector('[data-component="settings-warnings"]')?.textContent).toContain("Deprecated option");
+
+    // Redacted-only setOptions returns false without issuing options.set RPC
+    expect(
+      await store.setOptions(
+        { "auth.token": "[REDACTED]" },
+        { "auth.token": { redacted: true, sensitive: true, effective: "[REDACTED]" } },
+      ),
+    ).toBe(false);
+    expect(sent.filter((m) => m.method === "options.set").length).toBe(0);
+
+    // Non-integer string for integer schema triggers inline validation error and blocks options.set
+    const intInput = root.querySelector('input[aria-label="Option agent.max_steps"]') as HTMLInputElement;
+    intInput.value = "1.5";
+    intInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    expect(root.querySelector('[data-component="option-validation-error"]')?.textContent).toContain("integer");
+    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    await Bun.sleep(15);
+    expect(sent.filter((m) => m.method === "options.set").length).toBe(0);
+    const errBanner = root.querySelector('[data-component="settings-save-banner"]') as HTMLElement;
+    expect(errBanner.className).toContain("error");
+    expect(errBanner.textContent).not.toContain("Applied runtime session overrides");
+
+    // Fix integer, reset boolean|null to null via Unset, and edit JSON object cleanly
+    intInput.value = "24";
+    intInput.dispatchEvent(new Event("input", { bubbles: true }));
+    (root.querySelector('button[aria-label="Reset ui.nullable_bool to null"]') as HTMLButtonElement).click();
+    const objInput = root.querySelector('input[aria-label="Option agent.tags"]') as HTMLInputElement;
+    objInput.value = '{"env":"staging","v":2}';
+    objInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+
+    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    await Bun.sleep(25);
+    const setCall = sent.find((m) => m.method === "options.set");
+    expect(setCall?.params?.values).toEqual({
+      "agent.max_steps": 24,
+      "ui.nullable_bool": null,
+      "agent.tags": { env: "staging", v: 2 },
+    });
+
+    // Denied options.set shows error notice instead of green success
+    denyOptionsSet = true;
+    const intInputAfterReload = root.querySelector('input[aria-label="Option agent.max_steps"]') as HTMLInputElement;
+    intInputAfterReload.value = "30";
+    intInputAfterReload.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    await Bun.sleep(25);
+    const deniedBanner = root.querySelector('[data-component="settings-save-banner"]') as HTMLElement;
+    expect(deniedBanner.className).toContain("error");
+    expect(deniedBanner.getAttribute("role")).toBe("alert");
+
+    // PluginsView error banner uses error styling
+    const pRoot = mount(() => <PluginsView store={store} onBack={() => {}} onOpenSlashPlugins={() => {}} />);
+    await Bun.sleep(25);
+    (Array.from(pRoot.querySelectorAll("button")).find((b) => b.textContent?.includes("Check updates")) as HTMLButtonElement).click();
+    await Bun.sleep(25);
+    const plugBanner = pRoot.querySelector('[data-component="plugins-action-banner"]') as HTMLElement;
+    expect(plugBanner.className).toContain("error");
+    expect(plugBanner.getAttribute("role")).toBe("alert");
+
+    store.stop();
+  });
+
+  test("handles subagent_list agents payload, interrupted count, cross-session peek, keymap 229, and steer IME guards", async () => {
+    // 1. keymap IME guard includes keyCode 229 even when isComposing is false
+    expect(keyboardEventToMareKey(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229 }))).toBeNull();
+
+    const sent: any[] = [];
+    const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+    const OrigRO = globalThis.ResizeObserver;
+    (globalThis as any).ResizeObserver = class MockRO {
+      private rec: { cb: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: new Set() };
+        observers.push(this.rec);
+      }
+      observe(el: Element) {
+        this.rec.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.rec.targets.delete(el);
+      }
+      disconnect() {}
+    };
+
+    class CrossPeekWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-main", session_epoch: "ep-m", name: "Main", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s-main", name: "Main", cwd: "/repo", loaded: true },
+                  { session_id: "s-other", name: "Other", cwd: "/repo", loaded: false },
+                  { session_id: "c-other", parent_session_id: "s-other", name: "Other child", cwd: "/repo", loaded: false },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params?.session_id;
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { mode: "snapshot", session_epoch: `ep-${sid}`, seq: 1 },
+            }),
+          );
+          if (sid === "s-main") {
+            queueMicrotask(() =>
+              this.emitMsg({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: {
+                  session_id: "s-main",
+                  session_epoch: "ep-m",
+                  seq: 1,
+                  retained: { state: "idle" },
+                },
+              }),
+            );
+          } else if (sid === "s-other") {
+            queueMicrotask(() =>
+              this.emitMsg({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: {
+                  session_id: "s-other",
+                  session_epoch: "ep-s-other",
+                  seq: 1,
+                  retained: { state: "idle" },
+                },
+              }),
+            );
+          }
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params?.session_id;
+          if (sid === "s-main") {
+            queueMicrotask(() =>
+              this.emitMsg({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      item_id: "a-list",
+                      type: "assistant_message",
+                      message: {
+                        role: "assistant",
+                        content: [{ type: "tool_call", id: "tc-sl", name: "subagent_list", arguments: {} }],
+                      },
+                    },
+                    {
+                      item_id: "tc-sl",
+                      type: "tool_call",
+                      tool_call_id: "tc-sl",
+                      name: "subagent_list",
+                      status: "completed",
+                      message: {
+                        role: "tool_result",
+                        tool_call_id: "tc-sl",
+                        details: {
+                          count: 2,
+                          agents: [
+                            { subagent_id: "sa-int", name: "Worker 1", status: "interrupted", started_at_ms: 10 },
+                            { subagent_id: "sa-act", name: "Worker 2", status: "running", started_at_ms: 10 },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                  next_cursor: null,
+                },
+              }),
+            );
+            return;
+          }
+          if (sid === "c-other") {
+            queueMicrotask(() =>
+              this.emitMsg({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    { item_id: "co-1", type: "assistant_message", message: { role: "assistant", content: [{ type: "text", text: "Other child log" }] } },
+                  ],
+                  next_cursor: null,
+                },
+              }),
+            );
+            return;
+          }
+        }
+        if (msg.method === "subagent.list") {
+          const sid = msg.params?.session_id;
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data:
+                  sid === "s-other"
+                    ? [{ subagent_id: "c-other", parent_session_id: "s-other", name: "Other child", status: "running", task: "Inspect other", started_at_ms: 10 }]
+                    : [],
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "subagent.get") {
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { subagent_id: msg.params.subagent_id, parent_session_id: msg.params.session_id, name: "Other child", status: "running", task: "Inspect other", started_at_ms: 10 },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          queueMicrotask(() =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+      close() {}
+    }
+
+    try {
+      let ws!: CrossPeekWs;
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new CrossPeekWs()) });
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(60);
+
+      const appScrollEl = root.querySelector(".timeline-scroll") as HTMLElement;
+      Object.defineProperty(appScrollEl, "clientWidth", { value: 800, configurable: true });
+      Object.defineProperty(appScrollEl, "clientHeight", { value: 600, configurable: true });
+      for (const obs of observers) {
+        if (obs.targets.has(appScrollEl)) {
+          obs.cb([{ target: appScrollEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+      await Bun.sleep(20);
+
+      // 2. subagent_list `agents` payload + "1 interrupted" separate from cancelled
+      const card = root.querySelector('[data-component="subagent-run-card"]') as HTMLElement;
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain("1 running · 1 interrupted");
+      expect(card.textContent).not.toContain("cancelled");
+
+      // 3. Inline steer IME guard on SubagentRunCard prevents submit on isComposing / keyCode 229
+      (card.querySelector('button[aria-label="Steer subagent Worker 2"]') as HTMLButtonElement).click();
+      await Bun.sleep(10);
+      const cardSteer = card.querySelector('input[aria-label="Steer prompt for Worker 2"]') as HTMLInputElement;
+      cardSteer.value = "候補";
+      cardSteer.dispatchEvent(new Event("input", { bubbles: true }));
+      cardSteer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+      cardSteer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+      await Bun.sleep(15);
+      expect(sent.filter((m) => m.method === "subagent.steer").length).toBe(0);
+
+      // 4. Cross-session child peek from Sidebar switches session AND preserves focusedSubagentId in Inspector
+      const expandOther = root.querySelector('button[aria-label="Expand subagents for Other"]') as HTMLButtonElement;
+      expandOther.click();
+      await Bun.sleep(15);
+      const childPeekBtn = root.querySelector('button[aria-label="Peek child Other child"]') as HTMLButtonElement;
+      childPeekBtn.click();
+      await Bun.sleep(60);
+
+      expect(store.activeSession()?.session_id).toBe("s-other");
+      const detail = root.querySelector('[data-component="inspector-agent-detail"]') as HTMLElement;
+      expect(detail).not.toBeNull();
+      expect(detail.textContent).toContain("Inspect other");
+      expect(detail.textContent).toContain("Other child log");
+
+      // 5. Inline steer IME guard inside InspectorPane detail view
+      const inspSteer = detail.querySelector('input[aria-label="Steer subagent"]') as HTMLInputElement;
+      inspSteer.value = "変換";
+      inspSteer.dispatchEvent(new Event("input", { bubbles: true }));
+      inspSteer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+      inspSteer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+      await Bun.sleep(15);
+      expect(sent.filter((m) => m.method === "subagent.steer").length).toBe(0);
 
       store.stop();
     } finally {

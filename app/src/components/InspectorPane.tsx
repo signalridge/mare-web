@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import { formatCompactNum, formatErrorText, formatWindowLabel } from "../lib/utils";
+import { formatCompactNum, formatErrorText, formatWindowLabel, isComposingKeyEvent } from "../lib/utils";
 import type {
   LiveSession,
   ModelInfo,
@@ -841,7 +841,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                           onSubmit={(e) => {
                             e.preventDefault();
                             const text = detailSteerText().trim();
-                            if (!text) return;
+                            if (!text || detailActionBusy()) return;
                             setDetailActionBusy(true);
                             void props.onSteerSubagent?.(info().id, text)
                               .then(() => setDetailSteerText(""))
@@ -856,6 +856,23 @@ export function InspectorPane(props: InspectorPaneProps) {
                             placeholder="Send steering instruction…"
                             value={detailSteerText()}
                             onInput={(e) => setDetailSteerText(e.currentTarget.value)}
+                            onKeyDown={(e) => {
+                              if (isComposingKeyEvent(e)) {
+                                if (e.key === "Enter") e.preventDefault();
+                                e.stopPropagation();
+                                return;
+                              }
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                const text = detailSteerText().trim();
+                                if (!text || detailActionBusy()) return;
+                                setDetailActionBusy(true);
+                                void props.onSteerSubagent?.(info().id, text)
+                                  .then(() => setDetailSteerText(""))
+                                  .catch(() => {})
+                                  .finally(() => setDetailActionBusy(false));
+                              }
+                            }}
                           />
                           <Button
                             size="sm"

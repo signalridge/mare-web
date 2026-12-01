@@ -449,11 +449,14 @@ export function aggregateEntryFileChanges(entry: TimelineEntry): readonly Aggreg
     if (byPath.size > 0) result = Array.from(byPath.values());
   }
 
-  // Only cache entry-level summary when all tool calls on the entry are settled (not actively running).
+  // Only cache entry-level summary when all tool calls on the entry are settled (not pending/running).
   const hasRunningTool =
-    (entry.kind === "tool_call" && entry.tool.status === "running") ||
+    (entry.kind === "tool_call" &&
+      (entry.tool.status === "running" || entry.tool.status === "pending")) ||
     (entry.kind === "assistant" &&
-      entry.blocks.some((b) => b.type === "tool_call" && b.status === "running"));
+      entry.blocks.some(
+        (b) => b.type === "tool_call" && (b.status === "running" || b.status === "pending"),
+      ));
   if (!hasRunningTool) {
     entryChangesCache.set(entry, result);
   }

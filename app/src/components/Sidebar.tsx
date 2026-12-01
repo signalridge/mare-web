@@ -90,7 +90,7 @@ export interface SidebarProps {
   hasMore?: boolean;
   loadingMore?: boolean;
   onSelect: (sessionId: string) => void;
-  onPeekSubagent?: (subagentId: string) => void;
+  onPeekSubagent?: (subagentId: string, parentSessionId?: string) => void;
   onCreate: () => void;
   onFork: (sessionId: string) => void;
   onDelete: (sessionId: string) => void;
@@ -459,7 +459,7 @@ export function Sidebar(props: SidebarProps) {
                                         if (session.session_id !== props.activeSessionId) {
                                           props.onSelect(session.session_id);
                                         }
-                                        props.onPeekSubagent(child.id);
+                                        props.onPeekSubagent(child.id, session.session_id);
                                       } else {
                                         props.onSelect(child.id);
                                       }

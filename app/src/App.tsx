@@ -240,14 +240,31 @@ export function App(props: AppProps) {
     closeSidebarIfNarrow();
   };
 
-  const peekSubagent = (subagentId: string) => {
+  let pendingPeekTarget: { sessionId: string; subagentId: string } | null = null;
+  const peekSubagent = (subagentId: string, parentSessionId?: string) => {
     setActiveView("thread");
-    setFocusedSubagentId(subagentId);
     openInspectorTab("tasks");
+    if (parentSessionId && parentSessionId !== store.activeSession()?.session_id) {
+      pendingPeekTarget = { sessionId: parentSessionId, subagentId };
+      setFocusedSubagentId(null);
+      return;
+    }
+    pendingPeekTarget = null;
+    setFocusedSubagentId(subagentId);
   };
 
+  let prevActiveSessionId: string | undefined;
   createEffect(() => {
-    void store.activeSession()?.session_id;
+    const sid = store.activeSession()?.session_id;
+    if (sid === prevActiveSessionId) return;
+    prevActiveSessionId = sid;
+    if (pendingPeekTarget && sid === pendingPeekTarget.sessionId) {
+      const targetSubId = pendingPeekTarget.subagentId;
+      pendingPeekTarget = null;
+      setFocusedSubagentId(targetSubId);
+      return;
+    }
+    pendingPeekTarget = null;
     setFocusedSubagentId(null);
   });
 
@@ -782,17 +799,20 @@ export function App(props: AppProps) {
           hasMore={store.hasMoreSessions()}
           loadingMore={store.loadingMoreSessions()}
           onSelect={(sid) => {
+            pendingPeekTarget = null;
             setActiveView("thread");
             void store.switchSession(sid);
             closeSidebarIfNarrow();
           }}
           onPeekSubagent={peekSubagent}
           onCreate={() => {
+            pendingPeekTarget = null;
             setActiveView("thread");
             void store.createSession();
             closeSidebarIfNarrow();
           }}
           onFork={(sid) => {
+            pendingPeekTarget = null;
             setActiveView("thread");
             void store.forkSession(sid);
             closeSidebarIfNarrow();

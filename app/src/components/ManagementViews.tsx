@@ -103,7 +103,7 @@ export function PluginsView(props: {
   const [checking, setChecking] = createSignal(false);
   const [actionBusy, setActionBusy] = createSignal<string | null>(null);
   const [failure, setFailure] = createSignal<{ kind: "denied" | "missing" | "error"; message: string } | null>(null);
-  const [actionBanner, setActionBanner] = createSignal<string | null>(null);
+  const [actionBanner, setActionBanner] = createSignal<{ level: "info" | "error"; text: string } | null>(null);
   const [installSpec, setInstallSpec] = createSignal("");
   const [confirmUninstall, setConfirmUninstall] = createSignal<string | null>(null);
 
@@ -152,11 +152,13 @@ export function PluginsView(props: {
       setChecks(map);
     } catch (err) {
       const classified = classifyRpcFailure(err);
-      setActionBanner(
-        classified.kind === "denied"
-          ? `Permission denied: ${classified.message}`
-          : classified.message,
-      );
+      setActionBanner({
+        level: "error",
+        text:
+          classified.kind === "denied"
+            ? `Permission denied: ${classified.message}`
+            : classified.message,
+      });
     } finally {
       setChecking(false);
     }
@@ -176,15 +178,17 @@ export function PluginsView(props: {
     setConfirmUninstall(null);
     try {
       const res = await fn();
-      setActionBanner(summarizeActionResult(verb, res));
+      setActionBanner({ level: "info", text: summarizeActionResult(verb, res) });
       await load();
     } catch (err) {
       const classified = classifyRpcFailure(err);
-      setActionBanner(
-        classified.kind === "denied"
-          ? `Permission denied: ${classified.message}`
-          : classified.message,
-      );
+      setActionBanner({
+        level: "error",
+        text:
+          classified.kind === "denied"
+            ? `Permission denied: ${classified.message}`
+            : classified.message,
+      });
     } finally {
       setActionBusy(null);
     }
@@ -226,9 +230,16 @@ export function PluginsView(props: {
       />
 
       <Show when={actionBanner()}>
-        {(msg) => (
-          <div class="mgmt-banner" data-component="plugins-action-banner">
-            {msg()}
+        {(banner) => (
+          <div
+            class={banner().level === "error" ? "mgmt-notice error" : "mgmt-banner"}
+            data-component="plugins-action-banner"
+            role={banner().level === "error" ? "alert" : undefined}
+          >
+            <Show when={banner().level === "error"}>
+              <AlertTriangle size={14} class="text-destructive shrink-0 mt-0.5" />
+            </Show>
+            <span>{banner().text}</span>
           </div>
         )}
       </Show>
@@ -866,15 +877,65 @@ function formatOptionValue(v: unknown): string {
   }
 }
 
+type NormalizedOptionKind = "boolean" | "integer" | "number" | "string" | "json";
+
+interface OptionTypeInfo {
+  kind: NormalizedOptionKind;
+  nullable: boolean;
+}
+
+interface DraftOptionState {
+  value: unknown;
+  rawText?: string;
+  error?: string;
+}
+
+function parseOptionTypeInfo(typeStr?: string, current?: unknown): OptionTypeInfo {
+  if (!typeStr) {
+    if (typeof current === "boolean") return { kind: "boolean", nullable: false };
+    if (typeof current === "number") {
+      return { kind: Number.isInteger(current) ? "integer" : "number", nullable: false };
+    }
+    if (current !== null && current !== undefined && typeof current === "object") {
+      return { kind: "json", nullable: false };
+    }
+    return { kind: "string", nullable: false };
+  }
+  const parts = typeStr
+    .split("|")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  const nullable = parts.includes("null") || parts.includes("nil");
+  const base = parts.find((p) => p !== "null" && p !== "nil") ?? "string";
+  if (base === "boolean" || base === "bool") return { kind: "boolean", nullable };
+  if (base === "integer" || base === "int") return { kind: "integer", nullable };
+  if (base === "number" || base === "float") return { kind: "number", nullable };
+  if (
+    base === "object" ||
+    base === "table" ||
+    base === "array" ||
+    base === "json" ||
+    base.endsWith("[]") ||
+    base.startsWith("array<") ||
+    base.startsWith("record<")
+  ) {
+    return { kind: "json", nullable };
+  }
+  if (current !== null && current !== undefined && typeof current === "object") {
+    return { kind: "json", nullable };
+  }
+  return { kind: "string", nullable };
+}
+
 export function SettingsView(props: { store: MareStore; onBack: () => void }) {
   const [described, setDescribed] = createSignal<ConfigDescribeResult | null>(null);
   const [optionValues, setOptionValues] = createSignal<Record<string, unknown>>({});
-  const [draftEdits, setDraftEdits] = createSignal<Record<string, unknown>>({});
+  const [draftEdits, setDraftEdits] = createSignal<Record<string, DraftOptionState>>({});
   const [filter, setFilter] = createSignal("");
   const [loading, setLoading] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [failure, setFailure] = createSignal<{ kind: "denied" | "missing" | "error"; message: string } | null>(null);
-  const [saveBanner, setSaveBanner] = createSignal<string | null>(null);
+  const [saveBanner, setSaveBanner] = createSignal<{ level: "success" | "error" | "info"; text: string } | null>(null);
 
   const canSetOptions = () =>
     Boolean(props.store.activeSession()) && props.store.hasMethod("options.set");
@@ -944,20 +1005,39 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
 
   const applyEdits = async () => {
     const edits = draftEdits();
-    if (Object.keys(edits).length === 0) return;
+    const entries = Object.entries(edits);
+    if (entries.length === 0) return;
+
+    const firstInvalid = entries.find(([, st]) => Boolean(st.error));
+    if (firstInvalid?.[1].error) {
+      setSaveBanner({ level: "error", text: firstInvalid[1].error });
+      return;
+    }
+
+    const payload: Record<string, unknown> = {};
+    for (const [key, st] of entries) {
+      payload[key] = st.value;
+    }
+
     setSaving(true);
     setSaveBanner(null);
     try {
-      await props.store.setOptions(edits, described()?.options);
-      setSaveBanner("Applied runtime session overrides.");
+      const applied = await props.store.setOptions(payload, described()?.options);
+      if (!applied) {
+        setSaveBanner({ level: "info", text: "No writable session overrides to apply." });
+        return;
+      }
+      setSaveBanner({ level: "success", text: "Applied runtime session overrides." });
       await load();
     } catch (err) {
       const classified = classifyRpcFailure(err);
-      setSaveBanner(
-        classified.kind === "denied"
-          ? `Permission denied: ${classified.message}`
-          : classified.message,
-      );
+      setSaveBanner({
+        level: "error",
+        text:
+          classified.kind === "denied"
+            ? `Permission denied: ${classified.message}`
+            : classified.message,
+      });
     } finally {
       setSaving(false);
     }
@@ -978,11 +1058,31 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
         Runtime overrides apply to the active session only. Secrets and redacted credentials are read-only; persistent configuration files live in your host setup.
       </div>
 
+      <Show when={(described()?.warnings?.length ?? 0) > 0}>
+        <div class="mgmt-notice" data-component="settings-warnings" role="status">
+          <AlertTriangle size={14} class="shrink-0 mt-0.5 text-warning" />
+          <div class="flex flex-col gap-1">
+            <For each={described()!.warnings!}>{(w) => <div>{w}</div>}</For>
+          </div>
+        </div>
+      </Show>
+
       <Show when={saveBanner()}>
-        {(msg) => (
-          <div class="mgmt-banner" data-component="settings-save-banner">
-            <CheckCircle2 size={14} class="text-success shrink-0" />
-            <span>{msg()}</span>
+        {(banner) => (
+          <div
+            class={banner().level === "error" ? "mgmt-notice error" : "mgmt-banner"}
+            data-component="settings-save-banner"
+            role={banner().level === "error" ? "alert" : undefined}
+          >
+            <Switch>
+              <Match when={banner().level === "error"}>
+                <AlertTriangle size={14} class="text-destructive shrink-0 mt-0.5" />
+              </Match>
+              <Match when={banner().level === "success"}>
+                <CheckCircle2 size={14} class="text-success shrink-0" />
+              </Match>
+            </Switch>
+            <span>{banner().text}</span>
           </div>
         )}
       </Show>
@@ -1012,20 +1112,33 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
         <div class="mgmt-card-list">
           <For each={rows()}>
             {(row) => {
+              const draft = () => draftEdits()[row.key];
               const effectiveVal = () =>
-                row.key in draftEdits() ? draftEdits()[row.key] : row.current;
-              const valueType = () =>
-                row.desc.type || (typeof row.current === "boolean" ? "boolean" : typeof row.current === "number" ? "number" : "string");
-              const updateDraft = (val: unknown) => {
+                row.key in draftEdits() ? draft()!.value : row.current;
+              const typeInfo = () => parseOptionTypeInfo(row.desc.type, row.current);
+              const updateDraft = (next: DraftOptionState) => {
                 if (row.isSecret) return;
                 setDraftEdits((prev) => {
-                  if (val === row.current) {
-                    const next = { ...prev };
-                    delete next[row.key];
-                    return next;
+                  const unchanged =
+                    !next.error &&
+                    (next.value === row.current ||
+                      (typeof next.value === "object" &&
+                        typeof row.current === "object" &&
+                        next.value !== null &&
+                        row.current !== null &&
+                        JSON.stringify(next.value) === JSON.stringify(row.current)));
+                  if (unchanged) {
+                    const out = { ...prev };
+                    delete out[row.key];
+                    return out;
                   }
-                  return { ...prev, [row.key]: val };
+                  return { ...prev, [row.key]: next };
                 });
+              };
+              const inputValue = () => {
+                const st = draft();
+                if (st && st.rawText !== undefined) return st.rawText;
+                return formatOptionValue(effectiveVal());
               };
               return (
                 <div class="mgmt-option-row" data-option-key={row.key}>
@@ -1039,6 +1152,13 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
                     </div>
                     <Show when={row.desc.description}>
                       {(desc) => <div class="text-[12px] text-muted-foreground mt-0.5">{desc()}</div>}
+                    </Show>
+                    <Show when={draft()?.error}>
+                      {(err) => (
+                        <div class="text-[11px] text-destructive mt-1" data-component="option-validation-error">
+                          {err()}
+                        </div>
+                      )}
                     </Show>
                   </div>
 
@@ -1060,33 +1180,120 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
                       >
                         <Switch
                           fallback={
-                            <input
-                              type="text"
-                              class="input input-sm mgmt-option-input"
-                              aria-label={`Option ${row.key}`}
-                              value={formatOptionValue(effectiveVal())}
-                              onInput={(e) => {
-                                const raw = e.currentTarget.value;
-                                if (valueType() === "number") {
-                                  const num = Number(raw);
-                                  updateDraft(Number.isFinite(num) && raw.trim() !== "" ? num : raw);
-                                } else {
-                                  updateDraft(raw);
-                                }
-                              }}
-                            />
+                            <div class="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                class="input input-sm mgmt-option-input"
+                                aria-label={`Option ${row.key}`}
+                                placeholder={typeInfo().nullable && effectiveVal() === null ? "null" : undefined}
+                                value={inputValue()}
+                                onInput={(e) => {
+                                  const raw = e.currentTarget.value;
+                                  const info = typeInfo();
+                                  const trimmed = raw.trim();
+                                  if (info.kind === "integer" || info.kind === "number") {
+                                    if (trimmed === "") {
+                                      if (info.nullable) {
+                                        updateDraft({ value: null, rawText: raw });
+                                      } else {
+                                        updateDraft({
+                                          value: raw,
+                                          rawText: raw,
+                                          error: `${row.key} requires a valid ${info.kind}.`,
+                                        });
+                                      }
+                                      return;
+                                    }
+                                    const num = Number(trimmed);
+                                    const valid =
+                                      info.kind === "integer"
+                                        ? Number.isInteger(num) && /^-?\d+$/.test(trimmed)
+                                        : Number.isFinite(num);
+                                    updateDraft(
+                                      valid
+                                        ? { value: num, rawText: raw }
+                                        : {
+                                            value: raw,
+                                            rawText: raw,
+                                            error:
+                                              info.kind === "integer"
+                                                ? `${row.key} must be an integer.`
+                                                : `${row.key} must be a valid number.`,
+                                          },
+                                    );
+                                    return;
+                                  }
+                                  if (info.kind === "json") {
+                                    if (trimmed === "") {
+                                      if (info.nullable) {
+                                        updateDraft({ value: null, rawText: raw });
+                                      } else {
+                                        updateDraft({
+                                          value: raw,
+                                          rawText: raw,
+                                          error: `${row.key} requires valid JSON.`,
+                                        });
+                                      }
+                                      return;
+                                    }
+                                    try {
+                                      const parsed = JSON.parse(trimmed);
+                                      if (parsed === null || typeof parsed !== "object") {
+                                        updateDraft({
+                                          value: raw,
+                                          rawText: raw,
+                                          error: `${row.key} must be a JSON object or array.`,
+                                        });
+                                      } else {
+                                        updateDraft({ value: parsed, rawText: raw });
+                                      }
+                                    } catch {
+                                      updateDraft({
+                                        value: raw,
+                                        rawText: raw,
+                                        error: `${row.key} must be valid JSON.`,
+                                      });
+                                    }
+                                    return;
+                                  }
+                                  updateDraft({ value: raw, rawText: raw });
+                                }}
+                              />
+                              <Show when={typeInfo().nullable && effectiveVal() !== null && effectiveVal() !== undefined}>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label={`Reset ${row.key} to null`}
+                                  onClick={() => updateDraft({ value: null, rawText: "" })}
+                                >
+                                  Unset
+                                </Button>
+                              </Show>
+                            </div>
                           }
                         >
-                          <Match when={valueType() === "boolean"}>
-                            <Button
-                              size="sm"
-                              variant={effectiveVal() ? "primary" : "ghost"}
-                              aria-label={`Toggle ${row.key}`}
-                              aria-pressed={Boolean(effectiveVal())}
-                              onClick={() => updateDraft(!Boolean(effectiveVal()))}
-                            >
-                              {effectiveVal() ? "Enabled" : "Disabled"}
-                            </Button>
+                          <Match when={typeInfo().kind === "boolean"}>
+                            <div class="flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant={effectiveVal() ? "primary" : "ghost"}
+                                aria-label={`Toggle ${row.key}`}
+                                aria-pressed={Boolean(effectiveVal())}
+                                onClick={() => updateDraft({ value: !Boolean(effectiveVal()) })}
+                              >
+                                {effectiveVal() ? "Enabled" : effectiveVal() === null ? "Unset" : "Disabled"}
+                              </Button>
+                              <Show when={typeInfo().nullable && effectiveVal() !== null && effectiveVal() !== undefined}>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label={`Reset ${row.key} to null`}
+                                  onClick={() => updateDraft({ value: null })}
+                                >
+                                  Unset
+                                </Button>
+                              </Show>
+                            </div>
                           </Match>
                         </Switch>
                       </Show>
