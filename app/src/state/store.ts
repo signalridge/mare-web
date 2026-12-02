@@ -1,12 +1,11 @@
 import { createMemo, createSignal } from "solid-js";
 import { applyThemeToDocument, type ThemeSnapshot, type WireNode } from "@mare-web/node-renderer";
-import { PanelSdkError, isPlainObject } from "@mare-web/panel-sdk/protocol";
-import type { PanelCallContext } from "@mare-web/panel-sdk/host";
+import { PanelSdkError, isPlainObject, type PanelCallContext } from "@mare-web/panel-sdk";
 import {
-  deriveAllowedMethodsFromRequires,
   resolveMountGeneration,
+  resolvePanelAllowedMethods,
   sortPanelsDeterministic,
-} from "../components/panel-helpers";
+} from "../lib/panel-helpers";
 import { MareRpcClient, RpcCallError, type ConnectionState, type RpcClientOptions } from "../rpc/client";
 import type {
   AgentEventEnvelope,
@@ -76,7 +75,7 @@ import type {
   WebAssetInfo,
   WebCatalogChangedEvent,
 } from "../rpc/types";
-import { measureViewport } from "../surfaces/viewport";
+import { measureViewport } from "../lib/viewport";
 import {
   applyTimelineEvent,
   applyTimelineEventImmutable,
@@ -359,6 +358,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   const [toasts, setToasts] = createSignal<ToastNotice[]>([]);
 
   let nextToastId = 1;
+  const toastTimers = new Map<
+    number,
+    { timer?: ReturnType<typeof setTimeout>; remainingMs: number; startedAt: number }
+  >();
   let nextPanelInstanceSeq = 1;
   const presentationCache = new Map<
     string,
@@ -384,22 +387,29 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   let subagentsGeneration = 0;
   let sessionsFetchGen = 0;
   let queueSyncGen = 0;
+  let agentTurnSeq = 0;
+  let effortChangeSeq = 0;
   let pendingSwitchSessionId: string | null = null;
   let panelsFetchGenHost = 0;
   let panelsFetchGenSession = 0;
   let assetsFetchGen = 0;
   let servicesFetchGen = 0;
-  let inflightServicesRefresh: Promise<void> | null = null;
-  let inflightServicesToken: object | null = null;
-  let servicesRefreshQueued = false;
+  const HOST_CATALOG_KEY = "__host__";
+  type ServiceDescriptorMeta = {
+    scope: string;
+    acceptsSessionId: boolean;
+    acceptsExpectedEpoch: boolean;
+  };
+  const serviceCatalogs = new Map<string, Map<string, ServiceDescriptorMeta>>();
+  const inflightServicesByTarget = new Map<
+    string,
+    { promise: Promise<void>; token: object; queued: boolean }
+  >();
   let lastPanelsChangeRevision = -1;
   let lastAssetsChangeRevision = -1;
   let switchingSession = false;
   let deferredCatalogRefresh = false;
-  const serviceMethodDescriptors = new Map<
-    string,
-    { scope: string; acceptsSessionId: boolean; acceptsExpectedEpoch: boolean }
-  >();
+  const recentlyDeletedSessionIds = new Set<string>();
   const activePanelInstances = new Map<
     string,
     {
@@ -721,16 +731,53 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
+  function scheduleToastDismiss(id: number, delayMs: number): void {
+    const entry = toastTimers.get(id);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.startedAt = Date.now();
+    entry.remainingMs = delayMs;
+    entry.timer = setTimeout(() => {
+      dismissToast(id);
+    }, delayMs);
+  }
+
   function pushToast(text: string, level: ToastNotice["level"] = "info"): void {
     const id = nextToastId++;
     setToasts((prev) => [...prev.slice(-4), { id, level, text }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5000);
+    // WCAG 2.2.1 / 2.2.2: keep errors until explicitly dismissed; low-stakes notices stay >= 5s and pause on hover/focus.
+    if (level !== "error") {
+      toastTimers.set(id, { remainingMs: 5000, startedAt: Date.now() });
+      scheduleToastDismiss(id, 5000);
+    }
+  }
+
+  function pauseToast(id: number): void {
+    const entry = toastTimers.get(id);
+    if (!entry || !entry.timer) return;
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    entry.remainingMs = Math.max(1000, entry.remainingMs - (Date.now() - entry.startedAt));
+  }
+
+  function resumeToast(id: number): void {
+    const entry = toastTimers.get(id);
+    if (!entry || entry.timer) return;
+    scheduleToastDismiss(id, entry.remainingMs);
   }
 
   function dismissToast(id: number): void {
+    const entry = toastTimers.get(id);
+    if (entry?.timer) clearTimeout(entry.timer);
+    toastTimers.delete(id);
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }
+
+  function clearAllToastTimers(): void {
+    for (const entry of toastTimers.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+    }
+    toastTimers.clear();
   }
 
   function clearUiSurfaces(keepPinnedStatus = false): void {
@@ -776,10 +823,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setPanelsSupported(methods.includes("webserver.list_panels"));
       setPanelsError(null);
       servicesFetchGen += 1;
-      inflightServicesRefresh = null;
-      inflightServicesToken = null;
-      servicesRefreshQueued = false;
-      serviceMethodDescriptors.clear();
+      inflightServicesByTarget.clear();
+      serviceCatalogs.clear();
+      recentlyDeletedSessionIds.clear();
       lastPanelsChangeRevision = -1;
       lastAssetsChangeRevision = -1;
       deferredCatalogRefresh = false;
@@ -796,6 +842,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       attachGeneration += 1;
       subagentsGeneration += 1;
       queueSyncGen += 1;
+      agentTurnSeq += 1;
+      effortChangeSeq += 1;
       pendingSwitchSessionId = null;
       hydratingBaseline = false;
       hydratingSnapshot = false;
@@ -808,10 +856,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       panelsFetchGenSession += 1;
       assetsFetchGen += 1;
       servicesFetchGen += 1;
-      inflightServicesRefresh = null;
-      inflightServicesToken = null;
-      servicesRefreshQueued = false;
-      serviceMethodDescriptors.clear();
+      inflightServicesByTarget.clear();
+      serviceCatalogs.clear();
+      recentlyDeletedSessionIds.clear();
       switchingSession = false;
       deferredCatalogRefresh = false;
       activePanelInstances.clear();
@@ -965,12 +1012,23 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     pushToast(params.text, lvl);
   });
 
-  rpc.onNotification<StatusSnapshot>("status/changed", (status) => {
-    if (!status) return;
+  function applyHostStatusSnapshot(status: StatusSnapshot | undefined): void {
+    if (!status || typeof status !== "object") return;
     setHostStatus((prev) => {
-      if (prev && status.seq < prev.seq) return prev;
+      if (
+        prev &&
+        typeof status.seq === "number" &&
+        typeof prev.seq === "number" &&
+        status.seq < prev.seq
+      ) {
+        return prev;
+      }
       return status;
     });
+  }
+
+  rpc.onNotification<StatusSnapshot>("status/changed", (status) => {
+    applyHostStatusSnapshot(status);
   });
 
   function isActiveSessionTarget(sid?: string | null): boolean {
@@ -1122,12 +1180,53 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     setMarkdownPresentations(next);
   }
 
+  function isIncomingPresentationFresher(
+    cur: MarkdownPresentationSnapshot,
+    next: MarkdownPresentationSnapshot,
+  ): boolean {
+    if (cur.session_id && next.session_id && cur.session_id !== next.session_id) {
+      return true;
+    }
+    if (cur.session_epoch && next.session_epoch && cur.session_epoch !== next.session_epoch) {
+      return true;
+    }
+    if (typeof next.render_seq === "number" && typeof cur.render_seq === "number") {
+      if (next.render_seq < cur.render_seq) return false;
+      if (next.render_seq > cur.render_seq) return true;
+    }
+    if (typeof next.revision === "number" && typeof cur.revision === "number") {
+      if (next.revision < cur.revision) return false;
+      if (next.revision > cur.revision) return true;
+    }
+    if (!cur.source || !next.source || cur.source === next.source) {
+      if (typeof next.pending === "number" && typeof cur.pending === "number") {
+        if (next.pending > cur.pending) return false;
+        if (next.pending < cur.pending) return true;
+      }
+      if (cur.enhanced && !next.enhanced) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function setBoundedPresentation(
     snap: MarkdownPresentationSnapshot,
     cacheKey: string | null = null,
   ): void {
+    const existing = presentationCache.get(snap.document_id);
+    if (existing && !isIncomingPresentationFresher(existing.snap, snap)) {
+      if (cacheKey && existing.key === null && existing.snap.source === snap.source) {
+        presentationCache.delete(snap.document_id);
+        presentationCache.set(snap.document_id, { key: cacheKey, snap: existing.snap });
+      }
+      return;
+    }
+    const nextKey =
+      cacheKey ??
+      (existing && existing.snap.source === snap.source ? existing.key : null);
     presentationCache.delete(snap.document_id);
-    presentationCache.set(snap.document_id, { key: cacheKey, snap });
+    presentationCache.set(snap.document_id, { key: nextKey, snap });
     while (presentationCache.size > MAX_PRESENTATION_CACHE) {
       const oldestDocId = presentationCache.keys().next().value;
       if (oldestDocId === undefined) break;
@@ -1136,10 +1235,19 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     syncMarkdownPresentationsSignal();
   }
 
-  rpc.onNotification<MarkdownPresentationSnapshot>("ui.markdown_changed", (snap) => {
+  function handleMarkdownChangedNotification(snap: MarkdownPresentationSnapshot): void {
     if (!snap || !snap.document_id || !isActiveSessionTarget(snap.session_id)) return;
     setBoundedPresentation(snap, null);
-  });
+  }
+
+  rpc.onNotification<MarkdownPresentationSnapshot>(
+    "ui.markdown_changed",
+    handleMarkdownChangedNotification,
+  );
+  rpc.onNotification<MarkdownPresentationSnapshot>(
+    "ui/markdown-changed",
+    handleMarkdownChangedNotification,
+  );
 
   function handleComponentUpdate(params: UiComponentUpdateParams): void {
     if (!params || !isActiveSessionTarget(params.session_id)) return;
@@ -1180,14 +1288,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
               ...d,
               params: {
                 ...d.params,
-                ...(Array.isArray(params.tabs) && params.tabs.length > 0
-                  ? { tabs: params.tabs, items: params.items ?? [] }
-                  : Array.isArray(params.items) && params.items.length > 0
-                    ? { items: params.items, tabs: params.tabs ?? [] }
-                    : {
-                        ...(Array.isArray(params.items) ? { items: params.items } : {}),
-                        ...(Array.isArray(params.tabs) ? { tabs: params.tabs } : {}),
-                      }),
+                items: Array.isArray(params.items) ? params.items : [],
+                tabs: Array.isArray(params.tabs) ? params.tabs : [],
               },
             }
           : d,
@@ -1227,6 +1329,17 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       triggerRecoverySubscribe(s.session_id, sessionTransitionGen);
     }
   });
+
+  rpc.onNotification<{ count?: number; session_id?: string | null; session_epoch?: string | null }>(
+    "dropped",
+    (params) => {
+      const s = activeSession();
+      if (!s) return;
+      if (params?.session_id && params.session_id !== s.session_id) return;
+      if (params?.session_epoch && subscribedEpoch && params.session_epoch !== subscribedEpoch) return;
+      triggerRecoverySubscribe(s.session_id, sessionTransitionGen);
+    },
+  );
 
   rpc.onNotification<SnapshotNotification>("snapshot", (snap) => {
     void handleSnapshot(snap);
@@ -1276,6 +1389,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
             "session.list_items",
             {
               session_id: sessionId,
+              ...(expectedEpoch ? { expected_epoch: expectedEpoch } : {}),
               branch: "current",
               direction: "asc",
               limit: SESSION_LIST_ITEMS_PAGE_LIMIT,
@@ -1343,10 +1457,21 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       setActiveSession((cur) =>
         cur && cur.session_id === snapSid ? { ...cur, session_epoch: snap.session_epoch } : cur,
       );
+      if (panelsSupported() && !switchingSession) {
+        void refreshSessionPanels(snapSid, snap.session_epoch);
+      }
+      if (serverMethods().includes("services.list") && !switchingSession) {
+        void refreshServiceCatalog({
+          scope: "session",
+          sessionId: snapSid,
+          sessionEpoch: snap.session_epoch,
+        });
+      }
     }
 
     // Apply retained snapshot metadata immediately
     const retained = snap.retained ?? {};
+    agentTurnSeq += 1;
     setBusy(retained.state === "running");
     setActiveTurnId(retained.active_turn?.turn_id ?? null);
     const steer = retained.queue?.steer ?? [];
@@ -1461,7 +1586,10 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         return;
       }
 
-      const nextEntries = buildTimelineFromBaseline(rawEntries, activeItems);
+      const nextEntries = buildTimelineFromBaseline(rawEntries, activeItems, {
+        hasLeafEntryId: "leaf_entry_id" in retained,
+        leafEntryId: typeof retained.leaf_entry_id === "string" ? retained.leaf_entry_id : null,
+      });
       commitHydratedTimeline(
         nextEntries,
         snap.seq,
@@ -1552,9 +1680,11 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   function applySideEffects(ev: AgentEventEnvelope): void {
     const data = ev.data ?? {};
     if (ev.type === "turn/started") {
+      agentTurnSeq += 1;
       setBusy(true);
       setActiveTurnId(typeof data.turn_id === "string" ? data.turn_id : ev.turn_id ?? null);
     } else if (ev.type === "turn/completed") {
+      agentTurnSeq += 1;
       setBusy(false);
       setActiveTurnId(null);
       const sid = activeSession()?.session_id;
@@ -1563,6 +1693,12 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         void refreshSessions();
         void refreshSubagents(sid);
       }
+    } else if (ev.type === "status/changed") {
+      const statusPayload = {
+        ...(data as unknown as StatusSnapshot),
+        seq: typeof data.seq === "number" ? data.seq : ev.seq,
+      } as StatusSnapshot;
+      applyHostStatusSnapshot(statusPayload);
     } else if (ev.type === "queue/changed") {
       queueSyncGen += 1;
       const items = Array.isArray(data.items) ? (data.items as QueuedInput[]) : [];
@@ -1600,6 +1736,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         partial: typeof data.partial === "boolean" ? data.partial : false,
         like: typeof data.like === "string" ? data.like : undefined,
       });
+      if (panelsSupported() && !switchingSession) {
+        void refreshHostPanels();
+        const cur = activeSession();
+        if (cur?.session_id && cur.session_epoch) {
+          void refreshSessionPanels(cur.session_id, cur.session_epoch);
+        }
+      }
     } else if (ev.type === "usage/changed") {
       const sid = activeSession()?.session_id;
       if (sid) void refreshUsage(sid);
@@ -1696,8 +1839,17 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         setActiveSession((cur) =>
           cur && cur.session_id === sessionId ? { ...cur, session_epoch: res.session_epoch! } : cur,
         );
-        if (panelsSupported() && res.session_epoch !== epoch) {
-          void refreshSessionPanels(sessionId, res.session_epoch);
+        if (res.session_epoch !== epoch) {
+          if (panelsSupported()) {
+            void refreshSessionPanels(sessionId, res.session_epoch);
+          }
+          if (serverMethods().includes("services.list")) {
+            void refreshServiceCatalog({
+              scope: "session",
+              sessionId,
+              sessionEpoch: res.session_epoch,
+            });
+          }
         }
       }
       const snapSeq = typeof res.seq === "number" ? (res.seq > 0 ? res.seq - 1 : 0) : lastSeq;
@@ -1816,9 +1968,17 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       lastSeq = null;
       subscribedEpoch = null;
       hasLivePermission = false;
+      agentTurnSeq += 1;
+      effortChangeSeq += 1;
       recoveryRetryCount = 0;
       recoveryRetrySid = null;
     }
+    const sessionCatalogKey = buildSessionCatalogKey(session.session_id, session.session_epoch);
+    const shouldFetchSessionCatalog =
+      serverMethods().includes("services.list") &&
+      !deferredCatalogRefresh &&
+      !serviceCatalogs.has(sessionCatalogKey) &&
+      !inflightServicesByTarget.has(sessionCatalogKey);
     await Promise.all([
       subscribeToSession(session.session_id, session.session_epoch, resetCursor, transGen),
       attachSessionUi(session.session_id, transGen),
@@ -1827,6 +1987,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       refreshPermissions(session.session_id, session.session_epoch, transGen),
       refreshMotionPreference(session.session_id, transGen),
       ...(panelsSupported() ? [refreshSessionPanels(session.session_id, session.session_epoch)] : []),
+      ...(shouldFetchSessionCatalog
+        ? [
+            refreshServiceCatalog({
+              scope: "session",
+              sessionId: session.session_id,
+              sessionEpoch: session.session_epoch,
+            }),
+          ]
+        : []),
     ]);
     if (transGen === sessionTransitionGen && activeSession()?.session_id === session.session_id) {
       void refreshSubagents(session.session_id, transGen);
@@ -1929,34 +2098,108 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
   }
 
-  async function refreshServiceCatalog(): Promise<void> {
-    if (inflightServicesRefresh) {
-      servicesRefreshQueued = true;
-      return inflightServicesRefresh;
+  function buildSessionCatalogKey(sessionId?: string | null, sessionEpoch?: string | null): string {
+    if (!sessionId) return HOST_CATALOG_KEY;
+    return `session:${sessionId}\u0000${sessionEpoch ?? ""}`;
+  }
+
+  function resolveCatalogTarget(opts?: {
+    scope?: PanelScope;
+    sessionId?: string | null;
+    sessionEpoch?: string | null;
+  }): { key: string; scope: PanelScope; sessionId?: string; sessionEpoch?: string } {
+    if (opts?.scope === "host") {
+      return { key: HOST_CATALOG_KEY, scope: "host" };
+    }
+    const sid = opts?.sessionId !== undefined ? opts.sessionId : activeSession()?.session_id;
+    const epoch =
+      opts?.sessionId !== undefined ? opts.sessionEpoch : activeSession()?.session_epoch;
+    if (!sid) {
+      return { key: HOST_CATALOG_KEY, scope: "host" };
+    }
+    return {
+      key: buildSessionCatalogKey(sid, epoch),
+      scope: "session",
+      sessionId: sid,
+      sessionEpoch: epoch ?? undefined,
+    };
+  }
+
+  async function refreshServiceCatalog(opts?: {
+    scope?: PanelScope;
+    sessionId?: string | null;
+    sessionEpoch?: string | null;
+  }): Promise<void> {
+    const target = resolveCatalogTarget(opts);
+    const existing = inflightServicesByTarget.get(target.key);
+    if (existing) {
+      existing.queued = true;
+      return existing.promise;
     }
     const myConnGen = connectionGeneration();
     const myToken = {};
-    inflightServicesToken = myToken;
-    servicesRefreshQueued = false;
+    const entry = {
+      promise: Promise.resolve(),
+      token: myToken,
+      queued: false,
+    };
+    inflightServicesByTarget.set(target.key, entry);
+
     const pending = (async () => {
       try {
         do {
-          servicesRefreshQueued = false;
+          entry.queued = false;
           const myGen = ++servicesFetchGen;
           try {
-            const res = await rpc.call<ServicesListResult>("services.list", {});
+            let res: ServicesListResult;
+            if (target.scope === "session" && target.sessionId) {
+              try {
+                res = await rpc.call<ServicesListResult>("services.list", {
+                  session_id: target.sessionId,
+                });
+              } catch (err) {
+                if (
+                  err instanceof RpcCallError &&
+                  (err.code === -32602 ||
+                    err.rpcCode === "invalid_arguments" ||
+                    err.rpcCode === "invalid_params")
+                ) {
+                  res = await rpc.call<ServicesListResult>("services.list", {});
+                } else {
+                  throw err;
+                }
+              }
+            } else {
+              res = await rpc.call<ServicesListResult>("services.list", {});
+            }
+            const curEntry = inflightServicesByTarget.get(target.key);
             if (
               myGen !== servicesFetchGen ||
               myConnGen !== connectionGeneration() ||
-              inflightServicesToken !== myToken
+              !curEntry ||
+              curEntry.token !== myToken
             ) {
               return;
             }
-            if (servicesRefreshQueued) {
+            if (target.scope === "session" && target.sessionId) {
+              const cur = activeSession();
+              if (cur && cur.session_id !== target.sessionId) {
+                return;
+              }
+              if (
+                target.sessionEpoch &&
+                cur?.session_id === target.sessionId &&
+                cur.session_epoch &&
+                cur.session_epoch !== target.sessionEpoch
+              ) {
+                return;
+              }
+            }
+            if (curEntry.queued) {
               // Another reload/refresh arrived while this RPC was in flight; re-fetch before committing.
               continue;
             }
-            serviceMethodDescriptors.clear();
+            const nextCatalog = new Map<string, ServiceDescriptorMeta>();
             const list: ServiceCatalogEntry[] = Array.isArray(res?.data) ? res.data : [];
             for (const svc of list) {
               if (!svc || typeof svc.name !== "string" || !isPlainObject(svc.methods)) continue;
@@ -1974,37 +2217,48 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
                   scope === "session"
                     ? !props || !hasSessionProp || hasEpochProp
                     : hasSessionProp && hasEpochProp;
-                serviceMethodDescriptors.set(fullMethod, {
+                nextCatalog.set(fullMethod, {
                   scope,
                   acceptsSessionId,
                   acceptsExpectedEpoch,
                 });
               }
             }
+            if (target.scope === "session" && target.sessionId) {
+              const prefix = `session:${target.sessionId}\u0000`;
+              for (const k of serviceCatalogs.keys()) {
+                if (k.startsWith(prefix) && k !== target.key) {
+                  serviceCatalogs.delete(k);
+                }
+              }
+            }
+            serviceCatalogs.set(target.key, nextCatalog);
           } catch {
             // Non-fatal on restricted peers or legacy hosts; hardcoded sets remain fallback.
           }
         } while (
-          servicesRefreshQueued &&
-          inflightServicesToken === myToken &&
+          entry.queued &&
+          inflightServicesByTarget.get(target.key)?.token === myToken &&
           myConnGen === connectionGeneration()
         );
       } finally {
-        if (inflightServicesToken === myToken) {
-          inflightServicesToken = null;
-          inflightServicesRefresh = null;
-          servicesRefreshQueued = false;
+        if (inflightServicesByTarget.get(target.key)?.token === myToken) {
+          inflightServicesByTarget.delete(target.key);
         }
       }
     })();
-    if (inflightServicesToken === myToken) {
-      inflightServicesRefresh = pending;
+    if (inflightServicesByTarget.get(target.key)?.token === myToken) {
+      entry.promise = pending;
     }
     return pending;
   }
 
-  function resolveSessionMethodRouting(method: string): "session_and_epoch" | "session_id_only" | "strip_session" {
-    const meta = serviceMethodDescriptors.get(method);
+  function resolveSessionMethodRouting(
+    method: string,
+    catalogKey?: string,
+  ): "session_and_epoch" | "session_id_only" | "strip_session" {
+    const targetCatalog = catalogKey ? serviceCatalogs.get(catalogKey) : undefined;
+    const meta = targetCatalog?.get(method);
     if (meta) {
       if (meta.acceptsSessionId && meta.acceptsExpectedEpoch) {
         return "session_and_epoch";
@@ -2024,22 +2278,28 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function refreshPanels(): Promise<void> {
-    const refreshServices =
-      !serverMethods().includes("webserver.call_panel") &&
-      serverMethods().includes("services.list");
+    const refreshServices = serverMethods().includes("services.list");
     const cur = activeSession();
     if (cur?.session_id && cur?.session_epoch) {
       await Promise.all([
         refreshWebAssets(),
         refreshSessionPanels(cur.session_id, cur.session_epoch),
-        ...(refreshServices ? [refreshServiceCatalog()] : []),
+        ...(refreshServices
+          ? [
+              refreshServiceCatalog({
+                scope: "session",
+                sessionId: cur.session_id,
+                sessionEpoch: cur.session_epoch,
+              }),
+            ]
+          : []),
       ]);
       return;
     }
     await Promise.all([
       refreshWebAssets(),
       refreshHostPanels(),
-      ...(refreshServices ? [refreshServiceCatalog()] : []),
+      ...(refreshServices ? [refreshServiceCatalog({ scope: "host" })] : []),
     ]);
   }
 
@@ -2074,11 +2334,35 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       deferredCatalogRefresh = true;
       return;
     }
-    if (!serverMethods().includes("webserver.call_panel") && serverMethods().includes("services.list")) {
-      void refreshServiceCatalog();
+    const cur = activeSession();
+    if (serverMethods().includes("services.list")) {
+      if (ev?.session_id) {
+        if (cur && ev.session_id === cur.session_id) {
+          void refreshServiceCatalog({
+            scope: "session",
+            sessionId: cur.session_id,
+            sessionEpoch: cur.session_epoch,
+          });
+        } else {
+          const prefix = `session:${ev.session_id}\u0000`;
+          for (const k of serviceCatalogs.keys()) {
+            if (k.startsWith(prefix)) serviceCatalogs.delete(k);
+          }
+          for (const [k, inflight] of inflightServicesByTarget) {
+            if (k.startsWith(prefix)) {
+              inflight.queued = true;
+            }
+          }
+        }
+      } else {
+        void refreshServiceCatalog(
+          cur?.session_id
+            ? { scope: "session", sessionId: cur.session_id, sessionEpoch: cur.session_epoch }
+            : { scope: "host" },
+        );
+      }
     }
 
-    const cur = activeSession();
     if (ev?.session_id) {
       if (cur && ev.session_id === cur.session_id) {
         void refreshSessionPanels(cur.session_id, cur.session_epoch);
@@ -2126,7 +2410,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         throw err;
       }
     } else {
-      const methods = panel.methods ?? deriveAllowedMethodsFromRequires(panel.requires_services);
+      const methods = resolvePanelAllowedMethods(panel);
       opened = {
         instance_id: `${panel.plugin}:${panel.panel_id}:${nextPanelInstanceSeq++}`,
         mount_generation: expectedMountGen,
@@ -2186,13 +2470,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
     }
 
-    const passedAllowed = new Set(
-      panel.methods ?? deriveAllowedMethodsFromRequires(panel.requires_services),
-    );
-    const catalogAllowed = new Set(
-      activeCatalogPanel.methods ??
-        deriveAllowedMethodsFromRequires(activeCatalogPanel.requires_services),
-    );
+    const passedAllowed = new Set(resolvePanelAllowedMethods(panel));
+    const catalogAllowed = new Set(resolvePanelAllowedMethods(activeCatalogPanel));
     const intersectedCatalog = new Set(
       [...passedAllowed].filter((m) => catalogAllowed.has(m)),
     );
@@ -2214,25 +2493,6 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       }
     }
 
-    if (serverMethods().includes("webserver.call_panel")) {
-      try {
-        return await rpc.call(
-          "webserver.call_panel",
-          {
-            instance_id: instanceId,
-            method,
-            ...(params !== undefined ? { params } : {}),
-          },
-          { signal: ctx.signal },
-        );
-      } catch (err) {
-        if (err instanceof RpcCallError) {
-          throw new PanelSdkError(err.rpcCode ?? "call_failed", err.message, err.data);
-        }
-        throw err;
-      }
-    }
-
     if (params !== undefined && !isPlainObject(params)) {
       throw new PanelSdkError("invalid_params", "Panel RPC params must be a JSON object");
     }
@@ -2251,18 +2511,27 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
           "Session panel cannot target a different session",
         );
       }
+      const catalogKey = buildSessionCatalogKey(
+        ctx.binding.session_id,
+        ctx.binding.session_epoch,
+      );
+      const targetCatalog = serviceCatalogs.get(catalogKey);
       if (
-        !serviceMethodDescriptors.has(method) &&
+        !targetCatalog?.has(method) &&
         !EPOCH_GUARDED_SESSION_METHODS.has(method) &&
         !SESSION_ID_ONLY_METHODS.has(method) &&
         serverMethods().includes("services.list")
       ) {
-        await refreshServiceCatalog();
+        await refreshServiceCatalog({
+          scope: "session",
+          sessionId: ctx.binding.session_id,
+          sessionEpoch: ctx.binding.session_epoch,
+        });
         if (ctx.signal.aborted) {
           throw new PanelSdkError("aborted", "Panel call was aborted");
         }
       }
-      const mode = resolveSessionMethodRouting(method);
+      const mode = resolveSessionMethodRouting(method, catalogKey);
       if (mode === "session_and_epoch") {
         delete rawParams.session_epoch;
         scopedParams = {
@@ -2395,8 +2664,22 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     const methods = Array.isArray(init.capabilities?.methods) ? init.capabilities.methods : [];
     const hasPanels = methods.includes("webserver.list_panels");
     const hasAssets = methods.includes("webserver.list_assets");
-    const shouldLoadServicesCatalog =
-      methods.includes("services.list") && !methods.includes("webserver.call_panel");
+    const shouldLoadServicesCatalog = methods.includes("services.list");
+    const initialCatalogOpts = prevSid
+      ? init.session?.session_id === prevSid
+        ? {
+            scope: "session" as const,
+            sessionId: init.session.session_id,
+            sessionEpoch: init.session.session_epoch,
+          }
+        : { scope: "session" as const, sessionId: prevSid }
+      : init.session?.session_id
+        ? {
+            scope: "session" as const,
+            sessionId: init.session.session_id,
+            sessionEpoch: init.session.session_epoch,
+          }
+        : { scope: "host" as const };
     try {
       await Promise.all([
         refreshSessions(),
@@ -2407,7 +2690,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         refreshMarkdownPresenters(),
         ...(hasAssets ? [refreshWebAssets()] : []),
         ...(hasPanels ? [refreshHostPanels()] : []),
-        ...(shouldLoadServicesCatalog ? [refreshServiceCatalog()] : []),
+        ...(shouldLoadServicesCatalog ? [refreshServiceCatalog(initialCatalogOpts)] : []),
         rpc
           .call("events.subscribe", {
             scope: "all",
@@ -2455,6 +2738,13 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         }
       }
       if (myConnectGen !== sessionTransitionGen) return;
+      if (prevSid && (!session || session.session_id !== prevSid)) {
+        failedPromptRetry = null;
+        clearTransientSessionUi();
+        if (!session) {
+          setActiveSession(null);
+        }
+      }
       if (session) {
         await hydrateSessionState(session, true, myConnectGen);
       }
@@ -2473,7 +2763,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         { limit: 50 },
       );
       if (fetchGen !== sessionsFetchGen) return;
-      const list = (res.data ?? []).map(normalizeSessionSummary);
+      const list = (res.data ?? [])
+        .map(normalizeSessionSummary)
+        .filter((s) => !recentlyDeletedSessionIds.has(s.session_id));
       setSessionsCursor(res.next_cursor ?? null);
       const cur = activeSession();
       if (cur) {
@@ -2506,7 +2798,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         { limit: 50, cursor },
       );
       if (fetchGen !== sessionsFetchGen) return;
-      const more = (res.data ?? []).map(normalizeSessionSummary);
+      const more = (res.data ?? [])
+        .map(normalizeSessionSummary)
+        .filter((s) => !recentlyDeletedSessionIds.has(s.session_id));
       setSessionsCursor(res.next_cursor ?? null);
       setSessions((prev) => {
         const seen = new Set(prev.map((s) => s.session_id));
@@ -2620,25 +2914,32 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     sessionId: string,
     transGen = sessionTransitionGen,
   ): Promise<void> {
+    const myTurnSeq = agentTurnSeq;
+    const myEffortSeq = effortChangeSeq;
+    const myQueueGen = queueSyncGen;
     try {
       const res = await rpc.call<{ busy: boolean; effort?: string; turn_id?: string; queued?: number }>(
         "agent.get",
         { session_id: sessionId },
       );
       if (transGen !== sessionTransitionGen || activeSession()?.session_id !== sessionId) return;
-      setBusy(Boolean(res.busy));
-      setActiveTurnId(res.turn_id ?? null);
-      setCurrentEffort(res.effort ?? null);
-      if (typeof res.queued === "number") {
+      if (myTurnSeq === agentTurnSeq) {
+        setBusy(Boolean(res.busy));
+        setActiveTurnId(res.turn_id ?? null);
+      }
+      if (myEffortSeq === effortChangeSeq) {
+        setCurrentEffort(res.effort ?? null);
+      }
+      if (typeof res.queued === "number" && myQueueGen === queueSyncGen) {
         if (res.queued > 0 && !hydratingSnapshot) {
-          const myQueueGen = queueSyncGen;
+          const listQueueGen = queueSyncGen;
           try {
             const qRes = await rpc.call<QueuedInput[] | { data?: QueuedInput[] }>(
               "agent.list_queue",
               { session_id: sessionId },
             );
             if (
-              myQueueGen !== queueSyncGen ||
+              listQueueGen !== queueSyncGen ||
               transGen !== sessionTransitionGen ||
               activeSession()?.session_id !== sessionId
             ) {
@@ -2793,6 +3094,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     attachGeneration += 1;
     subagentsGeneration += 1;
     queueSyncGen += 1;
+    agentTurnSeq += 1;
+    effortChangeSeq += 1;
     hydratingBaseline = false;
     hydratingSnapshot = false;
     bufferedEvents = [];
@@ -2828,15 +3131,45 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     });
   }
 
-  function beginSessionTransition(): number {
-    const gen = ++sessionTransitionGen;
-    switchingSession = true;
+  function clearSessionPanelsForTransition(): void {
     panelsFetchGenSession += 1;
     setSessionPanels([]);
     for (const [id, rec] of activePanelInstances) {
       if (rec.scope === "session") activePanelInstances.delete(id);
     }
+  }
+
+  function beginSessionTransition(): number {
+    const gen = ++sessionTransitionGen;
+    switchingSession = true;
+    clearSessionPanelsForTransition();
     return gen;
+  }
+
+  function recoverFailedSessionTransition(
+    prevActive: LiveSession | null,
+    myTransGen: number,
+  ): void {
+    switchingSession = false;
+    pendingSwitchSessionId = null;
+    const stillOnPrev = Boolean(
+      prevActive && activeSession()?.session_id === prevActive.session_id,
+    );
+    if (
+      stillOnPrev &&
+      prevActive &&
+      (lastSeq === null || hydratingBaseline || hydratingSnapshot || syncState() !== "live")
+    ) {
+      void hydrateSessionState(prevActive, lastSeq === null, myTransGen);
+    }
+    if (!flushDeferredCatalogRefresh(stillOnPrev ? prevActive : activeSession()) && panelsSupported()) {
+      const cur = activeSession();
+      if (cur?.session_id && cur.session_epoch) {
+        void refreshSessionPanels(cur.session_id, cur.session_epoch);
+      } else {
+        void refreshHostPanels();
+      }
+    }
   }
 
   function flushDeferredCatalogRefresh(session: LiveSession | null = activeSession()): boolean {
@@ -2849,8 +3182,12 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         void refreshSessionPanels(session.session_id, session.session_epoch);
       }
     }
-    if (!serverMethods().includes("webserver.call_panel") && serverMethods().includes("services.list")) {
-      void refreshServiceCatalog();
+    if (serverMethods().includes("services.list")) {
+      void refreshServiceCatalog(
+        session?.session_id
+          ? { scope: "session", sessionId: session.session_id, sessionEpoch: session.session_epoch }
+          : { scope: "host" },
+      );
     }
     return true;
   }
@@ -2871,6 +3208,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
 
   // Public actions
   async function createSession(opts?: { cwd?: string; name?: string }): Promise<void> {
+    const prevActive = activeSession();
     const myTransGen = beginSessionTransition();
     pendingSwitchSessionId = "__creating__";
     failedPromptRetry = null;
@@ -2883,9 +3221,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       await finishSessionTransition(myTransGen, s, false);
     } catch (err) {
       if (myTransGen === sessionTransitionGen) {
-        switchingSession = false;
         pushToast(err instanceof Error ? err.message : String(err), "error");
-        if (!flushDeferredCatalogRefresh() && panelsSupported()) void refreshSessionPanels();
+        recoverFailedSessionTransition(prevActive, myTransGen);
       }
     } finally {
       if (myTransGen === sessionTransitionGen) {
@@ -2897,27 +3234,21 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function switchSession(sessionId: string): Promise<void> {
-    if (activeSession()?.session_id === sessionId && !pendingSwitchSessionId && !switchingSession) return;
+    const prevActive = activeSession();
+    if (prevActive?.session_id === sessionId && !pendingSwitchSessionId && !switchingSession) return;
     const myTransGen = beginSessionTransition();
     pendingSwitchSessionId = sessionId;
-    failedPromptRetry = null;
-    subscribeGeneration += 1;
-    attachGeneration += 1;
-    subagentsGeneration += 1;
-    hydratingBaseline = false;
-    hydratingSnapshot = false;
-    bufferedEvents = [];
     setSessionLoading(true);
     try {
       const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
       if (myTransGen !== sessionTransitionGen) return;
+      failedPromptRetry = null;
       pendingSwitchSessionId = s.session_id;
       await finishSessionTransition(myTransGen, s, true);
     } catch (err) {
       if (myTransGen === sessionTransitionGen) {
-        switchingSession = false;
         pushToast(err instanceof Error ? err.message : String(err), "error");
-        if (!flushDeferredCatalogRefresh() && panelsSupported()) void refreshSessionPanels();
+        recoverFailedSessionTransition(prevActive, myTransGen);
       }
     } finally {
       if (myTransGen === sessionTransitionGen) {
@@ -2929,6 +3260,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
   }
 
   async function forkSession(sessionId: string, beforeItemId?: string): Promise<void> {
+    const prevActive = activeSession();
     const myTransGen = beginSessionTransition();
     pendingSwitchSessionId = "__forking__";
     failedPromptRetry = null;
@@ -2944,9 +3276,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       await finishSessionTransition(myTransGen, s, false);
     } catch (err) {
       if (myTransGen === sessionTransitionGen) {
-        switchingSession = false;
         pushToast(err instanceof Error ? err.message : String(err), "error");
-        if (!flushDeferredCatalogRefresh() && panelsSupported()) void refreshSessionPanels();
+        recoverFailedSessionTransition(prevActive, myTransGen);
       }
     } finally {
       if (myTransGen === sessionTransitionGen) {
@@ -2987,6 +3318,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     }
     try {
       await rpc.call("session.delete", { session_id: sessionId });
+      recentlyDeletedSessionIds.add(sessionId);
+      setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
       let ownedGen = wasActive ? myTransGen : -1;
       if (wasActive) {
         if (myTransGen !== sessionTransitionGen) return;
@@ -3004,7 +3337,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         deletingPending = false;
         switchingSession = false;
         flushDeferredCatalogRefresh(null);
-        const remaining = sessions();
+        const remaining = sessions().filter(
+          (s) => s.session_id !== sessionId && !recentlyDeletedSessionIds.has(s.session_id),
+        );
         if (remaining.length > 0) {
           await switchSession(remaining[0]!.session_id);
         } else {
@@ -3134,12 +3469,29 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     const hasAttachments = Boolean(attachments && attachments.length > 0);
     if (!trimmed && !hasAttachments) return;
 
+    // #23 C-03: Never forward `!` / `!!` shell-mode submissions to agent.prompt, agent.steer, or ui.send_editor.
+    if (trimmed.startsWith("!")) {
+      failedPromptRetry = null;
+      const msg =
+        "Shell commands (! / !!) are not supported in Web and are blocked from being sent to the model.";
+      pushToast(msg, "warning");
+      throw new Error(msg);
+    }
+
     const isSlash = trimmed.startsWith("/") && mode === "prompt" && !hasAttachments;
     const input = isSlash ? trimmed : buildPromptInput(trimmed, attachments);
     const retryMethod = mode === "steer" && busy() ? "agent.steer" : "agent.prompt";
+    const expectedTurnId =
+      retryMethod === "agent.steer" ? (activeTurnId() ?? undefined) : undefined;
     const retryKey = isSlash
       ? ""
-      : JSON.stringify([s.session_id, s.session_epoch ?? "", retryMethod, input]);
+      : JSON.stringify([
+          s.session_id,
+          s.session_epoch ?? "",
+          retryMethod,
+          expectedTurnId ?? "",
+          input,
+        ]);
     const requestId =
       retryKey && failedPromptRetry?.key === retryKey
         ? failedPromptRetry.requestId
@@ -3166,6 +3518,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         const res = await rpc.call<{ input_id?: string }>("agent.steer", {
           session_id: s.session_id,
           expected_epoch: s.session_epoch,
+          ...(expectedTurnId ? { expected_turn_id: expectedTurnId } : {}),
           input,
           request_id: requestId,
           source: "web",
@@ -3338,6 +3691,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         opts.text !== undefined ? buildUpdatedQueuedInput(inputId, opts.text) : undefined;
       const updated = await rpc.call<QueuedInput>("agent.update_queued", {
         session_id: s.session_id,
+        expected_epoch: s.session_epoch,
         input_id: inputId,
         ...(nextInput !== undefined ? { input: nextInput } : {}),
         ...(opts.lane ? { lane: opts.lane } : {}),
@@ -3422,6 +3776,7 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
         save: target === "global",
       });
       if (sessionTransitionGen !== gen || activeSession()?.session_id !== s.session_id) return;
+      effortChangeSeq += 1;
       setEffortScope(target);
       setCurrentEffort(effort);
     } catch (err) {
@@ -3447,6 +3802,12 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       if (res && typeof res.preset === "string") {
         hasLivePermission = true;
         applyPermissionSnapshot(res);
+        if (panelsSupported() && !switchingSession) {
+          void refreshHostPanels();
+          if (s.session_epoch) {
+            void refreshSessionPanels(s.session_id, s.session_epoch);
+          }
+        }
       }
     } catch (err) {
       if (sessionTransitionGen === gen) {
@@ -3491,8 +3852,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     selectId: string,
     index: number,
     tab?: number,
+    sessionId?: string | null,
   ): Promise<WireNode | undefined> {
-    const sid = activeSession()?.session_id;
+    const sid = sessionId ?? activeSession()?.session_id;
     if (!sid) return undefined;
     try {
       const res = await rpc.call<{ preview?: WireNode }>("ui.get_select_preview", {
@@ -3848,6 +4210,9 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       try {
         const listRes = await rpc.call<{ data?: SessionItem[] }>("session.list_items", {
           session_id: matchingChildSession.session_id,
+          ...(matchingChildSession.session_epoch
+            ? { expected_epoch: matchingChildSession.session_epoch }
+            : {}),
           branch: "current",
           direction: "desc",
           limit: 40,
@@ -3967,6 +4332,8 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
     toasts,
     notify: pushToast,
     dismissToast,
+    pauseToast,
+    resumeToast,
     start: () => rpc.start(),
     stop: () => {
       sessionTransitionGen += 1;
@@ -3991,13 +4358,15 @@ export function createMareStore(clientOptions: RpcClientOptions = {}) {
       panelsFetchGenSession += 1;
       assetsFetchGen += 1;
       servicesFetchGen += 1;
-      inflightServicesRefresh = null;
-      inflightServicesToken = null;
-      servicesRefreshQueued = false;
-      serviceMethodDescriptors.clear();
+      agentTurnSeq += 1;
+      effortChangeSeq += 1;
+      inflightServicesByTarget.clear();
+      serviceCatalogs.clear();
+      recentlyDeletedSessionIds.clear();
       switchingSession = false;
       deferredCatalogRefresh = false;
       activePanelInstances.clear();
+      clearAllToastTimers();
       setSessionLoading(false);
       setConnectionGeneration((g) => g + 1);
       rpc.stop();

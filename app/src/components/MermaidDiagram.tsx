@@ -1,6 +1,5 @@
 import { Check, Code2, Copy, Eye, Workflow } from "lucide-solid";
-import { useThemeAppearance } from "@mare-web/node-renderer";
-import { copyCodeToClipboard } from "@mare-web/node-renderer/clipboard";
+import { copyCodeToClipboard, useThemeAppearance } from "@mare-web/node-renderer";
 import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Button } from "./ui/button";
 
@@ -211,7 +210,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
     <div class="code-block mermaid-card" data-component="mermaid-diagram">
       <div class="code-block-header">
         <span class="inline-flex items-center gap-1.5 font-medium text-foreground">
-          <Workflow size={13} class="text-muted-foreground" />
+          <Workflow size={13} class="text-muted-foreground" aria-hidden="true" />
           <span>mermaid</span>
         </span>
         <div class="flex items-center gap-2">
@@ -236,7 +235,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
                   }
                 }}
               >
-                <Eye size={12} />
+                <Eye size={12} aria-hidden="true" />
                 <span>Diagram</span>
               </span>
               <span
@@ -258,7 +257,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
                   }
                 }}
               >
-                <Code2 size={12} />
+                <Code2 size={12} aria-hidden="true" />
                 <span>Source</span>
               </span>
             </div>
@@ -268,9 +267,19 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
             variant="ghost"
             onClick={() => copyCodeToClipboard(() => props.source, setCopied)}
           >
-            {copied() ? <Check size={12} /> : <Copy size={12} />}
+            <span class="icon-crossfade" aria-hidden="true">
+              <span class={`icon-crossfade-layer ${copied() ? "shown" : "hidden-state"}`}>
+                <Check size={12} />
+              </span>
+              <span class={`icon-crossfade-layer ${copied() ? "hidden-state" : "shown"}`}>
+                <Copy size={12} />
+              </span>
+            </span>
             <span>{copied() ? "Copied" : "Copy"}</span>
           </Button>
+          <span class="sr-only" role="status" aria-live="polite">
+            {copied() ? "Mermaid source copied to clipboard" : ""}
+          </span>
         </div>
       </div>
 
@@ -301,7 +310,13 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
           }
         >
           {(renderedSvg) => (
-            <div class="mermaid-svg-stage" innerHTML={renderedSvg()} />
+            <div
+              class="mermaid-svg-stage"
+              role="region"
+              tabIndex={0}
+              aria-label="Rendered Mermaid diagram"
+              innerHTML={renderedSvg()}
+            />
           )}
         </Show>
       </div>

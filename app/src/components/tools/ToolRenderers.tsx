@@ -101,7 +101,7 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
           Tasks · {doneCount}/{items.length} completed ({pct}%)
         </span>
         <div class="todo-progress-track" aria-hidden="true">
-          <div class="todo-progress-fill" style={{ width: `${pct}%` }} />
+          <div class="todo-progress-fill" style={{ transform: `scaleX(${pct / 100})` }} />
         </div>
       </div>
       <Show when={explanation}>
@@ -128,7 +128,7 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
                     : "text-dim-foreground";
               return (
                 <li class="rich-list-row">
-                  <span class={`font-mono font-semibold w-4 shrink-0 ${toneClass}`}>{glyph}</span>
+                  <span class={`font-mono font-semibold w-4 shrink-0 ${toneClass}`} aria-hidden="true">{glyph}</span>
                   <span
                     class={
                       status === "completed"
@@ -366,8 +366,8 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
     <div class="rich-terminal-frame" data-rich-tool="terminal">
       <div class="rich-terminal-bar">
         <div class="flex items-center gap-2 min-w-0">
-          <Terminal size={13} class="text-muted-foreground shrink-0" />
-          <span class="font-mono text-dim-foreground font-semibold">$</span>
+          <Terminal size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+          <span class="font-mono text-dim-foreground font-semibold" aria-hidden="true">$</span>
           <span class="font-mono text-[13px] truncate">
             {cmd || props.tool.name}
           </span>
@@ -783,7 +783,7 @@ export function FileToolView(props: {
       <div class="file-card-bar">
         <div class="flex items-center gap-2 min-w-0">
           <span class="file-path-chip" title={path}>
-            <Icon size={13} class="text-muted-foreground shrink-0" />
+            <Icon size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
             <span class="truncate">{compactDisplayPath(path)}</span>
           </span>
           <Show when={lang !== "text"}>

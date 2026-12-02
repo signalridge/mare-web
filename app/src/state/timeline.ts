@@ -1,5 +1,4 @@
-import type { WireNode } from "@mare-web/node-renderer";
-import { utf8ByteLength } from "@mare-web/node-renderer/utf8";
+import { utf8ByteLength, type WireNode } from "@mare-web/node-renderer";
 import type {
   AgentEventEnvelope,
   BaselineActiveItem,
@@ -259,7 +258,7 @@ export function applyTimelineEventImmutable(
       ? cid
       : (ev.type === "item/delta" && data.kind === "tool_output" && itemId) ||
           ((ev.type === "item/started" || ev.type === "item/completed") &&
-            itemObj?.type === "tool_call" &&
+            (!itemObj || itemObj.type === "tool_call") &&
             itemId)
         ? itemId
         : undefined;
@@ -294,6 +293,7 @@ function applyToolResultToView(
   resultMeta?: Record<string, unknown>,
   resultStatus?: string,
   itemStatus?: string,
+  payloadTruncated = false,
 ): void {
   const isPersistFailed =
     resultStatus === "persist-failed" ||
@@ -313,7 +313,17 @@ function applyToolResultToView(
   tool.isError = isError;
   tool.resultStatus = resultStatus ?? (isPersistFailed ? itemStatus : undefined);
   if (msg) {
-    tool.resultText = extractTextFromBlocks(msg.content);
+    const nextResultText = extractTextFromBlocks(msg.content);
+    const hasTruncatedBlock =
+      payloadTruncated ||
+      Boolean((msg as { truncated?: unknown }).truncated) ||
+      Boolean(
+        Array.isArray(msg.content) &&
+          msg.content.some((b) => Boolean((b as { truncated?: unknown } | undefined)?.truncated)),
+      );
+    if (!hasTruncatedBlock || !tool.output || nextResultText.length >= tool.output.length) {
+      tool.resultText = nextResultText;
+    }
     const imgs = extractImagesFromBlocks(msg.content);
     if (imgs.length > 0) tool.images = imgs;
     if (msg.details && typeof msg.details === "object") {
@@ -355,10 +365,138 @@ function userMessageToTimelineEntry(
   };
 }
 
-function normalizeJournalEntries(rawEntries: unknown[]): TimelineEntry[] {
-  const entries: TimelineEntry[] = [];
+export interface BaselineProjectionOptions {
+  hasLeafEntryId?: boolean;
+  leafEntryId?: string | null;
+}
+
+function isTreeJournalEntry(raw: Record<string, unknown>): boolean {
+  return raw.type === "message" || raw.type === "compaction" || raw.type === "branch_summary";
+}
+
+function resolveJournalEntryId(raw: Record<string, unknown>): string | undefined {
+  if (typeof raw.entry_id === "string" && raw.entry_id.length > 0) return raw.entry_id;
+  if (typeof raw.id === "string" && raw.id.length > 0) return raw.id;
+  return undefined;
+}
+
+/**
+ * Project raw journal entries to the active `/rewind` / `/tree` branch (`#24 C-08`):
+ * walks `parent_entry_id` from `opts.leafEntryId` (or replayed `{ type: "leaf" }` markers),
+ * attaches `custom` records on active branch ancestors, handles rewind-to-root (`leaf: null`)
+ * and partial tail cuts cleanly, and falls back linearly when entries carry no tree structure.
+ */
+export function projectBranchJournalEntries(
+  rawEntries: unknown[],
+  opts?: BaselineProjectionOptions,
+): unknown[] {
+  const treeById = new Map<string, { index: number; raw: Record<string, unknown> }>();
+  const inheritedLeafByIdx = new Array<string | null>(rawEntries.length).fill(null);
+  let observedLeaf: string | null = null;
+  let sawLeafMarker = false;
+  let hasParentLinks = false;
+
   for (let i = 0; i < rawEntries.length; i++) {
     const raw = rawEntries[i] as Record<string, unknown> | undefined;
+    if (!raw || typeof raw !== "object") continue;
+    inheritedLeafByIdx[i] = observedLeaf;
+
+    if (raw.type === "leaf") {
+      sawLeafMarker = true;
+      observedLeaf =
+        typeof raw.target_entry_id === "string" && raw.target_entry_id.length > 0
+          ? raw.target_entry_id
+          : null;
+      continue;
+    }
+
+    if (isTreeJournalEntry(raw)) {
+      const eid = resolveJournalEntryId(raw);
+      if (typeof raw.parent_entry_id === "string" && raw.parent_entry_id.length > 0) {
+        hasParentLinks = true;
+      }
+      if (eid) {
+        treeById.set(eid, { index: i, raw });
+        observedLeaf = eid;
+      }
+    }
+  }
+
+  const hasExplicitLeaf = Boolean(opts?.hasLeafEntryId);
+  if (!sawLeafMarker && !hasParentLinks && !hasExplicitLeaf) {
+    return rawEntries;
+  }
+
+  const targetLeaf = hasExplicitLeaf
+    ? typeof opts?.leafEntryId === "string" && opts.leafEntryId.length > 0
+      ? opts.leafEntryId
+      : null
+    : observedLeaf;
+
+  const activeIndices = new Set<number>();
+  const activeIds = new Set<string>();
+  const visited = new Set<string>();
+
+  if (targetLeaf !== null) {
+    let curId: string | null = targetLeaf;
+    while (curId) {
+      if (visited.has(curId)) break;
+      visited.add(curId);
+      const node = treeById.get(curId);
+      if (!node) break;
+      activeIndices.add(node.index);
+      activeIds.add(curId);
+      const rawParent = node.raw.parent_entry_id;
+      if (typeof rawParent === "string" && rawParent.length > 0) {
+        curId = rawParent;
+      } else {
+        break;
+      }
+    }
+  }
+
+  const kept: unknown[] = [];
+  for (let i = 0; i < rawEntries.length; i++) {
+    const raw = rawEntries[i] as Record<string, unknown> | undefined;
+    if (!raw || typeof raw !== "object") continue;
+    if (activeIndices.has(i)) {
+      kept.push(raw);
+      continue;
+    }
+    if (raw.type === "custom") {
+      if ("at_entry_id" in raw) {
+        const at = raw.at_entry_id;
+        if (at === false || (typeof at === "string" && at.length > 0 && activeIds.has(at))) {
+          kept.push(raw);
+        }
+        continue;
+      }
+      if ("parent_entry_id" in raw) {
+        const parent = raw.parent_entry_id;
+        if (typeof parent === "string" && parent.length > 0 && activeIds.has(parent)) {
+          kept.push(raw);
+        }
+        continue;
+      }
+      const inherited = inheritedLeafByIdx[i];
+      if (inherited !== null && activeIds.has(inherited)) {
+        kept.push(raw);
+      } else if (inherited === null && !sawLeafMarker && targetLeaf !== null) {
+        kept.push(raw);
+      }
+    }
+  }
+  return kept;
+}
+
+function normalizeJournalEntries(
+  rawEntries: unknown[],
+  opts?: BaselineProjectionOptions,
+): TimelineEntry[] {
+  const projected = projectBranchJournalEntries(rawEntries, opts);
+  const entries: TimelineEntry[] = [];
+  for (let i = 0; i < projected.length; i++) {
+    const raw = projected[i] as Record<string, unknown> | undefined;
     if (!raw || typeof raw !== "object") continue;
     const rawEntryId =
       typeof raw.entry_id === "string"
@@ -612,8 +750,9 @@ export function mergeActiveItemsIntoTimeline(
 export function buildTimelineFromBaseline(
   rawEntries: unknown[],
   activeItems: BaselineActiveItem[],
+  opts?: BaselineProjectionOptions,
 ): TimelineEntry[] {
-  return mergeActiveItemsIntoTimeline(normalizeJournalEntries(rawEntries), activeItems);
+  return mergeActiveItemsIntoTimeline(normalizeJournalEntries(rawEntries, opts), activeItems);
 }
 
 export interface ApplyEventResult {
@@ -718,12 +857,13 @@ export function applyTimelineEvent(
           e.kind === "assistant" && e.id === itemId,
       );
       if (!assistant) return { offsetMismatch: false };
+      // Cumulative byte offsets per (item, kind) stay continuous across interleaved blocks (#29 C-12).
+      let expectedOffset = 0;
       let target: Extract<AssistantBlock, { type: "text" | "reasoning" }> | undefined;
-      for (let i = assistant.blocks.length - 1; i >= 0; i--) {
-        const b = assistant.blocks[i]!;
+      for (const b of assistant.blocks) {
         if (b.type === blockKind) {
+          expectedOffset += b.byteOffset;
           target = b;
-          break;
         }
       }
       if (!target) {
@@ -735,11 +875,11 @@ export function applyTimelineEvent(
         assistant.blocks.push(created);
         target = created;
       }
-      if (offset < target.byteOffset) {
+      if (offset < expectedOffset) {
         // Duplicate delta already covered before snapshot cut.
         return { offsetMismatch: false };
       }
-      if (offset > target.byteOffset) {
+      if (offset > expectedOffset) {
         return { offsetMismatch: true };
       }
       target.text += delta;
@@ -822,7 +962,37 @@ export function applyTimelineEvent(
     const item = data.item as SessionItem | undefined;
     const itemId = typeof data.item_id === "string" ? data.item_id : "";
     const status = typeof data.status === "string" ? data.status : "completed";
-    if (!item) return { offsetMismatch: false };
+    const payloadTruncated = Boolean(
+      (data as { truncated?: unknown }).truncated ||
+        (item as { truncated?: unknown } | undefined)?.truncated ||
+        (item?.message as { truncated?: unknown } | undefined)?.truncated,
+    );
+    if (!item) {
+      // Bounded wire events (`item_omitted: true`) still need to finalize active items by `item_id` (#29 C-05).
+      if (itemId) {
+        const existingEntry = entries.find((e) => e.id === itemId);
+        if (existingEntry?.kind === "assistant") {
+          existingEntry.streaming = false;
+          if ((status === "failed" || status === "cancelled") && !existingEntry.stopReason) {
+            existingEntry.stopReason = status;
+          }
+        } else if (existingEntry?.kind === "tool_call") {
+          applyToolResultToView(existingEntry.tool, undefined, undefined, undefined, status, payloadTruncated);
+        } else {
+          const cid =
+            typeof data.tool_call_id === "string"
+              ? data.tool_call_id
+              : typeof data.call_id === "string"
+                ? data.call_id
+                : itemId;
+          const target = findToolCall(entries, cid);
+          if (target) {
+            applyToolResultToView(target, undefined, undefined, undefined, status, payloadTruncated);
+          }
+        }
+      }
+      return { offsetMismatch: false };
+    }
 
     if (item.type === "user_message" && item.message) {
       const converted = userMessageToTimelineEntry(itemId, item.entry_id, item.message);
@@ -844,19 +1014,49 @@ export function applyTimelineEvent(
       if (existingIdx >= 0) {
         const current = entries[existingIdx] as Extract<TimelineEntry, { kind: "assistant" }>;
         let reasoningIdx = 0;
+        let textIdx = 0;
         const prevReasoning = current.blocks.filter(
           (b): b is Extract<AssistantBlock, { type: "reasoning" }> => b.type === "reasoning",
         );
-        // Preserve live tool_call state and measured reasoning durations.
+        const prevTexts = current.blocks.filter(
+          (b): b is Extract<AssistantBlock, { type: "text" }> => b.type === "text",
+        );
+        const rawTextBlocksTruncated: boolean[] = [];
+        const rawReasoningTruncated: boolean[] = [];
+        for (const rawBlock of msg?.content ?? []) {
+          if (!rawBlock || typeof rawBlock !== "object") continue;
+          const isBlockTruncated = Boolean((rawBlock as { truncated?: unknown }).truncated);
+          if (rawBlock.type === "text" && typeof rawBlock.text === "string") {
+            rawTextBlocksTruncated.push(payloadTruncated || isBlockTruncated);
+          } else if (
+            (rawBlock.type === "reasoning" || rawBlock.type === "thinking") &&
+            typeof (rawBlock.text ?? rawBlock.reasoning) === "string"
+          ) {
+            rawReasoningTruncated.push(payloadTruncated || isBlockTruncated);
+          }
+        }
+        // Preserve live tool_call state, measured reasoning durations, and richer streamed text when payload is truncated (#29 C-05).
         const mergedBlocks = finalizedBlocks.map((blk) => {
           if (blk.type === "reasoning") {
-            const prev = prevReasoning[reasoningIdx++];
-            if (prev?.startedAtMs !== undefined) {
-              return { ...blk, durationMs: prev.durationMs ?? Math.max(0, Date.now() - prev.startedAtMs) };
+            const idx = reasoningIdx++;
+            const prev = prevReasoning[idx];
+            const durationMs =
+              prev?.startedAtMs !== undefined
+                ? (prev.durationMs ?? Math.max(0, Date.now() - prev.startedAtMs))
+                : prev?.durationMs;
+            if (prev && rawReasoningTruncated[idx] && prev.text.length > blk.text.length) {
+              return durationMs !== undefined ? { ...prev, durationMs } : { ...prev };
+            }
+            return durationMs !== undefined ? { ...blk, durationMs } : blk;
+          }
+          if (blk.type === "text") {
+            const idx = textIdx++;
+            const prev = prevTexts[idx];
+            if (prev && rawTextBlocksTruncated[idx] && prev.text.length > blk.text.length) {
+              return { ...prev };
             }
             return blk;
           }
-          if (blk.type !== "tool_call") return blk;
           const prev = current.blocks.find(
             (b): b is ToolCallView => b.type === "tool_call" && b.toolCallId === blk.toolCallId,
           );
@@ -864,8 +1064,11 @@ export function applyTimelineEvent(
           return {
             ...prev,
             name: blk.name && blk.name !== "tool" ? blk.name : prev.name,
-            arguments: blk.arguments ?? prev.arguments,
-            argumentsText: blk.argumentsText || prev.argumentsText,
+            arguments: payloadTruncated && prev.arguments ? prev.arguments : (blk.arguments ?? prev.arguments),
+            argumentsText:
+              payloadTruncated && prev.argumentsText.length > blk.argumentsText.length
+                ? prev.argumentsText
+                : blk.argumentsText || prev.argumentsText,
           };
         });
         entries[existingIdx] = {
@@ -900,8 +1103,10 @@ export function applyTimelineEvent(
           : undefined;
       if (target) {
         if (item.name) target.name = item.name;
-        if (item.arguments) target.arguments = item.arguments;
-        applyToolResultToView(target, item.message, resultMeta, item.result_status, status);
+        if (item.arguments && (!payloadTruncated || !target.arguments)) {
+          target.arguments = item.arguments;
+        }
+        applyToolResultToView(target, item.message, resultMeta, item.result_status, status, payloadTruncated);
       } else {
         const view: ToolCallView = {
           type: "tool_call",
@@ -913,7 +1118,7 @@ export function applyTimelineEvent(
           output: "",
           outputByteOffset: 0,
         };
-        applyToolResultToView(view, item.message, resultMeta, item.result_status, status);
+        applyToolResultToView(view, item.message, resultMeta, item.result_status, status, payloadTruncated);
         entries.push({ kind: "tool_call", id: itemId, tool: view });
       }
     } else if (item.type === "compaction") {

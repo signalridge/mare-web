@@ -258,6 +258,7 @@ describe("timeline state reducer", () => {
 });
 
 import { createRoot } from "solid-js";
+import { aggregateTimelineFileChanges } from "../src/components/tool-registry";
 import { createMareStore } from "../src/state/store";
 import type { WebSocketLike } from "../src/rpc/client";
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
@@ -1216,6 +1217,8 @@ describe("createMareStore baseline + callbacks", () => {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { appearance: "dark", revision: 1, styles: {} } });
           } else if (msg.method === "session.load") {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: msg.params.session_id, session_epoch: "ep-w2", cwd: "/repo", loaded: true, created_at_ms: 2, updated_at_ms: 2 } });
+          } else if (msg.method === "ui.get_select_preview") {
+            ws.emit({ jsonrpc: "2.0", id: msg.id, result: { preview: `preview:${String(msg.params?.session_id)}` } });
           } else {
             ws.emit({ jsonrpc: "2.0", id: msg.id, result: {} });
           }
@@ -1331,6 +1334,21 @@ describe("createMareStore baseline + callbacks", () => {
           ? store.pendingDialogs()[0]!.params.items.map((i) => i.label)
           : [],
       ).toEqual(["New 3.1"]);
+      // #26 C-19: wire-omitted empty array { select_id } clears stale items/tabs instead of keeping "New 3.1"
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui/select-updated",
+        params: { select_id: "sel-31" },
+      });
+      await Bun.sleep(10);
+      expect(
+        store.pendingDialogs()[0]?.kind === "select"
+          ? store.pendingDialogs()[0]!.params.items
+          : ["not-empty"],
+      ).toEqual([]);
+      // #26 C-01: preview routing prefers originating dialog's session_id
+      const previewRes = await store.fetchSelectPreview("sel-31", 0, undefined, "s-origin-other");
+      expect(previewRes).toBe("preview:s-origin-other");
       ws.emit({ jsonrpc: "2.0", method: "ui/select-closed", params: { select_id: "sel-31" } });
       await Bun.sleep(10);
       expect(store.pendingDialogs().length).toBe(0);
@@ -2687,7 +2705,12 @@ describe("createMareStore baseline + callbacks", () => {
       await Bun.sleep(10);
       expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
       await store.updateQueuedInput("q-srv", { lane: "steer" });
-      expect(updatesSent[1]).toEqual({ session_id: "s-pq", input_id: "q-srv", lane: "steer" });
+      expect(updatesSent[1]).toEqual({
+        session_id: "s-pq",
+        expected_epoch: "ep-pq",
+        input_id: "q-srv",
+        lane: "steer",
+      });
 
       let blockedTextEdit = false;
       try {
@@ -4771,6 +4794,675 @@ describe("createMareStore baseline + callbacks", () => {
       expect(store.queue()[0]?.images?.[0]?.path).toBe("/srv.png");
       expect(store.canEditQueuedItem(store.queue()[0])).toBe(false);
       await expect(store.updateQueuedInput("q-lane-srv", { text: "Would drop srv img" })).rejects.toThrow();
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("#23 (C-03): blocks !/!! shell-mode submissions across idle, busy steer, attachments, and ui.send_editor presence", async () => {
+    const sentRpcs: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
+    class ShellBlockWs extends StoreMockWs {
+      override send(data: string) {
+        const msg = JSON.parse(data);
+        sentRpcs.push({ method: msg.method, params: msg.params });
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  // Presence of ui.send_editor must NOT trigger unguarded shell fallback.
+                  methods: ["agent.prompt", "agent.steer", "ui.send_editor", "commands.run"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: { session_id: "s-sh", session_epoch: "ep-sh", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-sh", seq: 1 } }));
+          return;
+        }
+        if (msg.method === "agent.get") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: false } }));
+          return;
+        }
+        if (msg.method === "ui.attach") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { responder: true, snapshot: {} } }));
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: ShellBlockWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new ShellBlockWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(20);
+
+      const beforeCount = sentRpcs.length;
+
+      // 1. Idle `!!secret` and `!git status`
+      await expect(store.sendPrompt("!!secret token", "prompt")).rejects.toThrow();
+      await expect(store.sendPrompt("  !git status", "prompt")).rejects.toThrow();
+
+      // 2. Busy steer `!ls`
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "turn/started", seq: 2, session_id: "s-sh", data: { turn_id: "t-sh" } },
+      });
+      await Bun.sleep(5);
+      await expect(store.sendPrompt("!!private-cmd", "steer")).rejects.toThrow();
+
+      // 3. Even with attachments, `!!...` must never dispatch prompt/steer/send_editor/commands.run
+      await expect(
+        store.sendPrompt("!rm -rf tmp", "prompt", [{ id: "a1", kind: "file", name: "n.txt", mime: "text/plain", size: 1, textContent: "x" }]),
+      ).rejects.toThrow();
+
+      const dispatched = sentRpcs.slice(beforeCount).map((r) => r.method);
+      expect(dispatched).toEqual([]);
+      expect(store.toasts().some((t) => t.text.includes("blocked"))).toBe(true);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("#24 (C-08): projects baseline timeline to current branch across leaf markers, multi-page forks, root rewind, partial cuts, custom attachments, and Changes aggregation", async () => {
+    const msgEntry = (id: string, parent: string | null, role: "user" | "assistant", text: string) => ({
+      type: "message",
+      entry_id: id,
+      parent_entry_id: parent,
+      message: { role, content: [{ type: "text", text }] },
+    });
+
+    // 1. Replayed leaf marker + fork with abandoned edit tool excluded from both timeline and Changes aggregation
+    const abandonedEditJournal = [
+      msgEntry("e-root", null, "user", "root prompt"),
+      {
+        type: "message",
+        entry_id: "e-old-a",
+        parent_entry_id: "e-root",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_call", id: "tc-old", name: "write", arguments: { path: "abandoned.ts", content: "old" } }],
+        },
+      },
+      {
+        type: "message",
+        entry_id: "e-old-r",
+        parent_entry_id: "e-old-a",
+        message: { role: "tool_result", tool_call_id: "tc-old", content: [{ type: "text", text: "wrote abandoned" }] },
+      },
+      { type: "custom", custom_type: "ui/card", at_entry_id: "e-old-r", display: true, data: { title: "Old Branch Card", markdown: "abandoned card" } },
+      { type: "custom", custom_type: "ui/card", at_entry_id: "e-root", display: true, data: { title: "Kept Card", markdown: "root card" } },
+      { type: "leaf", target_entry_id: "e-root" },
+      {
+        type: "message",
+        entry_id: "e-new-a",
+        parent_entry_id: "e-root",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_call", id: "tc-new", name: "write", arguments: { path: "kept.ts", content: "new" } }],
+        },
+      },
+      {
+        type: "message",
+        entry_id: "e-new-r",
+        parent_entry_id: "e-new-a",
+        message: { role: "tool_result", tool_call_id: "tc-new", content: [{ type: "text", text: "wrote kept" }] },
+      },
+    ];
+
+    // Legacy host without retained.leaf_entry_id
+    const legacyProjected = buildTimelineFromBaseline(abandonedEditJournal, []);
+    expect(legacyProjected.some((e) => e.kind === "user" && e.text === "root prompt")).toBe(true);
+    expect(legacyProjected.some((e) => e.kind === "notice" && e.title === "Kept Card")).toBe(true);
+    expect(legacyProjected.some((e) => e.kind === "notice" && e.title === "Old Branch Card")).toBe(false);
+    expect(aggregateTimelineFileChanges(legacyProjected).map((f) => f.path)).toEqual(["kept.ts"]);
+
+    // 2. Explicit rewind to root (leaf_entry_id: null and legacy type:"leaf" target:null) yields empty active timeline
+    expect(buildTimelineFromBaseline(abandonedEditJournal, [], { hasLeafEntryId: true, leafEntryId: null })).toEqual([]);
+    expect(buildTimelineFromBaseline([...abandonedEditJournal, { type: "leaf", target_entry_id: null }], [])).toEqual([]);
+
+    // 3. Partial tail cut with missing ancestor keeps reachable tail and excludes abandoned sibling in tail
+    const partialTail = [
+      msgEntry("e-sibling-abandoned", "e-pretail", "assistant", "abandoned sibling"),
+      msgEntry("e-tail-1", "e-pretail", "user", "tail question"),
+      msgEntry("e-tail-2", "e-tail-1", "assistant", "tail answer"),
+    ];
+    const partialRes = buildTimelineFromBaseline(partialTail, [], { hasLeafEntryId: true, leafEntryId: "e-tail-2" });
+    expect(partialRes.map((e) => (e.kind === "user" ? e.text : e.kind === "assistant" ? (e.blocks[0] as any).text : ""))).toEqual([
+      "tail question",
+      "tail answer",
+    ]);
+
+    // 4. Multi-page store snapshot hydration respects retained.leaf_entry_id across baseline.read pages
+    class MultiPageForkWs extends StoreMockWs {
+      override send(data: string) {
+        const msg = JSON.parse(data);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: ["baseline.read"], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-mp", session_epoch: "ep-mp", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-mp" } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s-mp",
+                session_epoch: "ep-mp",
+                seq: 10,
+                baseline_id: "b-mp",
+                parts: ["entries"],
+                retained: { state: "idle", leaf_entry_id: "m-branch2" },
+              },
+            });
+          });
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          const cursor = msg.params?.cursor;
+          if (!cursor) {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [msgEntry("m-root", null, "user", "start"), msgEntry("m-old", "m-root", "assistant", "rewound away")],
+                  next_cursor: "p2",
+                },
+              }),
+            );
+          } else {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [{ type: "leaf", target_entry_id: "m-root" }, msgEntry("m-branch2", "m-root", "assistant", "active fork answer")],
+                  next_cursor: null,
+                },
+              }),
+            );
+          }
+          return;
+        }
+        if (msg.method === "ui.attach") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { responder: true, snapshot: {} } }));
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+    let ws!: MultiPageForkWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new MultiPageForkWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(30);
+      const renderedText = JSON.stringify(store.timeline());
+      expect(renderedText).toContain("active fork answer");
+      expect(renderedText).not.toContain("rewound away");
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("#29 (C-05, C-10, C-12, C-13, C-16): handles dropped recovery, omitted/truncated completions, agent.get race guards, interleaved offsets, status/changed events, and presentation ordering", async () => {
+    // 1. C-12 interleaved baseline active_items cumulative offset + C-05 omitted & truncated item/completed
+    const entries = buildTimelineFromBaseline([], [
+      {
+        item_id: "m-int",
+        item: { type: "assistant_message", message: { role: "assistant" } },
+        content: [
+          { kind: "text", text: "A", offset: 1 },
+          { kind: "tool_call", id: "tc-i", name: "bash" },
+          { kind: "text", text: "B", offset: 1 },
+        ],
+      },
+      {
+        item_id: "tc-streamed",
+        item: { type: "tool_call", call_id: "c-stream", name: "read" },
+        content: [{ kind: "tool_output", text: "full streamed tool output exceeding bound", offset: 39 }],
+      },
+    ]);
+    const rCont = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 1,
+      data: { item_id: "m-int", kind: "text", delta: "C", offset: 2 },
+    });
+    expect(rCont.offsetMismatch).toBe(false);
+    const rGap = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 2,
+      data: { item_id: "m-int", kind: "text", delta: "Z", offset: 9 },
+    });
+    expect(rGap.offsetMismatch).toBe(true);
+
+    // Truncated final completion must not overwrite longer streamed text or tool output
+    applyTimelineEvent(entries, {
+      type: "item/completed",
+      seq: 3,
+      data: {
+        item_id: "m-int",
+        status: "completed",
+        truncated: true,
+        item: {
+          type: "assistant_message",
+          message: { role: "assistant", content: [{ type: "text", text: "A", truncated: true }, { type: "text", text: "X", truncated: true }] },
+        },
+      },
+    });
+    const mInt = entries.find((e) => e.id === "m-int");
+    expect(mInt?.kind === "assistant" && !mInt.streaming).toBe(true);
+    expect(mInt?.kind === "assistant" && mInt.blocks.filter((b) => b.type === "text").map((b: any) => b.text)).toEqual(["A", "BC"]);
+
+    // item_omitted: true (missing item) finalizes tool_call cleanly without wiping streamed output
+    applyTimelineEvent(entries, {
+      type: "item/completed",
+      seq: 4,
+      data: { item_id: "tc-streamed", status: "completed", item_omitted: true },
+    });
+    const tcStream = entries.find((e) => e.id === "tc-streamed");
+    expect(tcStream?.kind === "tool_call" && tcStream.tool.status).toBe("completed");
+    expect(tcStream?.kind === "tool_call" && tcStream.tool.output).toBe("full streamed tool output exceeding bound");
+
+    // 2. Store: C-05 dropped recovery, C-10 agent.get race vs turn/started + selectEffort + queue/changed, C-13 status/changed event, C-16 ui.markdown_changed vs ui.render_markdown
+    let releaseAgentGet: (() => void) | null = null;
+    let releaseSetEffort: (() => void) | null = null;
+    let releaseRenderMarkdown: (() => void) | null = null;
+    let subscribeCalls = 0;
+    let renderMarkdownCalls = 0;
+
+    class ReconcileWs extends StoreMockWs {
+      override send(data: string) {
+        const msg = JSON.parse(data);
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: { methods: ["ui.render_markdown", "llm.set_effort"], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+                session: { session_id: "s-rec", session_epoch: "ep-rec", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          subscribeCalls += 1;
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "live", session_epoch: "ep-rec", seq: 1 } }));
+          return;
+        }
+        if (msg.method === "agent.get") {
+          releaseAgentGet = () =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { busy: false, effort: "low", queued: 0 } });
+          return;
+        }
+        if (msg.method === "llm.set_effort") {
+          releaseSetEffort = () => this.emit({ jsonrpc: "2.0", id: msg.id, result: {} });
+          return;
+        }
+        if (msg.method === "ui.list_markdown_presenters") {
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [{ language: "mermaid" }] } }),
+          );
+          return;
+        }
+        if (msg.method === "ui.render_markdown") {
+          renderMarkdownCalls += 1;
+          releaseRenderMarkdown = () =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                document_id: msg.params.document_id,
+                source: msg.params.source,
+                session_id: "s-rec",
+                session_epoch: "ep-rec",
+                render_seq: 1,
+                revision: 1,
+                enhanced: false,
+                pending: 1,
+                node: { type: "text", text: "initial" },
+                expanded_node: null,
+              },
+            });
+          return;
+        }
+        if (msg.method === "ui.attach") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { responder: true, snapshot: {} } }));
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: ReconcileWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new ReconcileWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(15);
+
+      // Deliver live turn/started, queue/changed, and effort change WHILE agent.get is still in flight
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "turn/started", seq: 2, session_id: "s-rec", data: { turn_id: "t-live" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 3, session_id: "s-rec", data: { items: [{ input_id: "q-live", lane: "steer", text: "queued" }] } },
+      });
+      const effP = store.selectEffort("high", "session");
+      releaseSetEffort!();
+      await effP;
+
+      // Resolve stale agent.get(busy: false, effort: low, queued: 0) -> must NOT clobber newer state
+      releaseAgentGet!();
+      await Bun.sleep(10);
+      expect(store.busy()).toBe(true);
+      expect(store.activeTurnId()).toBe("t-live");
+      expect(store.currentEffort()).toBe("high");
+      expect(store.queue().map((q) => q.input_id)).toEqual(["q-live"]);
+
+      // C-13 status/changed inside event envelope updates hostStatus
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "status/changed", seq: 4, session_id: "s-rec", data: { state: "busy", message: "Working", cwd: "/repo" } },
+      });
+      await Bun.sleep(5);
+      expect(store.hostStatus()?.state).toBe("busy");
+      expect(store.hostStatus()?.message).toBe("Working");
+
+      // C-16 ui.markdown_changed (enhanced: true, pending: 0) arrives BEFORE in-flight ui.render_markdown reply (enhanced: false, pending: 1)
+      const mdReq = store.requestMarkdownPresentation("doc-1", "```mermaid\ngraph TD;\nA-->B\n```");
+      await Bun.sleep(5);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.markdown_changed",
+        params: {
+          document_id: "doc-1",
+          source: "```mermaid\ngraph TD;\nA-->B\n```",
+          session_id: "s-rec",
+          session_epoch: "ep-rec",
+          render_seq: 1,
+          revision: 1,
+          enhanced: true,
+          pending: 0,
+          node: { type: "text", text: "enhanced-svg" },
+          expanded_node: null,
+        },
+      });
+      releaseRenderMarkdown!();
+      await mdReq;
+      expect(store.markdownPresentations()["doc-1"]?.enhanced).toBe(true);
+      expect(store.markdownPresentations()["doc-1"]?.pending).toBe(0);
+      // Cache hit preserves key without re-fetching initial unenhanced presentation
+      await store.requestMarkdownPresentation("doc-1", "```mermaid\ngraph TD;\nA-->B\n```");
+      expect(renderMarkdownCalls).toBe(1);
+
+      // C-05 dropped notification triggers recovery events.subscribe
+      const subsBeforeDrop = subscribeCalls;
+      ws.emit({ jsonrpc: "2.0", method: "dropped", params: { count: 3, session_id: "s-rec", session_epoch: "ep-rec" } });
+      await Bun.sleep(15);
+      expect(subscribeCalls).toBeGreaterThan(subsBeforeDrop);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("#30 (C-04, C-06, C-09, C-14, C-40): recovers failed switchSession, clears UI on reconnect target change, prunes deleted session when session.list fails, and sends epoch/turn guards", async () => {
+    const rpcs: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
+    let holdS1BaselineRead: (() => void) | null = null;
+    let failLoadS2 = true;
+    let failLoadS1OnReconnect = false;
+    let failListAfterDelete = false;
+    let sessionLoadS1Calls = 0;
+
+    class TransitionGuardWs extends StoreMockWs {
+      override send(data: string) {
+        const msg = JSON.parse(data);
+        if (msg.method) rpcs.push({ method: msg.method, params: msg.params });
+        if (!msg.method) return;
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.1",
+                server: { name: "mare", version: "1.2.0" },
+                capabilities: {
+                  methods: ["session.list_items", "baseline.read", "agent.steer", "agent.update_queued"],
+                  callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+                },
+                session: failLoadS1OnReconnect
+                  ? { session_id: "s2", session_epoch: "ep2", cwd: "/repo", loaded: true }
+                  : { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true },
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.list") {
+          if (failListAfterDelete) {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "list failed" } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true },
+                  { session_id: "s2", session_epoch: "ep2", cwd: "/repo", loaded: false },
+                ],
+                next_cursor: null,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.load") {
+          const sid = msg.params?.session_id;
+          if (sid === "s1") {
+            sessionLoadS1Calls += 1;
+            if (failLoadS1OnReconnect) {
+              queueMicrotask(() =>
+                this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32001, message: "s1 missing" } }),
+              );
+              return;
+            }
+          }
+          if (sid === "s2" && failLoadS2) {
+            queueMicrotask(() =>
+              this.emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "load s2 boom" } }),
+            );
+            return;
+          }
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: sid === "s2" ? "ep2" : "ep1", cwd: "/repo", loaded: true },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "events.subscribe") {
+          const sid = msg.params?.session_id;
+          const mode = sid === "s1" && !failLoadS1OnReconnect ? "snapshot" : "live";
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode, session_epoch: sid === "s2" ? "ep2" : "ep1", seq: 1 } });
+            if (mode === "snapshot") {
+              this.emit({
+                jsonrpc: "2.0",
+                method: "snapshot",
+                params: {
+                  session_id: "s1",
+                  session_epoch: "ep1",
+                  seq: 5,
+                  baseline_id: "b-s1",
+                  parts: ["entries"],
+                  retained: { state: "running", active_turn: { turn_id: "t-s1" } },
+                },
+              });
+            }
+          });
+          return;
+        }
+        if (msg.method === "baseline.read") {
+          const replyBaseline = () =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: [{ type: "message", entry_id: "e-s1", message: { role: "user", content: [{ type: "text", text: "S1 recovered text" }] } }], next_cursor: null },
+            });
+          if (!holdS1BaselineRead) {
+            // Hold first s1 baseline.read so switchSession interrupts it
+            holdS1BaselineRead = replyBaseline;
+          } else {
+            queueMicrotask(replyBaseline);
+          }
+          return;
+        }
+        if (msg.method === "session.list_items") {
+          const sid = msg.params?.session_id;
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: sid === "s2" ? [{ item_id: "i-s2", type: "user_message", message: { role: "user", content: [{ type: "text", text: "S2 clean item" }] } }] : [],
+              },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "session.delete") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: {} }));
+          return;
+        }
+        if (msg.method === "agent.steer") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { input_id: "st-1" } }));
+          return;
+        }
+        if (msg.method === "agent.update_queued") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { input_id: msg.params.input_id, lane: msg.params.lane ?? "steer", text: "q" } }));
+          return;
+        }
+        if (msg.method === "ui.attach") {
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { responder: true, snapshot: {} } }));
+          return;
+        }
+        queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+      }
+    }
+
+    let ws!: TransitionGuardWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new TransitionGuardWs()) });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(20);
+
+      // C-04: Interrupt s1's in-flight baseline.read with a failing switchSession("s2")
+      expect(store.syncState()).toBe("syncing");
+      await store.switchSession("s2");
+      holdS1BaselineRead?.();
+      await Bun.sleep(30);
+
+      expect(store.activeSession()?.session_id).toBe("s1");
+      expect(store.syncState()).toBe("live");
+      expect(store.busy()).toBe(true);
+      expect(store.activeTurnId()).toBe("t-s1");
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "S1 recovered text")).toBe(true);
+
+      // C-40 & C-06: agent.steer carries expected_turn_id, agent.update_queued carries expected_epoch
+      await store.sendPrompt("steer s1", "steer");
+      const steerCall = [...rpcs].reverse().find((r) => r.method === "agent.steer");
+      expect(steerCall?.params?.expected_turn_id).toBe("t-s1");
+      expect(steerCall?.params?.expected_epoch).toBe("ep1");
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "queue/changed", seq: 6, session_id: "s1", data: { items: [{ input_id: "q-ep", lane: "follow_up", text: "q" }] } },
+      });
+      await Bun.sleep(5);
+      await store.updateQueuedInput("q-ep", { lane: "steer" });
+      const updCall = [...rpcs].reverse().find((r) => r.method === "agent.update_queued");
+      expect(updCall?.params?.expected_epoch).toBe("ep1");
+
+      // C-04 reconnect cross-session leak: disconnect s1 -> reconnect where load(s1) fails -> s1 timeline cleared before s2 hydrates
+      failLoadS2 = false;
+      failLoadS1OnReconnect = true;
+      (ws as any).listeners.get("close")?.forEach((fn: any) => fn({ code: 1006, reason: "drop" }));
+      await Bun.sleep(15);
+      store.reconnect();
+      await Bun.sleep(5);
+      ws.emitOpen();
+      await Bun.sleep(40);
+      expect(store.activeSession()?.session_id).toBe("s2");
+      expect(sessionLoadS1Calls).toBeGreaterThanOrEqual(1);
+      expect(store.timeline().some((e) => JSON.stringify(e).includes("S1 recovered text"))).toBe(false);
+      expect(store.timeline().some((e) => JSON.stringify(e).includes("S2 clean item"))).toBe(true);
+
+      // C-14: session.list_items passed expected_epoch: "ep2"
+      const listItemsCall = [...rpcs].reverse().find((r) => r.method === "session.list_items");
+      expect(listItemsCall?.params?.expected_epoch).toBe("ep2");
+
+      // C-09: deleting s2 while session.list fails prunes s2 locally so fallback selects s1 instead of deleted s2
+      failLoadS1OnReconnect = false;
+      failListAfterDelete = true;
+      await store.deleteSession("s2");
+      await Bun.sleep(30);
+      expect(store.activeSession()?.session_id).toBe("s1");
 
       store.stop();
       cleanup();

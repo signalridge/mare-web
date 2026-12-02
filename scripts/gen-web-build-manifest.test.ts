@@ -18,6 +18,7 @@ import {
   parseCliArgs,
   verifyWebBuildManifest,
 } from "./gen-web-build-manifest";
+import { buildCiFixturePanelDist } from "../packages/panel-sdk/fixtures/ci-panel/build";
 
 const tempDirs: string[] = [];
 
@@ -323,5 +324,134 @@ describe("web-build.json generation and 1:1 disk verification", () => {
     badTagManifest.release_tag = "v1.0.0\ninjected";
     writeFileSync(manifestPath, JSON.stringify(badTagManifest, null, 2));
     expect(() => verifyWebBuildManifest({ distDir, manifestPath })).toThrow(/Invalid release_tag/);
+  });
+
+  test("CI fixture panel builds HTML and verifies web-build.json without cyclic dependency", async () => {
+    const root = makeTempDir("ci-fixture-manifest-");
+    const distDir = join(root, "dist");
+    const manifestPath = join(root, "web-build.json");
+    const built = await buildCiFixturePanelDist({ outDir: distDir });
+    expect(built.html).toContain("<script>");
+    expect(built.html).not.toContain('type="module"');
+    const commit = "a".repeat(40);
+    const manifest = buildWebBuildManifest({
+      distDir,
+      manifestPath,
+      plugin: "ci-fixture-panel",
+      sourceCommit: commit,
+      releaseTag: "v0.1.0",
+    });
+    const verified = verifyWebBuildManifest({
+      distDir,
+      manifestPath,
+      expectedPlugin: "ci-fixture-panel",
+      expectedSourceCommit: commit,
+      expectedReleaseTag: "v0.1.0",
+    });
+    expect(verified.dist_digest).toBe(manifest.dist_digest);
+    expect(verified.files.map((f) => f.path)).toEqual(["panels/ci-fixture.html"]);
+  });
+
+  test("#33 C-24: --verify enforces --release-tag and --source-commit identity checks and rejects missing/empty values", () => {
+    const root = makeTempDir("verify-identity-");
+    const distDir = join(root, "dist");
+    const manifestPath = join(root, "web-build.json");
+    mkdirSync(distDir, { recursive: true });
+    writeFileSync(join(distDir, "index.html"), "<h1>identity</h1>\n");
+
+    const realCommit = "a".repeat(40);
+    const wrongCommit = "1".repeat(40);
+    buildWebBuildManifest({
+      distDir,
+      manifestPath,
+      sourceCommit: realCommit,
+      releaseTag: "v1.2.3",
+    });
+
+    // Exact match passes
+    const pass = Bun.spawnSync(
+      [
+        "bun",
+        "run",
+        "scripts/gen-web-build-manifest.ts",
+        "--verify",
+        "--dir",
+        distDir,
+        "--manifest",
+        manifestPath,
+        "--release-tag",
+        "v1.2.3",
+        "--source-commit",
+        realCommit,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(pass.exitCode).toBe(0);
+
+    // Mismatched release tag or commit exits 1
+    const badTag = Bun.spawnSync(
+      [
+        "bun",
+        "run",
+        "scripts/gen-web-build-manifest.ts",
+        "--verify",
+        "--dir",
+        distDir,
+        "--manifest",
+        manifestPath,
+        "--release-tag",
+        "v999.fixture",
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(badTag.exitCode).toBe(1);
+    expect(badTag.stderr.toString()).toContain("Expected release_tag");
+
+    const badCommit = Bun.spawnSync(
+      [
+        "bun",
+        "run",
+        "scripts/gen-web-build-manifest.ts",
+        "--verify",
+        "--dir",
+        distDir,
+        "--manifest",
+        manifestPath,
+        "--source-commit",
+        wrongCommit,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(badCommit.exitCode).toBe(1);
+    expect(badCommit.stderr.toString()).toContain("Expected source_commit");
+
+    // Unsigned manifest fails when identity flags are passed
+    buildWebBuildManifest({ distDir, manifestPath });
+    expect(() =>
+      verifyWebBuildManifest({
+        distDir,
+        manifestPath,
+        expectedReleaseTag: "v1.2.3",
+      }),
+    ).toThrow(/Expected release_tag/);
+
+    expect(() => parseCliArgs(["--verify", "--release-tag"])).toThrow(/Missing value/);
+    expect(() =>
+      verifyWebBuildManifest({ distDir, manifestPath, expectedReleaseTag: "" }),
+    ).toThrow(/Invalid expected release_tag/);
+  });
+
+  test("#33 C-07 & C-26: release.yaml keeps release tags immutable and ci.yaml manual E2E prepares manifest, extension, and faux mare", () => {
+    const releaseYaml = readFileSync(".github/workflows/release.yaml", "utf8");
+    expect(releaseYaml).toContain("git push --force origin release");
+    expect(releaseYaml).toContain('git push origin "refs/tags/v$VERSION"');
+    expect(releaseYaml).not.toMatch(/git push\s+(?:-f|--force)[^\n]*v\$VERSION/);
+
+    const ciYaml = readFileSync(".github/workflows/ci.yaml", "utf8");
+    expect(ciYaml).toContain("bun run build:manifest");
+    expect(ciYaml).toContain("bun run verify:manifest");
+    expect(ciYaml).toContain("--features faux");
+    expect(ciYaml).not.toContain('-o "$RUNNER_TEMP/dl/mare-asset"');
+    expect(ciYaml).not.toContain('--pattern "*linux*"');
   });
 });

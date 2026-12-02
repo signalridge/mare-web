@@ -105,11 +105,20 @@ export function DiffView(props: DiffViewProps) {
 
   const [reviewed, setReviewed] = createSignal(false);
   let linesRef: HTMLDivElement | undefined;
+  let markBtnRef: HTMLButtonElement | undefined;
 
   const markReviewed = () => {
     if (reviewed()) return;
+    const shouldKeepFocus = typeof document !== "undefined" && document.activeElement === markBtnRef;
     setReviewed(true);
     props.onFullDiffViewed?.();
+    if (shouldKeepFocus) {
+      queueMicrotask(() => {
+        if (typeof document !== "undefined" && document.activeElement === document.body) {
+          linesRef?.focus();
+        }
+      });
+    }
   };
 
   const checkScrollCompletion = () => {
@@ -143,14 +152,21 @@ export function DiffView(props: DiffViewProps) {
                 +{stats().adds} / -{stats().dels}
               </span>
               <Show when={props.onFullDiffViewed && !reviewed()}>
-                <button type="button" class="btn btn-ghost btn-sm" onClick={markReviewed}>
+                <button ref={markBtnRef} type="button" class="btn btn-ghost btn-sm" onClick={markReviewed}>
                   Mark reviewed
                 </button>
               </Show>
             </span>
           </div>
         </Show>
-        <div ref={linesRef} class="diff-lines" onScroll={checkScrollCompletion}>
+        <div
+          ref={linesRef}
+          class="diff-lines"
+          role="region"
+          tabIndex={0}
+          aria-label={`Diff lines for ${props.path ?? "file"}`}
+          onScroll={checkScrollCompletion}
+        >
           <For each={lines()}>
             {(line) => (
               <div class={`diff-line ${line.kind}`}>

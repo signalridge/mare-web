@@ -15,7 +15,7 @@ import {
   Workflow,
 } from "lucide-solid";
 import { Show } from "solid-js";
-import { shortDigest, type ProvenanceDisplay } from "@mare-web/panel-sdk/provenance";
+import { shortDigest, type ProvenanceDisplay } from "@mare-web/panel-sdk";
 import type { PanelView } from "../rpc/types";
 import { isSupportedPanelSlot, resolveMountGeneration } from "./panel-helpers";
 

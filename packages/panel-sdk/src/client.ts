@@ -53,7 +53,7 @@ export interface MountedMarePanel {
  * Extracts and immediately strips the 128-bit CSPRNG fragment nonce, opens a `MessageChannel`,
  * posts a single `HELLO` with `port2` to `exactParentOrigin`, and waits for `INIT`.
  */
-export async function connectPanelClient(
+async function connectPanelClient(
   options?: PanelClientOptions,
   internalHooks?: { onHostDispose?: () => void },
 ): Promise<PanelClientConnection> {

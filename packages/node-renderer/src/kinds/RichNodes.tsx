@@ -1,23 +1,46 @@
 import { Show, type JSX } from "solid-js";
-import { DiffView } from "../DiffView";
-import type { ThemeAppearance } from "../highlight";
-import { CodeBlock, Markdown } from "../Markdown";
 import type {
+  PresentedMarkdownBlock,
+  ThemeAppearance,
   WireCodeNode,
   WireDiffNode,
   WireImageNode,
   WireMarkdownNode,
   WireNode,
   WirePresentedMarkdownNode,
-} from "../types";
+} from "../core";
+
+export interface RichRenderers {
+  renderMarkdown: (opts: {
+    text: string;
+    appearance?: ThemeAppearance;
+    presentedBlocks?: PresentedMarkdownBlock[] | Record<string, WireNode>;
+    renderNode?: (node: WireNode) => JSX.Element;
+  }) => JSX.Element;
+  renderCodeBlock: (opts: {
+    code: string;
+    lang?: string;
+    appearance?: ThemeAppearance;
+  }) => JSX.Element;
+  renderDiff: (opts: {
+    unified?: string;
+    oldText?: string;
+    newText?: string;
+    path?: string;
+  }) => JSX.Element;
+}
 
 export function MarkdownNodeView(props: {
   node: WireMarkdownNode;
   appearance?: ThemeAppearance;
+  renderers: RichRenderers;
 }) {
   return (
     <div class="mare-node-markdown" data-node-type="markdown">
-      <Markdown text={props.node.text ?? ""} appearance={props.appearance} />
+      {props.renderers.renderMarkdown({
+        text: props.node.text ?? "",
+        appearance: props.appearance,
+      })}
     </div>
   );
 }
@@ -26,15 +49,16 @@ export function PresentedMarkdownNodeView(props: {
   node: WirePresentedMarkdownNode;
   appearance?: ThemeAppearance;
   renderNode: (n: WireNode) => JSX.Element;
+  renderers: RichRenderers;
 }) {
   return (
     <div class="mare-node-presented-markdown" data-node-type="presented_markdown">
-      <Markdown
-        text={props.node.text ?? ""}
-        appearance={props.appearance}
-        presentedBlocks={props.node.blocks}
-        renderNode={props.renderNode}
-      />
+      {props.renderers.renderMarkdown({
+        text: props.node.text ?? "",
+        appearance: props.appearance,
+        presentedBlocks: props.node.blocks,
+        renderNode: props.renderNode,
+      })}
     </div>
   );
 }
@@ -42,27 +66,28 @@ export function PresentedMarkdownNodeView(props: {
 export function CodeNodeView(props: {
   node: WireCodeNode;
   appearance?: ThemeAppearance;
+  renderers: RichRenderers;
 }) {
   return (
     <div class="mare-node-code" data-node-type="code">
-      <CodeBlock
-        code={props.node.code ?? ""}
-        lang={props.node.lang}
-        appearance={props.appearance}
-      />
+      {props.renderers.renderCodeBlock({
+        code: props.node.code ?? "",
+        lang: props.node.lang,
+        appearance: props.appearance,
+      })}
     </div>
   );
 }
 
-export function DiffNodeView(props: { node: WireDiffNode }) {
+export function DiffNodeView(props: { node: WireDiffNode; renderers: RichRenderers }) {
   return (
     <div class="mare-node-diff" data-node-type="diff">
-      <DiffView
-        unified={props.node.unified}
-        oldText={props.node.old}
-        newText={props.node.new}
-        path={props.node.path}
-      />
+      {props.renderers.renderDiff({
+        unified: props.node.unified,
+        oldText: props.node.old,
+        newText: props.node.new,
+        path: props.node.path,
+      })}
     </div>
   );
 }

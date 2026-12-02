@@ -79,10 +79,16 @@ try {
   const created = await call("session.create", { name: "smoke-session" });
   const sid = created.session_id;
   await call("events.subscribe", { session_id: sid, include: ["*"] });
-  const promptRes = await call("agent.prompt", { session_id: sid, input: "hello mare web" });
+  const promptRes = await call("agent.prompt", { session_id: sid, input: "hello mare web" }).catch((err) => {
+    throw new Error(
+      `faux/echo prompt failed (${err instanceof Error ? err.message : String(err)}); ensure MARE_BIN was built with --features faux`,
+    );
+  });
   const waitRes = await call("agent.wait", { session_id: sid, turn_id: promptRes.turn_id });
   if (waitRes.status !== "completed" || !waitRes.text?.includes("hello mare web")) {
-    throw new Error(`Unexpected faux/echo turn result: ${JSON.stringify(waitRes)}`);
+    throw new Error(
+      `Unexpected faux/echo turn result (ensure MARE_BIN was built with --features faux): ${JSON.stringify(waitRes)}`,
+    );
   }
 
   const listPermRes = await call("permissions.list", { session_id: sid });

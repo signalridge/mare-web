@@ -6,7 +6,6 @@ import {
   Blocks,
   Bot,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Circle,
   Clock,
@@ -23,8 +22,11 @@ import {
 } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { ThemeSnapshot } from "@mare-web/node-renderer";
-import type { PanelCallContext } from "@mare-web/panel-sdk/host";
-import { formatProvenanceDisplay, shortDigest } from "@mare-web/panel-sdk/provenance";
+import {
+  formatProvenanceDisplay,
+  shortDigest,
+  type PanelCallContext,
+} from "@mare-web/panel-sdk";
 import { formatCompactNum, formatErrorText, formatWindowLabel, isComposingKeyEvent } from "../lib/utils";
 import type {
   LiveSession,
@@ -55,6 +57,7 @@ import {
   aggregateTimelineFileChanges,
   collectTimelineToolCalls,
   parseToolDetailsRecord,
+  reconcileAggregatedFileChanges,
 } from "./tool-registry";
 import { Button } from "./ui/button";
 
@@ -206,8 +209,9 @@ export function InspectorPane(props: InspectorPaneProps) {
     }
   });
 
-  const fileChanges = createMemo<AggregatedFileChange[]>(() =>
-    aggregateTimelineFileChanges(props.entries),
+  const fileChanges = createMemo<AggregatedFileChange[]>(
+    (prev) => reconcileAggregatedFileChanges(prev ?? [], aggregateTimelineFileChanges(props.entries)),
+    [],
   );
 
   const latestTodos = createMemo<{ items: ExtractedTodoItem[]; explanation?: string }>(() => {
@@ -527,7 +531,7 @@ export function InspectorPane(props: InspectorPaneProps) {
           aria-label="Close inspector"
           onClick={props.onClose}
         >
-          <X size={14} />
+          <X size={14} aria-hidden="true" />
         </Button>
       </div>
 
@@ -542,7 +546,7 @@ export function InspectorPane(props: InspectorPaneProps) {
             <section class="inspector-section" data-inspector-panel="changes">
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
-                  <FileDiff size={14} class="text-muted-foreground" />
+                  <FileDiff size={14} class="text-muted-foreground" aria-hidden="true" />
                   <span>Modified files</span>
                 </span>
                 <Show when={fileChanges().length > 0}>
@@ -586,7 +590,11 @@ export function InspectorPane(props: InspectorPaneProps) {
                             onClick={() => toggleFile(item.path)}
                           >
                             <span class="collapsible-trigger-left">
-                              {isExpanded() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              <ChevronRight
+                                size={14}
+                                class={`collapsible-chevron ${isExpanded() ? "open" : ""}`}
+                                aria-hidden="true"
+                              />
                               <span class="collapsible-title" title={item.path}>
                                 {item.path}
                               </span>

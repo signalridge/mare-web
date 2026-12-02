@@ -170,6 +170,89 @@ describe("ApprovalCard", () => {
     allowBtn.click();
     expect(calls).toEqual(["allow"]);
   });
+
+  test("#28: ApprovalCard displays originating session/subagent provenance and rule lifetime/scope", () => {
+    const root = mount(() => (
+      <ApprovalCard
+        sessions={[
+          {
+            session_id: "sess-worker",
+            name: "Worker Session",
+            cwd: "/repo/worker",
+            loaded: true,
+            created_at: 1,
+            updated_at: 2,
+          },
+        ]}
+        activeSessionId="sess-main"
+        approval={{
+          rpcId: 9,
+          params: {
+            kind: "tool",
+            session_id: "sess-worker",
+            tool: "bash",
+            command: "git status --short",
+            cwd: "/repo/worker",
+            scope: "session",
+            origin: {
+              subagent_id: "sub-42",
+              label: "reviewer",
+              phase: "executing",
+              task: "Audit diff",
+              parent_session_id: "sess-main",
+            },
+            proposed_amendment: {
+              argv: ["git"],
+              scope: "workspace",
+              cwd: "/repo/worker",
+              expires: "never",
+              description: "always allow `git` (workspace)",
+            },
+          },
+          resolve: () => {},
+        }}
+        onAnswer={() => {}}
+      />
+    ));
+
+    const prov = root.querySelector('[data-component="approval-provenance"]')?.textContent ?? "";
+    expect(prov).toContain("Worker Session (sess-worker)");
+    expect(prov).toContain("Background session");
+    expect(prov).toContain("reviewer");
+    expect(prov).toContain("sub-42");
+    expect(prov).toContain("Audit diff");
+    expect(prov).toContain("sess-main");
+
+    const rule = root.querySelector('[data-component="approval-rule-scope"]')?.textContent ?? "";
+    expect(rule).toContain("always allow `git` (workspace)");
+    expect(rule).toContain("Persistent rule (saved across sessions)");
+    expect(rule).toContain("scope: workspace");
+    expect(rule).toContain("broader than this single command");
+
+    const sessionOnlyRoot = mount(() => (
+      <ApprovalCard
+        approval={{
+          rpcId: 10,
+          params: {
+            kind: "tool",
+            session_id: "sess-main",
+            tool: "edit",
+            cwd: "/repo",
+            proposed_amendment: {
+              tool: "edit",
+              expires: "session",
+              description: "allow all edit calls this session",
+            },
+          },
+          resolve: () => {},
+        }}
+        onAnswer={() => {}}
+      />
+    ));
+    const sessRule = sessionOnlyRoot.querySelector('[data-component="approval-rule-scope"]')?.textContent ?? "";
+    expect(sessRule).toContain("allow all edit calls this session");
+    expect(sessRule).toContain("This session only");
+  });
 });
 
 describe("Composer", () => {
@@ -1440,6 +1523,95 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
     expect(runtimeRoot.textContent).not.toContain("300m window");
   });
 
+  test("#32: InspectorPane Changes memo preserves row and expanded DiffView DOM identity across unrelated text deltas", async () => {
+    let entries: TimelineEntry[] = [
+      {
+        kind: "tool_call",
+        entryId: "e-tool",
+        tool: {
+          type: "tool_call",
+          toolCallId: "t1",
+          name: "edit",
+          argumentsText: "{}",
+          arguments: { path: "src/keep.ts", old_string: "a", new_string: "b" },
+          status: "completed",
+        },
+      },
+    ];
+    const [entriesSig, setEntriesSig] = createSignal<TimelineEntry[]>(entries);
+
+    const root = mount(() => (
+      <InspectorPane
+        open={true}
+        activeTab="changes"
+        onTabChange={() => {}}
+        onClose={() => {}}
+        entries={entriesSig()}
+        subagents={[]}
+        pendingApprovalsCount={0}
+        usage={null}
+        model={null}
+        effort={null}
+        modelScope="global"
+        effortScope="global"
+        permission={null}
+        uiResponder={true}
+        session={null}
+        hostStatus={null}
+        serverInfo={null}
+        protocolVersion="3.0"
+      />
+    ));
+
+    const rowBefore = root.querySelector(".inspector-row") as HTMLElement | null;
+    expect(rowBefore).not.toBeNull();
+    (rowBefore!.querySelector("button.collapsible-trigger") as HTMLButtonElement).click();
+    await Bun.sleep(5);
+    const diffBefore = root.querySelector('[data-component="diff-view"]') as HTMLElement | null;
+    expect(diffBefore).not.toBeNull();
+
+    // Stream an unrelated text chunk on another item
+    entries = applyTimelineEventImmutable(entries, {
+      type: "item/delta",
+      seq: 10,
+      session_epoch: "ep1",
+      data: { item_id: "b", kind: "text", offset: 0, delta: "hello" },
+    }).next;
+    setEntriesSig(entries);
+    entries = applyTimelineEventImmutable(entries, {
+      type: "item/delta",
+      seq: 11,
+      session_epoch: "ep1",
+      data: { item_id: "b", kind: "text", offset: 5, delta: " world" },
+    }).next;
+    setEntriesSig(entries);
+    await Bun.sleep(5);
+
+    expect(root.querySelector(".inspector-row")).toBe(rowBefore);
+    expect(root.querySelector('[data-component="diff-view"]')).toBe(diffBefore);
+
+    // Real new diff updates immediately while existing file DOM stays intact
+    setEntriesSig([
+      ...entries,
+      {
+        kind: "tool_call",
+        entryId: "e-tool-2",
+        tool: {
+          type: "tool_call",
+          toolCallId: "t2",
+          name: "write",
+          argumentsText: "{}",
+          arguments: { path: "src/new.ts", content: "export const n = 1;" },
+          status: "completed",
+        },
+      },
+    ]);
+    await Bun.sleep(5);
+    expect(root.querySelectorAll(".inspector-row").length).toBe(2);
+    expect(root.querySelector(".inspector-row")).toBe(rowBefore);
+    expect(root.querySelector('[data-component="diff-view"]')).toBe(diffBefore);
+  });
+
   test("StatusBar chooses highest-utilization rate window and supports radiogroup arrow switching", async () => {
     const scopes: string[] = [];
     let openModel!: () => void;
@@ -2324,7 +2496,38 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
 
     for (const fn of cleanupFns.splice(0)) fn();
 
-    // 3. mcp.elicitation: blocks javascript: URL XSS, validates array/object, typed number enum, whitespace, const, minLength, min/max, pattern
+    // 3. mcp.elicitation: URL mode disables Accept on unsafe URL; form mode validates UTF-8 code points, array item choices, and drops remote regex
+    let unsafeUrlOut: unknown = null;
+    const unsafeCleanup = mount(() => (
+      <InteractionDialog
+        dialog={{
+          kind: "elicitation",
+          rpcId: 302,
+          params: {
+            server: "evil-mcp",
+            mode: "url",
+            url: "javascript:alert(1)",
+            message: "Authenticate",
+          },
+          resolve: (res) => {
+            unsafeUrlOut = res;
+          },
+        }}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(document.body.querySelector('[data-component="unsafe-url-warning"]')).not.toBeNull();
+    expect(document.body.querySelector("a")).toBeNull();
+    const unsafeAccept = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Accept",
+    ) as HTMLButtonElement;
+    expect(unsafeAccept.disabled).toBe(true);
+    unsafeAccept.click();
+    expect(unsafeUrlOut).toBeNull();
+    unsafeCleanup.remove();
+    document.body.innerHTML = "";
+    for (const fn of cleanupFns.splice(0)) fn();
+
     let elicitOut: unknown = null;
     mount(() => (
       <InteractionDialog
@@ -2332,16 +2535,21 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
           kind: "elicitation",
           rpcId: 303,
           params: {
-            server: "evil-mcp",
-            mode: "url",
-            url: "javascript:alert(1)",
+            server: "good-mcp",
+            mode: "form",
             message: "Check schema",
             requested_schema: {
               type: "object",
               required: ["name", "count"],
               properties: {
-                name: { type: "string", minLength: 3, pattern: "^[a-z]+$" },
+                name: { type: "string", minLength: 1, maxLength: 5, pattern: "^(a+)+$" },
+                emoji: { type: "string", maxLength: 1 },
                 count: { type: "integer", minimum: 1, maximum: 10 },
+                scopes: {
+                  type: "array",
+                  items: { type: "string", enum: ["read", "write", "admin"] },
+                  minItems: 1,
+                },
                 tier: { type: "number", enum: [1, 2, 3], default: 1 },
                 tags: { type: "array", default: ["a"] },
                 meta: { type: "object", default: { ok: true } },
@@ -2357,15 +2565,11 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     ));
     await Bun.sleep(15);
 
-    // Blocked javascript: URL renders warning and zero <a href>
-    expect(document.body.querySelector('[data-component="unsafe-url-warning"]')).not.toBeNull();
-    expect(document.body.querySelector('a[href^="javascript:"]')).toBeNull();
-    expect(document.body.querySelector("a")).toBeNull();
-
     const accept = Array.from(document.body.querySelectorAll("button")).find(
       (b) => b.textContent?.trim() === "Accept",
     ) as HTMLButtonElement;
     const nameIn = document.body.querySelector("#elicit-name") as HTMLInputElement;
+    const emojiIn = document.body.querySelector("#elicit-emoji") as HTMLInputElement;
     const countIn = document.body.querySelector("#elicit-count") as HTMLInputElement;
 
     // Whitespace-only on required string and number fails
@@ -2378,16 +2582,32 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(elicitOut).toBeNull();
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("name");
 
-    nameIn.value = "alpha";
+    // Non-matching pattern string ("!x!") still succeeds because untrusted regex execution is dropped (#34 C-22),
+    // and single astral emoji "🙂" has code-point length 1 so maxLength: 1 passes.
+    nameIn.value = "!x!";
     nameIn.dispatchEvent(new Event("input", { bubbles: true }));
+    emojiIn.value = "🙂";
+    emojiIn.dispatchEvent(new Event("input", { bubbles: true }));
     accept.click();
     await Bun.sleep(5);
     expect(elicitOut).toBeNull();
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("count");
 
-    // Fill valid count, select numeric enum option 2 (value index 1 -> numeric 2)
+    // Checkscopes minItems fails cleanly until checked
     countIn.value = "5";
     countIn.dispatchEvent(new Event("input", { bubbles: true }));
+    accept.click();
+    await Bun.sleep(5);
+    expect(elicitOut).toBeNull();
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("scopes");
+
+    const scopeCheckboxes = Array.from(
+      document.body.querySelectorAll("#elicit-scopes input[type='checkbox']"),
+    ) as HTMLInputElement[];
+    expect(scopeCheckboxes.length).toBe(3);
+    scopeCheckboxes[1]!.checked = true;
+    scopeCheckboxes[1]!.dispatchEvent(new Event("change", { bubbles: true }));
+
     const tierSel = document.body.querySelector("#elicit-tier") as HTMLSelectElement;
     tierSel.selectedIndex = 1;
     tierSel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -2396,13 +2616,109 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(elicitOut).toEqual({
       action: "accept",
       content: {
-        name: "alpha",
+        name: "!x!",
+        emoji: "🙂",
+        scopes: ["write"],
         count: 5,
         tier: 2,
         tags: ["a"],
         meta: { ok: true },
         tokenConst: "fixed",
       },
+    });
+  });
+
+  test("#26: InteractionDialog select aligns filtered Enter index, blocks empty Enter, and renders params.keys buttons cleanly", async () => {
+    const resolved: unknown[] = [];
+    const [dlg, setDlg] = createSignal<import("../src/state/store").PendingDialog | undefined>({
+      kind: "select",
+      rpcId: 401,
+      params: {
+        select_id: "pick-keys",
+        title: "Model Picker",
+        items: [
+          { label: "Alpha", item_id: "a", value: "alpha" },
+          { label: "Beta", item_id: "b", value: "beta" },
+        ],
+        keys: [{ key: "ctrl+s", label: "This session only" }],
+      },
+      resolve: (res) => resolved.push(res),
+    });
+
+    mount(() => <InteractionDialog dialog={dlg()} />);
+    await Bun.sleep(10);
+
+    // Filter down to "Beta" -> Enter submits index 1 (NOT stale hidden index 0!)
+    const filterIn = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    filterIn.value = "Beta";
+    filterIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(5);
+
+    // Clicking a row when params.keys is non-empty highlights without auto-submitting
+    const betaBtn = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Beta"),
+    ) as HTMLButtonElement;
+    betaBtn.click();
+    expect(resolved.length).toBe(0);
+
+    // Footer renders primary "Select" button + explicit action key button ("This session only")
+    const sessionOnlyBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("This session only"),
+    ) as HTMLButtonElement;
+    expect(sessionOnlyBtn).toBeDefined();
+    sessionOnlyBtn.click();
+    expect(resolved.pop()).toMatchObject({
+      index: 1,
+      item_id: "b",
+      value: "beta",
+      key: "ctrl+s",
+      filter: "Beta",
+    });
+
+    // Global shortcut Ctrl+S keydown must NOT be hijacked by dialog
+    const ctrlS = new KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true, bubbles: true });
+    document.body.querySelector('[role="dialog"]')?.dispatchEvent(ctrlS);
+    expect(ctrlS.defaultPrevented).toBe(false);
+
+    // Filtering to zero matches disables key/confirm buttons and suppresses Enter
+    filterIn.value = "NoMatchXYZ";
+    filterIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(5);
+    expect(sessionOnlyBtn.disabled).toBe(true);
+    filterIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(resolved.length).toBe(0);
+
+    // Filter back to "Beta" and press Enter -> submits index 1
+    filterIn.value = "Beta";
+    filterIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(5);
+    filterIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(resolved.pop()).toMatchObject({ index: 1, item_id: "b", filter: "Beta" });
+
+    // Multi-select + keys passes selected_indices alongside active index + key
+    setDlg({
+      kind: "select",
+      rpcId: 402,
+      params: {
+        select_id: "pick-multi-keys",
+        multi: true,
+        items: [
+          { label: "One", checked: true },
+          { label: "Two" },
+        ],
+        keys: [{ key: "tab", label: "Parameters" }],
+      },
+      resolve: (res) => resolved.push(res),
+    });
+    await Bun.sleep(10);
+    const paramBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Parameters"),
+    ) as HTMLButtonElement;
+    paramBtn.click();
+    expect(resolved.pop()).toMatchObject({
+      index: 0,
+      selected_indices: [0],
+      key: "tab",
     });
   });
 

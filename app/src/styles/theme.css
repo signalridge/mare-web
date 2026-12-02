@@ -182,6 +182,7 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --ease-studio: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
   --ease-out-expo: cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -189,6 +190,10 @@
   * {
     box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  html {
+    font-size: 0.875rem;
   }
 
   html,
@@ -201,9 +206,13 @@
     background: var(--bg-app);
     color: var(--text);
     font-family: var(--font-sans);
-    font-size: var(--text-base);
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+  }
+
+  body,
+  #root {
+    font-size: 1rem;
   }
 
   button,
@@ -236,8 +245,8 @@
 
 .skip-link {
   position: fixed;
-  top: -56px;
-  left: 12px;
+  inset-inline-start: -9999px;
+  inset-block-start: 10px;
   z-index: 200;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
@@ -245,11 +254,13 @@
   color: var(--send-fg);
   font-weight: 600;
   font-size: var(--text-sm);
-  transition: top 130ms var(--ease-studio);
+  opacity: 0;
+  transition: opacity 150ms var(--ease-out);
 }
 
 .skip-link:focus {
-  top: 10px;
+  inset-inline-start: 12px;
+  opacity: 1;
 }
 
 .sr-only {
@@ -260,6 +271,7 @@
   margin: -1px;
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
 }
@@ -398,8 +410,9 @@
   padding-left: 30px;
 }
 
-.sidebar-search:focus {
-  outline: none;
+.sidebar-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
   border-color: var(--border-strong);
   background: var(--bg-app);
 }
@@ -412,10 +425,12 @@
   background: var(--bg-app);
 }
 
-.dialog-content .sidebar-search:focus,
-.approval-dock .sidebar-search:focus,
-.topbar .sidebar-search:focus,
-.timeline-search-bar .sidebar-search:focus {
+.dialog-content .sidebar-search:focus-visible,
+.approval-dock .sidebar-search:focus-visible,
+.topbar .sidebar-search:focus-visible,
+.timeline-search-bar .sidebar-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
   border-color: var(--accent);
 }
 
@@ -447,7 +462,14 @@
   flex-direction: column;
   gap: 3px;
   position: relative;
-  transition: background-color 130ms var(--ease-studio), border-color 130ms var(--ease-studio);
+  transition:
+    scale 150ms var(--ease-out),
+    background-color 130ms var(--ease-studio),
+    border-color 130ms var(--ease-studio);
+}
+
+.session-item:not(:disabled):active {
+  scale: 0.985;
 }
 
 .session-item.session-row {
@@ -774,10 +796,10 @@
   cursor: pointer;
   white-space: nowrap;
   transition:
+    scale 150ms var(--ease-out),
     background-color 130ms var(--ease-studio),
     border-color 130ms var(--ease-studio),
     color 130ms var(--ease-studio),
-    transform 130ms var(--ease-studio),
     opacity 130ms var(--ease-studio);
 }
 
@@ -786,8 +808,8 @@
   border-color: var(--border-strong);
 }
 
-.btn:active:not(:disabled) {
-  transform: translateY(0.5px);
+.btn:not(:disabled):active {
+  scale: 0.96;
 }
 
 .btn:disabled {
@@ -836,6 +858,38 @@
   background: var(--bg-active);
   border-color: var(--border-strong);
   color: var(--text);
+}
+
+.btn-icon-sm {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 4px;
+}
+
+/* Icon cross-fade stack (Copy -> Copied) */
+.icon-crossfade {
+  display: grid;
+  place-items: center;
+}
+
+.icon-crossfade-layer {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 300ms var(--ease-out), filter 300ms var(--ease-out), scale 300ms var(--ease-out);
+}
+
+.icon-crossfade-layer.shown {
+  scale: 1;
+  opacity: 1;
+  filter: blur(0px);
+}
+
+.icon-crossfade-layer.hidden-state {
+  scale: 0.25;
+  opacity: 0;
+  filter: blur(4px);
 }
 
 /* Connected Segmented Control (non-button ARIA tabs / radiogroup) */
@@ -945,6 +999,7 @@
   border: 1px solid color-mix(in srgb, var(--warning) 36%, transparent);
   background: var(--warning-bg);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -988,6 +1043,7 @@
   flex: 1;
   overflow-y: auto;
   padding: 20px 24px 28px;
+  scroll-padding-block-end: 56px;
 }
 
 .timeline-inner {
@@ -1309,6 +1365,14 @@
   background: var(--bg-hover);
 }
 
+.collapsible-chevron {
+  transition: transform 160ms var(--ease-out);
+}
+
+.collapsible-trigger[aria-expanded="true"] .collapsible-chevron {
+  transform: rotate(90deg);
+}
+
 .collapsible-trigger-left {
   display: flex;
   align-items: center;
@@ -1338,6 +1402,21 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: opacity 150ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+@starting-style {
+  .collapsible-body {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :root:not([data-reduce-motion="true"]) .collapsible-body {
+      transform: translateY(-4px);
+    }
+  }
 }
 
 .tool-section + .tool-section {
@@ -1600,7 +1679,14 @@
 @starting-style {
   .approval-dock {
     opacity: 0;
-    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :root:not([data-reduce-motion="true"]) .approval-dock {
+      transform: translateY(8px);
+    }
   }
 }
 
@@ -1914,13 +2000,21 @@
   overflow-y: auto;
   box-shadow: var(--elevated-shadow);
   z-index: 30;
-  transition: opacity 140ms var(--ease-studio), transform 140ms var(--ease-studio);
+  transform-origin: bottom center;
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
 }
 
 @starting-style {
   .slash-popup {
     opacity: 0;
-    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :root:not([data-reduce-motion="true"]) .slash-popup {
+      transform: translateY(4px);
+    }
   }
 }
 
@@ -2046,9 +2140,12 @@
 }
 
 .context-meter-fill {
+  display: block;
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   background: var(--accent);
-  transition: width 180ms var(--ease-studio);
+  transition: transform 220ms var(--ease-out);
 }
 
 /* Right Workbench Inspector */
@@ -2386,7 +2483,14 @@
 @starting-style {
   .dialog-content {
     opacity: 0.25;
-    transform: translateY(6px) scale(0.985);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :root:not([data-reduce-motion="true"]) .dialog-content {
+      transform: translateY(8px) scale(0.985);
+    }
   }
 }
 
@@ -2489,6 +2593,10 @@
   max-width: 360px;
 }
 
+.toast-stack:empty {
+  pointer-events: none;
+}
+
 .toast-item {
   padding: 10px 12px;
   border-radius: 8px;
@@ -2500,13 +2608,20 @@
   justify-content: space-between;
   gap: 8px;
   box-shadow: var(--elevated-shadow);
-  transition: opacity 140ms var(--ease-studio), transform 140ms var(--ease-studio);
+  transition: opacity 150ms var(--ease-out), transform 180ms var(--ease-out);
 }
 
 @starting-style {
   .toast-item {
     opacity: 0;
-    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :root:not([data-reduce-motion="true"]) .toast-item {
+      transform: translateY(-6px);
+    }
   }
 }
 
@@ -2547,7 +2662,7 @@
 .plugin-status-seg {
   display: inline-flex;
   align-items: center;
-  max-width: 280px;
+  max-width: min(280px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   padding: 0 4px;
@@ -2601,7 +2716,14 @@
 @starting-style {
   .overlay-panel {
     opacity: 0.25;
-    transform: translateY(6px) scale(0.985);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :root:not([data-reduce-motion="true"]) .overlay-panel {
+      transform: translateY(8px) scale(0.985);
+    }
   }
 }
 
@@ -2666,9 +2788,11 @@
 }
 
 .todo-progress-fill {
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   background: var(--accent);
-  transition: width 180ms var(--ease-studio);
+  transition: transform 220ms var(--ease-out);
 }
 
 /* Terminal & File Tool Frames */
@@ -2809,6 +2933,7 @@
 }
 
 .overlay-title {
+  margin: 0;
   font-weight: 600;
   font-size: var(--text-base);
 }
@@ -2897,6 +3022,7 @@
     pointer-events: auto;
   }
   .btn,
+  .btn-icon-sm,
   .icon-btn,
   .composer-icon-btn,
   .status-trigger-btn {
@@ -2935,8 +3061,9 @@
   transition: border-color 130ms var(--ease-studio), background-color 130ms var(--ease-studio);
 }
 
-.input:focus {
-  outline: none;
+.input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
   border-color: var(--border-strong);
 }
 
@@ -3560,11 +3687,11 @@
     z-index: 45;
     width: min(86vw, 310px);
     box-shadow: var(--elevated-shadow);
-    transition: transform 160ms var(--ease-studio);
+    transition: opacity 160ms var(--ease-out);
   }
   .sidebar.collapsed {
     display: flex;
-    transform: translateX(-104%);
+    opacity: 0;
     pointer-events: none;
     visibility: hidden;
   }
@@ -3579,11 +3706,11 @@
     z-index: 45;
     width: min(92vw, 360px);
     box-shadow: var(--elevated-shadow);
-    transition: transform 160ms var(--ease-studio);
+    transition: opacity 160ms var(--ease-out);
   }
   .inspector-pane.collapsed {
     display: flex;
-    transform: translateX(104%);
+    opacity: 0;
     pointer-events: none;
     visibility: hidden;
   }
@@ -3661,6 +3788,7 @@
     margin-left: auto;
   }
   .btn,
+  .btn-icon-sm,
   .icon-btn,
   .composer-icon-btn,
   .status-trigger-btn {
@@ -3713,6 +3841,21 @@
   }
 }
 
+@media (max-width: 760px) and (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"]) .sidebar {
+    transition: transform 240ms var(--ease-out), opacity 160ms var(--ease-out);
+  }
+  :root:not([data-reduce-motion="true"]) .sidebar.collapsed {
+    transform: translateX(-104%);
+  }
+  :root:not([data-reduce-motion="true"]) .inspector-pane {
+    transition: transform 240ms var(--ease-out), opacity 160ms var(--ease-out);
+  }
+  :root:not([data-reduce-motion="true"]) .inspector-pane.collapsed {
+    transform: translateX(104%);
+  }
+}
+
 @media (max-width: 480px) {
   .conn-status-label {
     display: none;
@@ -3723,14 +3866,35 @@
 }
 }
 
-/* Honor OS prefers-reduced-motion AND mare's reduce_motion option */
+/* Honor OS prefers-reduced-motion AND mare's reduce_motion option:
+   disable non-essential movement/blur/pulsing while keeping crisp opacity fades & brief press scale. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .status-dot.dot-running,
+  .status-dot.dot-connecting,
+  .status-dot.dot-reconnecting,
+  .status-dot.dot-pending {
+    animation: none !important;
+  }
+  .collapsible-chevron,
+  .dialog-content,
+  .overlay-panel,
+  .approval-dock,
+  .slash-popup,
+  .toast-item,
+  .collapsible-body {
+    transition-property: opacity, background-color, border-color, color, scale !important;
+  }
+  .icon-crossfade-layer {
+    scale: 1 !important;
+    filter: blur(0px) !important;
+    transition: opacity 150ms var(--ease-out) !important;
   }
   ::view-transition-group(*),
   ::view-transition-old(*),
@@ -3744,11 +3908,54 @@
 :root[data-reduce-motion="true"] *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-reduce-motion="true"] .status-dot.dot-running,
+:root[data-reduce-motion="true"] .status-dot.dot-connecting,
+:root[data-reduce-motion="true"] .status-dot.dot-reconnecting,
+:root[data-reduce-motion="true"] .status-dot.dot-pending {
+  animation: none !important;
+}
+
+:root[data-reduce-motion="true"] .collapsible-chevron,
+:root[data-reduce-motion="true"] .dialog-content,
+:root[data-reduce-motion="true"] .overlay-panel,
+:root[data-reduce-motion="true"] .approval-dock,
+:root[data-reduce-motion="true"] .slash-popup,
+:root[data-reduce-motion="true"] .toast-item,
+:root[data-reduce-motion="true"] .collapsible-body {
+  transition-property: opacity, background-color, border-color, color, scale !important;
+}
+
+:root[data-reduce-motion="true"] .icon-crossfade-layer {
+  scale: 1 !important;
+  filter: blur(0px) !important;
+  transition: opacity 150ms var(--ease-out) !important;
 }
 
 :root[data-reduce-motion="true"]::view-transition-group(*),
 :root[data-reduce-motion="true"]::view-transition-old(*),
 :root[data-reduce-motion="true"]::view-transition-new(*) {
   animation-duration: 0.01ms !important;
+}
+
+/* Preserve visible focus rings & active states in Windows High Contrast (forced-colors) */
+@media (forced-colors: active) {
+  :focus-visible,
+  .sidebar-search:focus-visible,
+  .input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .composer-box:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .session-item.active {
+    outline: 2px solid Highlight;
+  }
+  .btn-primary {
+    border: 1px solid ButtonText;
+  }
 }

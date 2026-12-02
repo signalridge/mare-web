@@ -59,12 +59,41 @@ export function CommandPalette(props: CommandPaletteProps) {
     const list = filtered();
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (list.length > 0) setSelectedIdx((i) => (i + 1) % list.length);
+      if (list.length > 0) {
+        const next = (selectedIdx() + 1) % list.length;
+        setSelectedIdx(next);
+        queueMicrotask(() => {
+          document.getElementById(`cmd-palette-opt-${next}`)?.scrollIntoView?.({ block: "nearest" });
+        });
+      }
       return;
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (list.length > 0) setSelectedIdx((i) => (i - 1 + list.length) % list.length);
+      if (list.length > 0) {
+        const next = (selectedIdx() - 1 + list.length) % list.length;
+        setSelectedIdx(next);
+        queueMicrotask(() => {
+          document.getElementById(`cmd-palette-opt-${next}`)?.scrollIntoView?.({ block: "nearest" });
+        });
+      }
+      return;
+    }
+    if (e.key === "Home" && list.length > 0) {
+      e.preventDefault();
+      setSelectedIdx(0);
+      queueMicrotask(() => {
+        document.getElementById("cmd-palette-opt-0")?.scrollIntoView?.({ block: "nearest" });
+      });
+      return;
+    }
+    if (e.key === "End" && list.length > 0) {
+      e.preventDefault();
+      const next = list.length - 1;
+      setSelectedIdx(next);
+      queueMicrotask(() => {
+        document.getElementById(`cmd-palette-opt-${next}`)?.scrollIntoView?.({ block: "nearest" });
+      });
       return;
     }
     if (e.key === "Enter") {
@@ -91,10 +120,11 @@ export function CommandPalette(props: CommandPaletteProps) {
         <Button
           variant="ghost"
           size="sm"
+          class="btn-icon-sm"
           aria-label="Close command palette"
           onClick={props.onClose}
         >
-          <X size={14} />
+          <X size={14} aria-hidden="true" />
         </Button>
       </AppDialogHeader>
       <div class="cmd-palette-search-row">
@@ -102,7 +132,12 @@ export function CommandPalette(props: CommandPaletteProps) {
           ref={inputRef}
           type="text"
           class="sidebar-search"
+          role="combobox"
           aria-label="Filter commands, actions, shortcuts, and sessions"
+          aria-autocomplete="list"
+          aria-expanded={filtered().length > 0}
+          aria-controls="cmd-palette-listbox"
+          aria-activedescendant={filtered().length > 0 ? `cmd-palette-opt-${selectedIdx()}` : undefined}
           placeholder="Type a command, action, shortcut, or session…"
           value={query()}
           onInput={(e) => {
@@ -111,7 +146,7 @@ export function CommandPalette(props: CommandPaletteProps) {
           }}
         />
       </div>
-      <AppDialogBody class="cmd-palette-list" aria-label="Palette results">
+      <AppDialogBody class="cmd-palette-list">
         <Show
           when={filtered().length > 0}
           fallback={
@@ -120,10 +155,11 @@ export function CommandPalette(props: CommandPaletteProps) {
             </div>
           }
         >
-          <div role="listbox" aria-label="Palette results" class="flex flex-col gap-0.5">
+          <div id="cmd-palette-listbox" role="listbox" aria-label="Palette results" class="flex flex-col gap-0.5">
             <For each={filtered()}>
               {(item, idx) => (
                 <button
+                  id={`cmd-palette-opt-${idx()}`}
                   type="button"
                   role="option"
                   aria-selected={selectedIdx() === idx()}

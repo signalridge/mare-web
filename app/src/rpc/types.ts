@@ -219,6 +219,7 @@ export interface SnapshotNotification {
   baseline_id?: string | null;
   retained: {
     state?: string;
+    leaf_entry_id?: string | null;
     queue?: { steer?: QueuedInput[]; follow_up?: QueuedInput[] };
     active_turn?: { turn_id?: string } | null;
     active_items?: BaselineActiveItem[];
@@ -348,7 +349,21 @@ export interface PermissionProfile {
   network?: boolean | string[] | null;
 }
 
+export interface ApprovalOrigin {
+  subagent_id?: string | null;
+  agent_id?: string | null;
+  name?: string | null;
+  label?: string | null;
+  task?: string | null;
+  run_id?: string | null;
+  phase?: string | null;
+  parent_session_id?: string | null;
+  parent_session_epoch?: string | null;
+}
+
 export interface ApprovalRequestParams {
+  session_id?: string | null;
+  turn_id?: string | null;
   kind: "tool" | "network" | string;
   approval_id?: string | null;
   call_id?: string | null;
@@ -356,6 +371,7 @@ export interface ApprovalRequestParams {
   tool?: string | null;
   arguments?: unknown;
   command?: string | null;
+  command_argv?: string[] | null;
   diff?: string | null;
   host?: string | null;
   cwd: string;
@@ -365,6 +381,7 @@ export interface ApprovalRequestParams {
   proposed_amendment?: unknown;
   requested_permissions?: PermissionProfile | null;
   scope?: "turn" | "session" | null;
+  origin?: ApprovalOrigin | null;
 }
 
 export interface ApprovalRequestResult {
@@ -882,6 +899,7 @@ export type PanelTarget =
 export interface PanelServiceRequirement {
   service: string;
   methods?: string[];
+  optional_methods?: string[];
   capabilities?: string[];
 }
 

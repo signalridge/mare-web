@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import {
   applyThemeToDocument,
   buildThemeStylesheet,
+  countDiffLines,
+  formatDurationMs,
   hexToOklch,
+  Markdown,
   MareThemeProvider,
   NodeView,
   resolveThemeAppearance,
+  resolveWireStyle,
   type ThemeSnapshot,
   type WireNode,
 } from "../src/index";
@@ -197,6 +202,8 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
       ],
     } as WireNode);
     expect(checklistRoot.querySelector('[data-node-type="checklist"]')?.textContent).toContain("Done task");
+    expect(checklistRoot.querySelector('[data-node-type="checklist"]')?.textContent).toContain("Completed:");
+    expect(checklistRoot.querySelector('[data-node-type="checklist"]')?.textContent).toContain("In progress:");
     expect(checklistRoot.textContent).not.toContain("[unsupported node");
 
     const mdRoot = mountNode({
@@ -230,8 +237,7 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(partialCss).not.toMatch(/--text-dim:[^;]*transparent/);
   });
 
-  test("parseUnifiedDiff treats header prefixes as file headers only before @@ hunks", async () => {
-    const { countDiffLines } = await import("../src/DiffView");
+  test("parseUnifiedDiff treats header prefixes as file headers only before @@ hunks", () => {
     const hrPatch = [
       "--- a/notes.md",
       "+++ b/notes.md",
@@ -251,8 +257,7 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(deleted.length).toBe(2);
   });
 
-  test("binds reverse styles, Block borders, and node-renderer.css Strictly to CSS theme tokens (#20)", async () => {
-    const { resolveWireStyle } = await import("../src/style");
+  test("binds reverse styles, Block borders, and node-renderer.css Strictly to CSS theme tokens (#20)", () => {
     const rev = resolveWireStyle({ reverse: true });
     expect(rev.style?.color).toBe("var(--mare-bg, var(--bg-app))");
     expect(rev.style?.["background-color"]).toBe("var(--mare-fg, var(--text, currentColor))");
@@ -271,5 +276,167 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     const blockEl = mountNode({ type: "block", child: "hello" }).querySelector(".mare-node-block") as HTMLElement | null;
     expect(blockEl).not.toBeNull();
     expect(blockEl!.getAttribute("style") ?? "").not.toContain("#283142");
+  });
+
+  test("exposes aria-expanded on ClipView toggle and role='region' on DiffView lines", async () => {
+    const f = goldenNodes as Record<string, WireNode>;
+    const clipRoot = mountNode(f.clip!);
+    const toggle = clipRoot.querySelector(".mare-node-clip-toggle") as HTMLButtonElement;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    toggle.click();
+    await Bun.sleep(5);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    const diffRoot = mountNode(f.diff_unified!);
+    const diffLines = diffRoot.querySelector(".diff-lines") as HTMLElement;
+    expect(diffLines.getAttribute("role")).toBe("region");
+    expect(diffLines.getAttribute("tabindex")).toBe("0");
+  });
+
+  test("#31: renders non-lines clipped container expansion, host omitted notice, bare arrays, list span rows, and elapsed nodes", async () => {
+    // Height-clipped non-lines container + host-omitted notice
+    const mdClipRoot = mountNode({
+      type: "clip",
+      max: 2,
+      omitted: 12,
+      child: { type: "markdown", text: "Line 1\n\nLine 2\n\nLine 3\n\nLine 4" },
+    });
+    const expandBtn = mdClipRoot.querySelector(".mare-node-clip-toggle") as HTMLButtonElement | null;
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(mdClipRoot.querySelector(".mare-node-clip-omitted")?.textContent).toContain("12 output lines omitted");
+    expect(mdClipRoot.querySelector(".mare-node-clip-box")?.classList.contains("expanded")).toBe(false);
+    expandBtn!.click();
+    await Bun.sleep(5);
+    expect(expandBtn!.getAttribute("aria-expanded")).toBe("true");
+    expect(mdClipRoot.querySelector(".mare-node-clip-box")?.classList.contains("expanded")).toBe(true);
+
+    // Host-omitted lines only (nothing clipped locally -> no expand button pretending to expand absent lines)
+    const omittedOnlyRoot = mountNode({
+      type: "clip",
+      max: 5,
+      omitted: 1,
+      child: { type: "lines", items: ["only line"] },
+    });
+    expect(omittedOnlyRoot.querySelector(".mare-node-clip-toggle")).toBeNull();
+    expect(omittedOnlyRoot.querySelector(".mare-node-clip-omitted")?.textContent).toContain("1 output line omitted");
+
+    // Bare untyped node arrays render as vertical lines, and List items accept horizontal span arrays
+    const bareArrayRoot = mountNode([
+      { type: "span", text: "First node" },
+      "Second node",
+    ] as unknown as WireNode);
+    expect(bareArrayRoot.textContent).not.toContain("[unsupported node");
+    expect(bareArrayRoot.textContent).toContain("First node");
+    expect(bareArrayRoot.textContent).toContain("Second node");
+
+    const listSpanRoot = mountNode({
+      type: "list",
+      selected: 1,
+      items: [
+        [{ text: "left ", style: "MareAccent" }, "right"],
+        "plain item",
+      ],
+    } as WireNode);
+    expect(listSpanRoot.textContent).not.toContain("[unsupported node");
+    const firstRow = listSpanRoot.querySelector(".mare-node-list-item");
+    expect(firstRow?.querySelector(".hl-MareAccent")?.textContent).toBe("left ");
+    expect(firstRow?.textContent).toBe("left right");
+
+    // Elapsed formatting + wire node (static & running)
+    expect(formatDurationMs(42_000)).toBe("42s");
+    expect(formatDurationMs(184_000)).toBe("3m04s");
+    expect(formatDurationMs(3_900_000)).toBe("1h05m");
+
+    const elapsedStopped = mountNode({ type: "elapsed", ms: 42_000, running: false });
+    expect(elapsedStopped.querySelector('[data-node-type="elapsed"]')?.textContent).toBe("42s");
+    expect(elapsedStopped.textContent).not.toContain("[unsupported node");
+
+    const elapsedRunning = mountNode({ type: "elapsed", ms: 900, running: true });
+    expect(elapsedRunning.querySelector('[data-node-type="elapsed"]')?.textContent).toBe("0s");
+    await Bun.sleep(350);
+    expect(["0s", "1s", "2s"]).toContain(
+      elapsedRunning.querySelector('[data-node-type="elapsed"]')?.textContent ?? "",
+    );
+  });
+
+  test("#27: preserves completed block DOM/focus during streaming Markdown, updates ref links, and passes nested renderers without offset collisions", async () => {
+    const [text, setText] = createSignal(
+      "# Fixed\n\nCompleted intro.\n\n```ts\nconst x = 1;\n```\n\n[guide][ref]\n\nTail",
+    );
+    const [streaming, setStreaming] = createSignal(true);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    cleanupFns.push(
+      render(() => <Markdown text={text()} streaming={streaming()} />, root),
+    );
+
+    const headingEl = root.querySelector("h1");
+    const codeCardEl = root.querySelector('[data-component="code-block"]');
+    const copyBtn = codeCardEl?.querySelector("button") as HTMLButtonElement | null;
+    expect(headingEl).not.toBeNull();
+    expect(codeCardEl).not.toBeNull();
+    expect(copyBtn).not.toBeNull();
+    copyBtn!.focus();
+    expect(document.activeElement).toBe(copyBtn);
+
+    // Stream past the 80ms throttle window; completed blocks + Copy focus stay identical
+    for (let i = 0; i < 4; i += 1) {
+      await Bun.sleep(90);
+      setText(`${text()}${i}`);
+    }
+    expect(root.querySelector("h1")).toBe(headingEl);
+    expect(root.querySelector('[data-component="code-block"]')).toBe(codeCardEl);
+    expect(document.activeElement).toBe(copyBtn);
+
+    // Late reference link resolution updates paragraph AST even though raw "[guide][ref]" stayed same
+    expect(root.querySelector('a[href="https://example.com/guide"]')).toBeNull();
+    setStreaming(false);
+    setText(`${text()}\n\n[ref]: https://example.com/guide`);
+    expect(root.querySelector('a[href="https://example.com/guide"]')?.textContent).toBe("guide");
+    expect(root.querySelector("h1")).toBe(headingEl);
+
+    // Nested blockquote/list forward custom renderCodeBlock and guard root presentedBlocks offset collisions
+    const nestedSource = [
+      "```root",
+      "top",
+      "```",
+      "",
+      "> ~~~mermaid",
+      "> graph TD;",
+      "> ~~~",
+      "",
+      "- item",
+      "  ~~~mermaid",
+      "  sequenceDiagram",
+      "  ~~~",
+    ].join("\n");
+    const customHits: string[] = [];
+    const nestedRoot = document.createElement("div");
+    document.body.appendChild(nestedRoot);
+    cleanupFns.push(
+      render(
+        () => (
+          <Markdown
+            text={nestedSource}
+            presentedBlocks={[{ start: 0, end: 18, node: { type: "span", text: "TOP-PRESENTED" } }]}
+            renderNode={(n) => <NodeView node={n} />}
+            renderCodeBlock={(code, lang) => {
+              if (lang === "mermaid") {
+                customHits.push(code.trim());
+                return <div data-custom-mermaid={code.trim()} />;
+              }
+              return undefined;
+            }}
+          />
+        ),
+        nestedRoot,
+      ),
+    );
+    expect(nestedRoot.querySelectorAll('[data-component="presented-block"]').length).toBe(1);
+    expect(nestedRoot.textContent).toContain("TOP-PRESENTED");
+    expect(nestedRoot.querySelectorAll("blockquote [data-custom-mermaid]").length).toBe(1);
+    expect(nestedRoot.querySelectorAll("li [data-custom-mermaid]").length).toBe(1);
+    expect(customHits).toEqual(["graph TD;", "sequenceDiagram"]);
   });
 });

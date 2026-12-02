@@ -6,7 +6,6 @@ import {
   MARE_PANEL_PROTOCOL,
   MARE_PANEL_VERSION,
   PanelSdkError,
-  connectPanelClient,
   createPanelHostBridge,
   extractAndClearPanelBootstrap,
   mountMarePanel,
@@ -16,7 +15,6 @@ import {
 } from "../src";
 import { buildCiFixturePanelDist } from "../fixtures/ci-panel/build";
 import { renderFixturePanel } from "../fixtures/ci-panel/src/main";
-import { verifyWebBuildManifest } from "../../../scripts/gen-web-build-manifest";
 
 const ORIGIN = "https://mare.local:7432";
 const bridgesToCleanup: PanelHostBridge[] = [];
@@ -1058,33 +1056,26 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     } as unknown as Window;
 
     await expect(
-      connectPanelClient({ windowObj: mockWin, handshakeTimeoutMs: 20 }),
+      mountMarePanel(() => {}, { windowObj: mockWin, handshakeTimeoutMs: 20 }),
     ).rejects.toMatchObject({ code: "handshake_timeout" });
     expect(mockLoc.hash).toBe("");
     capturedPort?.close();
+
+    // #34 C-35: connectPanelClient must stay internal across both "." and "./client" entry points
+    const rootMod = await import("../src");
+    const clientMod = await import("../src/client");
+    expect((rootMod as Record<string, unknown>).connectPanelClient).toBeUndefined();
+    expect((clientMod as Record<string, unknown>).connectPanelClient).toBeUndefined();
   });
 
-  test("CI fixture panel builds self-contained HTML, verifies web-build.json, and exercises mount/call/theme/focus/dispose", async () => {
+  test("CI fixture panel builds self-contained HTML and exercises mount/call/theme/focus/dispose", async () => {
     const tmpBase = process.env.TMPDIR || tmpdir();
     const tmpRoot = mkdtempSync(join(tmpBase, "ci-fixture-panel-"));
     try {
       const distDir = join(tmpRoot, "dist");
-      const manifestPath = join(tmpRoot, "web-build.json");
-      const built = await buildCiFixturePanelDist({
-        outDir: distDir,
-        manifestPath,
-        sourceCommit: "a".repeat(40),
-        releaseTag: "v0.1.0",
-      });
+      const built = await buildCiFixturePanelDist({ outDir: distDir });
       expect(built.html).toContain("<script>");
       expect(built.html).not.toContain('type="module"');
-      const verified = verifyWebBuildManifest({
-        distDir,
-        manifestPath,
-        expectedPlugin: "ci-fixture-panel",
-      });
-      expect(verified.dist_digest).toBe(built.manifest.dist_digest);
-      expect(verified.files.map((f) => f.path)).toEqual(["panels/ci-fixture.html"]);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -1354,6 +1345,51 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
       caught = err;
     }
     expect(caught).toMatchObject({ code: "response_too_large" });
+    mounted.dispose();
+  });
+
+  test("client settles pending call with error_too_large when host error exceeds maxMessageBytes (#34)", async () => {
+    const container = createContainer();
+    const bridge = createPanelHostBridge({
+      container,
+      entryUrl: "/panels/oversized-error.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      maxMessageBytes: 1024,
+      binding: {
+        scope: "host",
+        plugin: "error-size-test",
+        panel_id: "main",
+        instance_id: "inst-err-size",
+        mount_generation: "mg-err-size",
+      },
+      methods: ["status.get"],
+      onCall: async () => {
+        throw new PanelSdkError("diagnostic_huge", "e".repeat(2048));
+      },
+    });
+    bridgesToCleanup.push(bridge);
+
+    const fakeChild = createFakeChildWindow(bridge.iframe);
+    const mounted = await mountMarePanel(
+      () => {},
+      { windowObj: fakeChild as unknown as Window },
+    );
+    await bridge.ready;
+
+    let caught: unknown = null;
+    try {
+      await Promise.race([
+        mounted.context.call("status.get", {}),
+        Bun.sleep(500).then(() => {
+          throw new Error("timed out pending on oversized host error");
+        }),
+      ]);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toMatchObject({ code: "error_too_large" });
     mounted.dispose();
   });
 });

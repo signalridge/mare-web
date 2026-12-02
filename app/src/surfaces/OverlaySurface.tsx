@@ -1,6 +1,6 @@
 import { Dialog } from "@kobalte/core/dialog";
 import { X } from "lucide-solid";
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import { Button } from "../components/ui/button";
 import type { KeymapActionInfo, KeymapSnapshot, UiOverlayParams } from "../rpc/types";
@@ -20,7 +20,9 @@ export interface OverlaySurfaceProps {
 export function OverlaySurface(props: OverlaySurfaceProps) {
   const active = () =>
     props.overlay && props.overlay.open && props.overlay.node != null ? props.overlay : null;
+  const isOpen = createMemo(() => Boolean(active()));
   const [keymap, setKeymap] = createSignal<KeymapSnapshot | null>(null);
+  const titleId = createUniqueId();
   let panelRef: HTMLDivElement | undefined;
   let prevPendingApproval = Boolean(props.hasPendingApproval);
 
@@ -93,12 +95,9 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
   });
 
   createEffect(() => {
-    const ov = active();
-    void props.keymapRevision;
-    if (!ov) {
-      setKeymap(null);
-      return;
-    }
+    if (!isOpen()) return;
+    const previousFocused =
+      typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
     const onDocKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || props.hasPendingApproval || isApprovalEventTarget(e.target)) return;
       if (panelRef && e.target instanceof Node && panelRef.contains(e.target)) return;
@@ -106,9 +105,19 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
       handleKeyDown(e);
     };
     document.addEventListener("keydown", onDocKeyDown);
-    if (!ov.context || !props.onGetKeymap) {
+    onCleanup(() => {
+      document.removeEventListener("keydown", onDocKeyDown);
+      if (!props.hasPendingApproval && previousFocused && previousFocused.isConnected) {
+        queueMicrotask(() => previousFocused.focus());
+      }
+    });
+  });
+
+  createEffect(() => {
+    const ov = active();
+    void props.keymapRevision;
+    if (!ov?.context || !props.onGetKeymap) {
       setKeymap(null);
-      onCleanup(() => document.removeEventListener("keydown", onDocKeyDown));
       return;
     }
     let cancelled = false;
@@ -117,7 +126,6 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     });
     onCleanup(() => {
       cancelled = true;
-      document.removeEventListener("keydown", onDocKeyDown);
     });
   });
 
@@ -172,7 +180,37 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     ) {
       return;
     }
-    if (e.key === "Tab") return;
+    if (e.key === "Tab") {
+      const boundTab = Boolean(
+        ov.context &&
+          keymap()?.bindings?.some(
+            (b) => b.context === ov.context && (b.key === "tab" || b.key === "shift+tab"),
+          ),
+      );
+      if (!boundTab && panelRef) {
+        const focusables = Array.from(
+          panelRef.querySelectorAll<HTMLElement>(
+            'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true");
+        if (focusables.length > 0) {
+          e.preventDefault();
+          const curIdx = focusables.indexOf(document.activeElement as HTMLElement);
+          const nextIdx = e.shiftKey
+            ? curIdx <= 0
+              ? focusables.length - 1
+              : curIdx - 1
+            : curIdx === -1 || curIdx >= focusables.length - 1
+              ? 0
+              : curIdx + 1;
+          focusables[nextIdx]?.focus();
+        } else {
+          e.preventDefault();
+        }
+        return;
+      }
+      return;
+    }
     if (
       (e.key === "Enter" || e.key === " ") &&
       e.target instanceof HTMLElement &&
@@ -212,17 +250,18 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     <>
       <div class="overlay-header">
         {useDialogTitle ? (
-          <Dialog.Title class="overlay-title">{ov.title || "Overlay"}</Dialog.Title>
+          <Dialog.Title id={titleId} class="overlay-title">{ov.title || "Overlay"}</Dialog.Title>
         ) : (
-          <h2 class="overlay-title">{ov.title || "Overlay"}</h2>
+          <h2 id={titleId} class="overlay-title">{ov.title || "Overlay"}</h2>
         )}
         <Button
           variant="ghost"
           size="sm"
+          class="btn-icon-sm"
           aria-label="Close overlay"
           onClick={props.onClose}
         >
-          <X size={14} />
+          <X size={14} aria-hidden="true" />
         </Button>
       </div>
       <div class="overlay-body">
@@ -268,6 +307,8 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
               <div
                 ref={panelRef}
                 role="dialog"
+                aria-modal="true"
+                aria-labelledby={titleId}
                 tabIndex={-1}
                 class="overlay-panel"
                 style={{ "pointer-events": "auto" }}
@@ -303,6 +344,7 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
                   style={{ "pointer-events": "auto" }}
                   data-component="overlay-surface"
                   aria-modal={!props.hasPendingApproval ? "true" : undefined}
+                  aria-labelledby={titleId}
                   onOpenAutoFocus={(e) => {
                     if (props.hasPendingApproval) {
                       e.preventDefault();

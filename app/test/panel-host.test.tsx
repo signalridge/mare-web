@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createSignal } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { render } from "solid-js/web";
-import { mountMarePanel, type MountedMarePanel, type SanitizedThemeSnapshot } from "@mare-web/panel-sdk/client";
+import { mountMarePanel, type MountedMarePanel, type SanitizedThemeSnapshot } from "@mare-web/panel-sdk";
 import type { ThemeSnapshot } from "@mare-web/node-renderer";
 import { App } from "../src/App";
 import { InspectorPane } from "../src/components/InspectorPane";
-import { resolvePanelProvenance } from "../src/components/panel-helpers";
+import { hasPanelMethod, resolvePanelAllowedMethods, resolvePanelProvenance } from "../src/lib/panel-helpers";
 import { PanelHost } from "../src/components/PanelHost";
 import { PanelIcon } from "../src/components/PanelProvenance";
 import type { WebSocketLike } from "../src/rpc/client";
@@ -2341,6 +2341,291 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
     expect(store.sessionPanels().map((p) => `${p.plugin}:${p.panel_id}`)).toEqual([
       "epoch-panel:main",
     ]);
+
+    store.stop();
+  });
+
+  test("#25: scopes services.list descriptors per target session/epoch, falls back cleanly on legacy hosts, and removes webserver.call_panel", async () => {
+    let ws!: MockSocket;
+    let holdS1StaleServicesReply: (() => void) | null = null;
+    const servicesListCalls: Array<Record<string, unknown> | undefined> = [];
+    const calledRpcs: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.2.0" },
+              capabilities: {
+                methods: ["services.list", "webserver.list_panels", "schedule.toggle_durable"],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            });
+          } else if (msg.method === "session.list") {
+            reply({
+              data: [
+                { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+                { session_id: "s2", session_epoch: "ep2", cwd: "/repo", loaded: false, created_at_ms: 2, updated_at_ms: 2 },
+              ],
+            });
+          } else if (msg.method === "session.load") {
+            const sid = msg.params?.session_id;
+            reply({
+              session_id: sid,
+              session_epoch: sid === "s2" ? "ep2" : "ep1",
+              cwd: "/repo",
+              loaded: true,
+              created_at_ms: 1,
+              updated_at_ms: 1,
+            });
+          } else if (msg.method === "ui.attach") {
+            reply({ session_id: msg.params?.session_id, session_epoch: "ep1", responder: true, takeover: [], snapshot: {} });
+          } else if (msg.method === "events.subscribe") {
+            const sid = msg.params?.session_id;
+            reply({ mode: "live", session_epoch: sid === "s2" ? "ep2" : "ep1", seq: 1 });
+          } else if (msg.method === "services.list") {
+            servicesListCalls.push(msg.params);
+            const targetSid = msg.params?.session_id;
+            if (targetSid === "s1" && !holdS1StaleServicesReply) {
+              // First s1 fetch stays in flight to ensure cross-session switch discards late reply, OR let subsequent call finish cleanly
+              holdS1StaleServicesReply = () =>
+                reply({
+                  data: [
+                    {
+                      name: "schedule",
+                      methods: { toggle_durable: { scope: "host", parameters: { type: "object", properties: {} } } },
+                    },
+                  ],
+                });
+              return;
+            }
+            if (targetSid === "s2") {
+              // Simulate legacy Core rejecting session_id on services.list -> retry `{}` fallback!
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32602, message: "unexpected parameter session_id", data: { code: "invalid_arguments" } },
+              });
+              return;
+            }
+            reply({
+              data: [
+                {
+                  name: "schedule",
+                  methods: {
+                    toggle_durable: {
+                      scope: "session",
+                      parameters: {
+                        type: "object",
+                        properties: { session_id: { type: "string" }, expected_epoch: { type: "string" } },
+                      },
+                    },
+                  },
+                },
+              ],
+            });
+          } else if (msg.method === "webserver.list_panels") {
+            const sid = msg.params?.session_id ?? "s1";
+            reply({
+              data: [
+                makePanel({
+                  plugin: "sched-ui",
+                  panel_id: "main",
+                  slot: "main",
+                  scope: "session",
+                  mount_generation: undefined,
+                  asset_epoch: `ep-${sid}`,
+                  methods: ["schedule.toggle_durable"],
+                }),
+              ],
+            });
+          } else if (msg.method === "schedule.toggle_durable") {
+            calledRpcs.push({ method: msg.method, params: msg.params });
+            reply({ ok: true });
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(20);
+
+    // s1 requested services.list with `{ session_id: "s1" }`, held in flight
+    expect(servicesListCalls.some((p) => p?.session_id === "s1")).toBe(true);
+
+    // Switch to s2; s2's services.list rejects `{ session_id: "s2" }` with invalid_arguments and transparently falls back to `{}`
+    await store.switchSession("s2");
+    await Bun.sleep(25);
+    expect(servicesListCalls.some((p) => p?.session_id === "s2")).toBe(true);
+    expect(servicesListCalls.some((p) => Object.keys(p ?? {}).length === 0)).toBe(true);
+
+    // Release s1's stale reply saying scope="host"; it must be rejected for s2 so s2 still routes as session_and_epoch!
+    holdS1StaleServicesReply!();
+    await Bun.sleep(15);
+
+    const p2 = store.sessionPanels()[0]!;
+    const o2 = await store.openPanel(p2);
+    await store.callPanelMethod(
+      o2.instance_id,
+      "schedule.toggle_durable",
+      { id: "job-1" },
+      {
+        signal: new AbortController().signal,
+        instanceId: o2.instance_id,
+        connectionGeneration: store.connectionGeneration(),
+        viewGeneration: 0,
+        mountGeneration: "ep-s2",
+        binding: {
+          scope: "session",
+          plugin: p2.plugin,
+          panel_id: p2.panel_id,
+          instance_id: o2.instance_id,
+          mount_generation: "ep-s2",
+          session_id: "s2",
+          session_epoch: "ep2",
+        },
+      },
+      p2,
+    );
+
+    expect(calledRpcs.at(-1)).toEqual({
+      method: "schedule.toggle_durable",
+      params: { id: "job-1", session_id: "s2", expected_epoch: "ep2" },
+    });
+    expect(ws.sent.some((m) => m.method === "webserver.call_panel")).toBe(false);
+
+    store.stop();
+  });
+
+  test("#35: consumes Core-authorized panel.methods subset (never optional_methods) and remounts PanelHost on permission/changed", async () => {
+    const readOnlyPanel = makePanel({
+      plugin: "tasks-ui",
+      panel_id: "dock",
+      scope: "session",
+      requires_services: [
+        { service: "tasks", methods: ["list"], optional_methods: ["cancel", "clear"] },
+      ],
+      methods: ["tasks.list"],
+    });
+    expect(resolvePanelAllowedMethods(readOnlyPanel)).toEqual(["tasks.list"]);
+    expect(hasPanelMethod(readOnlyPanel, "tasks.list")).toBe(true);
+    expect(hasPanelMethod(readOnlyPanel, "tasks.cancel")).toBe(false);
+
+    const emptyAuthorizedPanel = makePanel({
+      ...readOnlyPanel,
+      methods: [],
+    });
+    expect(resolvePanelAllowedMethods(emptyAuthorizedPanel)).toEqual([]);
+    expect(hasPanelMethod(emptyAuthorizedPanel, "tasks.list")).toBe(false);
+
+    const legacyPanel = makePanel({
+      ...readOnlyPanel,
+      methods: undefined,
+    });
+    // Legacy host fallback includes only required `methods`, never `optional_methods`.
+    expect(resolvePanelAllowedMethods(legacyPanel)).toEqual(["tasks.list"]);
+    expect(hasPanelMethod(legacyPanel, "tasks.cancel")).toBe(false);
+
+    // Store + PanelHost remounts with expanded methods when permission/changed promotes caller from read-only to auto
+    let currentPreset = "read-only";
+    let ws!: MockSocket;
+    const mountLog: string[] = [];
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.2.0" },
+              capabilities: { methods: ["webserver.list_panels", "tasks.list", "tasks.cancel"], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+              session: { session_id: "s-perm", session_epoch: "ep-perm", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            });
+          } else if (msg.method === "webserver.list_panels") {
+            const authorized = currentPreset === "read-only" ? ["tasks.list"] : ["tasks.list", "tasks.cancel"];
+            reply({
+              data: [
+                makePanel({
+                  plugin: "tasks-ui",
+                  panel_id: "dock",
+                  slot: "main",
+                  scope: "session",
+                  mount_generation: "mg-perm",
+                  requires_services: [{ service: "tasks", methods: ["list"], optional_methods: ["cancel"] }],
+                  methods: authorized,
+                }),
+              ],
+            });
+          } else if (msg.method === "ui.attach") {
+            reply({ session_id: "s-perm", session_epoch: "ep-perm", responder: true, takeover: [], snapshot: {} });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep-perm", seq: 1 });
+          } else {
+            reply({});
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    mount(() => (
+      <Show when={store.sessionPanels()[0]}>
+        {(p) => (
+          <PanelHost
+            panel={p()}
+            sessionId={store.activeSession()?.session_id}
+            sessionEpoch={store.activeSession()?.session_epoch}
+            theme={null}
+            connectionGeneration={store.connectionGeneration()}
+            exactParentOrigin={ORIGIN}
+            openPanel={(panel, sig) => store.openPanel(panel, sig)}
+            closePanel={(instId) => store.closePanel(instId)}
+            callPanel={(instId, method, params, ctx, panel) =>
+              store.callPanelMethod(instId, method, params, ctx, panel)
+            }
+            createBridge={(opts) => {
+              mountLog.push(`mount:${opts.methods.join(",")}`);
+              return {
+                iframe: document.createElement("iframe"),
+                updateTheme: () => {},
+                dispose: async () => {
+                  mountLog.push(`dispose:${opts.methods.join(",")}`);
+                },
+              };
+            }}
+          />
+        )}
+      </Show>
+    ));
+
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    await Bun.sleep(30);
+    expect(mountLog).toEqual(["mount:tasks.list"]);
+
+    currentPreset = "auto";
+    ws.emit({
+      jsonrpc: "2.0",
+      method: "event",
+      params: { type: "permission/changed", seq: 2, session_id: "s-perm", data: { preset: "auto", label: "AUTO" } },
+    });
+    await Bun.sleep(35);
+    expect(mountLog).toEqual(["mount:tasks.list", "dispose:tasks.list", "mount:tasks.list,tasks.cancel"]);
 
     store.stop();
   });

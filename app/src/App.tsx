@@ -59,10 +59,11 @@ export interface AppProps {
 
 export function App(props: AppProps) {
   const store = props.store ?? createMareStore();
-  const [narrowViewport, setNarrowViewport] = createSignal(
+  const [isNarrowViewport, setIsNarrowViewport] = createSignal(
     typeof window !== "undefined" && window.innerWidth <= 760,
   );
-  const isNarrowViewport = narrowViewport;
+  const narrowViewport = isNarrowViewport;
+  const setNarrowViewport = setIsNarrowViewport;
   const [sidebarOpen, setSidebarOpen] = createSignal(!isNarrowViewport());
   const [inspectorOpen, setInspectorOpen] = createSignal(false);
   const [inspectorTab, setInspectorTab] = createSignal<InspectorTab>("changes");
@@ -122,7 +123,9 @@ export function App(props: AppProps) {
   let workbenchCenterRef: HTMLDivElement | undefined;
   let sidebarToggleRef: HTMLButtonElement | undefined;
   let inspectorToggleRef: HTMLButtonElement | undefined;
+  let sessionTitleBtnRef: HTMLButtonElement | undefined;
   let renameInputRef: HTMLInputElement | undefined;
+  let sidebarApi: { focusFirst: () => void } | undefined;
   let statusTriggers: { openModel: () => void; openPermission: () => void } | undefined;
   let composerApi:
     | { focus: () => void; getDraft: () => string; setDraft: (value: string) => void }
@@ -233,11 +236,14 @@ export function App(props: AppProps) {
   };
 
   const toggleSidebar = () => {
-    setSidebarOpen((v) => {
-      const next = !v;
-      if (next && narrowViewport()) setInspectorOpen(false);
-      return next;
-    });
+    const next = !sidebarOpen();
+    setSidebarOpen(next);
+    if (next && narrowViewport()) {
+      setInspectorOpen(false);
+      queueMicrotask(() => sidebarApi?.focusFirst());
+    } else if (!next && narrowViewport()) {
+      queueMicrotask(() => sidebarToggleRef?.focus());
+    }
   };
 
   const toggleInspector = () => {
@@ -566,7 +572,11 @@ export function App(props: AppProps) {
 
   onMount(() => {
     store.start();
+    const syncNarrow = () => {
+      setIsNarrowViewport(typeof window !== "undefined" && window.innerWidth <= 760);
+    };
     const syncViewportNow = () => {
+      syncNarrow();
       if (mainColRef) {
         void store.setViewportAndInvalidate(measureViewport(mainColRef));
       }
@@ -768,6 +778,13 @@ export function App(props: AppProps) {
     return `${s.name || "New thread"} (${s.session_id.slice(0, 8)}) · ${s.cwd}\nClick to rename`;
   };
 
+  createEffect(() => {
+    if (typeof document === "undefined") return;
+    const title = sessionTitle();
+    const state = store.connectionState();
+    document.title = state === "connected" ? `${title} · mare` : `${connLabel()} · ${title} · mare`;
+  });
+
   const startRename = () => {
     const s = store.activeSession();
     if (!s) return;
@@ -779,9 +796,17 @@ export function App(props: AppProps) {
     });
   };
 
-  const commitRename = async () => {
+  const cancelRename = () => {
+    setRenaming(false);
+    queueMicrotask(() => sessionTitleBtnRef?.focus());
+  };
+
+  const commitRename = async (restoreFocus = false) => {
     const s = store.activeSession();
     setRenaming(false);
+    if (restoreFocus) {
+      queueMicrotask(() => sessionTitleBtnRef?.focus());
+    }
     if (!s) return;
     const trimmed = renameDraft().trim();
     if (trimmed && trimmed !== s.name) {
@@ -794,6 +819,8 @@ export function App(props: AppProps) {
 
   const hostStateAttr = () =>
     store.workingLabel() ? "working" : store.busy() ? "working" : (store.hostStatus()?.state ?? "idle");
+
+  const overlayActive = () => Boolean(store.overlay()?.open && store.overlay()?.node != null);
 
   return (
     <MareThemeProvider theme={store.theme()} appearanceOverride={appearanceOverride()}>
@@ -812,6 +839,7 @@ export function App(props: AppProps) {
           <div
             class="sidebar-backdrop"
             data-component="sidebar-backdrop"
+            aria-hidden="true"
             onClick={closeSidebarIfNarrow}
           />
         </Show>
@@ -819,11 +847,13 @@ export function App(props: AppProps) {
           <div
             class="inspector-backdrop"
             data-component="inspector-backdrop"
+            aria-hidden="true"
             onClick={closeInspectorIfNarrow}
           />
         </Show>
         <Sidebar
           open={sidebarOpen()}
+          inert={overlayActive()}
           sessions={store.sessions()}
           subagents={store.subagents()}
           activeSessionId={store.activeSession()?.session_id}
@@ -860,23 +890,26 @@ export function App(props: AppProps) {
           }}
           onClose={closeSidebarIfNarrow}
           onDialogOpenChange={setSidebarDialogOpen}
+          onRegisterApi={(api) => {
+            sidebarApi = api;
+          }}
         />
 
-        <div ref={mainColRef} class="main-column">
+        <div ref={mainColRef} class="main-column" inert={overlayActive()}>
           <header ref={topbarRef} class="topbar">
             <div class="topbar-left">
               <Show when={!sidebarOpen() || isNarrowViewport()}>
                 <button
                   ref={sidebarToggleRef}
                   type="button"
-                  class="icon-btn"
+                  class="icon-btn btn-icon-sm"
                   onClick={toggleSidebar}
                   aria-label="Toggle sessions sidebar"
                   aria-expanded={sidebarOpen()}
                   aria-controls="sessions-sidebar"
                   title="Toggle sessions sidebar (Ctrl+B)"
                 >
-                  <PanelLeft size={16} />
+                  <PanelLeft size={16} aria-hidden="true" />
                 </button>
               </Show>
 
@@ -902,29 +935,31 @@ export function App(props: AppProps) {
                     type="text"
                     aria-label="Rename session"
                     class="sidebar-search"
-                    style={{ width: "min(220px, 100%)" }}
+                    style={{ width: "clamp(120px, 32vw, 220px)" }}
                     value={renameDraft()}
                     onInput={(e) => setRenameDraft(e.currentTarget.value)}
-                    onBlur={() => void commitRename()}
+                    onBlur={() => void commitRename(false)}
                     onKeyDown={(e) => {
                       if (isComposingKeyEvent(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         e.stopPropagation();
-                        void commitRename();
+                        void commitRename(true);
                       }
                       if (e.key === "Escape") {
                         e.preventDefault();
                         e.stopPropagation();
-                        setRenaming(false);
+                        cancelRename();
                       }
                     }}
                   />
                 }
               >
                 <button
+                  ref={sessionTitleBtnRef}
                   type="button"
                   class="session-title-btn"
+                  aria-label={`${sessionTitle()}, rename session`}
                   onClick={startRename}
                   title={sessionTitleTooltip()}
                 >
@@ -935,7 +970,7 @@ export function App(props: AppProps) {
               <Show when={store.activeSession()?.cwd}>
                 {(cwd) => (
                   <span class="cwd-meta" title={cwd()}>
-                    <FolderGit2 size={13} class="opacity-65 shrink-0" />
+                    <FolderGit2 size={13} class="opacity-65 shrink-0" aria-hidden="true" />
                     <span class="cwd-meta-text">{workspaceBasename(cwd())}</span>
                   </span>
                 )}
@@ -951,18 +986,18 @@ export function App(props: AppProps) {
               </Show>
               <Show when={store.connectionState() !== "connected"}>
                 <span class="conn-status-text" title={connLabel()}>
-                  <span class={`status-dot dot-${store.connectionState()}`} />
+                  <span class={`status-dot dot-${store.connectionState()}`} aria-hidden="true" />
                   <span class="conn-status-label">{connLabel()}</span>
                 </span>
                 <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-                  <RefreshCw size={13} />
+                  <RefreshCw size={13} aria-hidden="true" />
                   <span>Reconnect</span>
                 </button>
               </Show>
 
               <button
                 type="button"
-                class={`icon-btn ${searchOpen() ? "is-active" : ""}`}
+                class={`icon-btn btn-icon-sm ${searchOpen() ? "is-active" : ""}`}
                 aria-label="Search transcript"
                 aria-pressed={searchOpen()}
                 title="Search conversation (Ctrl+F)"
@@ -974,40 +1009,44 @@ export function App(props: AppProps) {
                   });
                 }}
               >
-                <Search size={15} />
+                <Search size={15} aria-hidden="true" />
               </button>
 
               <button
                 type="button"
-                class="icon-btn"
+                class="icon-btn btn-icon-sm"
                 aria-label={`Switch to ${effectiveAppearance() === "dark" ? "light" : "dark"} mode`}
                 title="Toggle appearance"
                 onClick={toggleAppearance}
               >
-                {effectiveAppearance() === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+                {effectiveAppearance() === "dark" ? (
+                  <Sun size={15} aria-hidden="true" />
+                ) : (
+                  <Moon size={15} aria-hidden="true" />
+                )}
               </button>
 
               <button
                 type="button"
-                class="icon-btn"
+                class="icon-btn btn-icon-sm"
                 aria-label="Open command palette"
                 title="Command palette & shortcuts (Ctrl+K or ?)"
                 onClick={() => setPaletteOpen(true)}
               >
-                <Command size={15} />
+                <Command size={15} aria-hidden="true" />
               </button>
 
               <button
                 ref={inspectorToggleRef}
                 type="button"
-                class={`icon-btn ${inspectorOpen() ? "is-active" : ""}`}
+                class={`icon-btn btn-icon-sm ${inspectorOpen() ? "is-active" : ""}`}
                 onClick={toggleInspector}
                 aria-label="Toggle workbench inspector"
                 aria-expanded={inspectorOpen()}
                 aria-controls="workbench-inspector"
                 title="Toggle workbench inspector (Ctrl+I)"
               >
-                <PanelRight size={16} />
+                <PanelRight size={16} aria-hidden="true" />
                 <Show when={inspectorActivityCount() > 0}>
                   <span class="inspector-badge" aria-hidden="true" />
                 </Show>
@@ -1136,7 +1175,10 @@ export function App(props: AppProps) {
                 <Show
                   when={store.selectedMainPanel()}
                   fallback={
-                    <main id="main-timeline" class="timeline-main" aria-label="Conversation">
+                    <main id="main-timeline" class="timeline-main" aria-label="Conversation" tabIndex={-1}>
+                      <Show when={store.timeline().length > 0}>
+                        <h1 class="sr-only">Conversation · {sessionTitle()}</h1>
+                      </Show>
                       <Timeline
                         entries={store.timeline()}
                         loading={store.sessionLoading()}
@@ -1242,6 +1284,8 @@ export function App(props: AppProps) {
                     <ApprovalCard
                       approval={approval()}
                       queueCount={store.pendingApprovals().length}
+                      sessions={store.sessions()}
+                      activeSessionId={store.activeSession()?.session_id}
                       onAnswer={(decision, amendment, reason) =>
                         store.answerApproval(approval().rpcId, decision, amendment, reason)
                       }
@@ -1394,6 +1438,8 @@ export function App(props: AppProps) {
               <ApprovalCard
                 approval={approval()}
                 queueCount={store.pendingApprovals().length}
+                sessions={store.sessions()}
+                activeSessionId={store.activeSession()?.session_id}
                 onAnswer={(decision, amendment, reason) =>
                   store.answerApproval(approval().rpcId, decision, amendment, reason)
                 }
@@ -1403,29 +1449,40 @@ export function App(props: AppProps) {
         </Show>
         <InteractionDialog
           dialog={store.uiResponder() ? store.pendingDialogs()[0] : undefined}
-          onFetchSelectPreview={(sid, idx, tab) => store.fetchSelectPreview(sid, idx, tab)}
+          onFetchSelectPreview={(sid, idx, tab, sessionId) =>
+            store.fetchSelectPreview(sid, idx, tab, sessionId)
+          }
         />
 
-        <Show when={store.toasts().length > 0}>
-          <div class="toast-stack">
-            <For each={store.toasts()}>
-              {(t) => (
-                <div class={`toast-item ${t.level}`}>
-                  <span>{t.text}</span>
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    aria-label="Dismiss notification"
-                    style={{ padding: "2px 4px" }}
-                    onClick={() => store.dismissToast(t.id)}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
+        <div
+          class="toast-stack"
+          role="region"
+          aria-label="Notifications"
+          aria-live="polite"
+        >
+          <For each={store.toasts()}>
+            {(t) => (
+              <div
+                class={`toast-item ${t.level}`}
+                role={t.level === "error" ? "alert" : "status"}
+                onMouseEnter={() => store.pauseToast(t.id)}
+                onMouseLeave={() => store.resumeToast(t.id)}
+                onFocusIn={() => store.pauseToast(t.id)}
+                onFocusOut={() => store.resumeToast(t.id)}
+              >
+                <span>{t.text}</span>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm btn-icon-sm"
+                  aria-label="Dismiss notification"
+                  onClick={() => store.dismissToast(t.id)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
         <CommandPalette
           open={paletteOpen()}
           onClose={() => setPaletteOpen(false)}

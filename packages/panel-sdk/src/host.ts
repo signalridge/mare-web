@@ -249,6 +249,50 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
     port.postMessage(msg);
   };
 
+  const postBoundedError = (id: string, err: unknown): void => {
+    const rawError = toPanelErrorPayload(err);
+    const fullPayload: PanelPortErrorMessage = {
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "ERROR",
+      id,
+      error: rawError,
+    };
+    try {
+      if (estimateMessageBytes(fullPayload) <= maxMessageBytes) {
+        postToPort(fullPayload);
+        return;
+      }
+    } catch {
+      // Unserializable error payload (e.g. cyclic `data` or BigInt); fall back below.
+    }
+    try {
+      const compact: PanelPortErrorMessage = {
+        protocol: MARE_PANEL_PROTOCOL,
+        v: MARE_PANEL_VERSION,
+        type: "ERROR",
+        id,
+        error: {
+          code: "error_too_large",
+          message: "RPC error exceeds panel message size limit",
+        },
+      };
+      if (estimateMessageBytes(compact) <= maxMessageBytes) {
+        postToPort(compact);
+      } else {
+        port?.postMessage({
+          protocol: MARE_PANEL_PROTOCOL,
+          v: MARE_PANEL_VERSION,
+          type: "ERROR",
+          id,
+          error: { code: "error_too_large", message: "too_large" },
+        });
+      }
+    } catch {
+      // Port may already be closing or detached.
+    }
+  };
+
   const failAndDispose = (code: string, message: string): void => {
     const err = new PanelSdkError(code, message);
     if (state !== "disposing" && state !== "disposed") {
@@ -286,17 +330,10 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
     }
 
     if (typeof method !== "string" || !allowedMethods.has(method)) {
-      try {
-        postToPort({
-          protocol: MARE_PANEL_PROTOCOL,
-          v: MARE_PANEL_VERSION,
-          type: "ERROR",
-          id,
-          error: { code: "method_not_allowed", message: `Method '${String(method)}' is not delegated to this panel` },
-        });
-      } catch {
-        // Port may already be closing.
-      }
+      postBoundedError(
+        id,
+        new PanelSdkError("method_not_allowed", `Method '${String(method)}' is not delegated to this panel`),
+      );
       return;
     }
 
@@ -374,17 +411,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
             }
             postToPort(payload);
           } catch (err) {
-            try {
-              postToPort({
-                protocol: MARE_PANEL_PROTOCOL,
-                v: MARE_PANEL_VERSION,
-                type: "ERROR",
-                id,
-                error: toPanelErrorPayload(err),
-              });
-            } catch {
-              // Port may already be closing or uncloneable.
-            }
+            postBoundedError(id, err);
           }
         },
         (err) => {
@@ -392,17 +419,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
             return;
           }
           pendingCalls.delete(id);
-          try {
-            postToPort({
-              protocol: MARE_PANEL_PROTOCOL,
-              v: MARE_PANEL_VERSION,
-              type: "ERROR",
-              id,
-              error: toPanelErrorPayload(err),
-            });
-          } catch {
-            // Port may already be closing.
-          }
+          postBoundedError(id, err);
         },
       );
   };

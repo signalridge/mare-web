@@ -1,9 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import {
-  buildWebBuildManifest,
-  type WebBuildManifest,
-} from "../../../../scripts/gen-web-build-manifest";
 
 const FIXTURE_DIR = resolve(import.meta.dir);
 const ENTRY_TS = join(FIXTURE_DIR, "src/main.ts");
@@ -104,23 +100,11 @@ export async function buildCiFixturePanelHtml(): Promise<string> {
 
 export async function buildCiFixturePanelDist(opts: {
   outDir: string;
-  manifestPath?: string;
-  sourceCommit?: string;
-  releaseTag?: string;
-}): Promise<{ htmlPath: string; html: string; manifest: WebBuildManifest }> {
+}): Promise<{ htmlPath: string; html: string }> {
   const html = await buildCiFixturePanelHtml();
   const htmlPath = join(opts.outDir, "panels/ci-fixture.html");
   mkdirSync(dirname(htmlPath), { recursive: true });
   writeFileSync(htmlPath, html, "utf8");
 
-  const manifest = buildWebBuildManifest({
-    distDir: opts.outDir,
-    manifestPath: opts.manifestPath ?? join(dirname(opts.outDir), "web-build.json"),
-    plugin: "ci-fixture-panel",
-    sourceCommit: opts.sourceCommit,
-    releaseTag: opts.releaseTag,
-    write: Boolean(opts.manifestPath),
-  });
-
-  return { htmlPath, html, manifest };
+  return { htmlPath, html };
 }

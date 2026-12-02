@@ -1,22 +1,13 @@
 import { For, Show, type JSX } from "solid-js";
-import { resolveHighlightName, resolveWireStyle, sanitizeHlClassName } from "../style";
-import type {
-  ThemeSnapshot,
-  WireGapNode,
-  WireIndentNode,
-  WireLineNode,
-  WireLinesNode,
-  WireNode,
-  WireParagraphNode,
-  WireSpanInput,
-} from "../types";
+import { resolveHighlightName, resolveWireStyle, sanitizeHlClassName, type ThemeSnapshot, type WireGapNode, type WireIndentNode, type WireLineNode, type WireLinesNode, type WireNode, type WireParagraphNode, type WireSpanInput } from "../core";
 
 export function SpanView(props: { input: WireSpanInput; theme?: ThemeSnapshot | null }) {
-  const spanObj = () => (typeof props.input === "string" ? null : props.input);
+  const isPrimitive = () => typeof props.input === "string" || typeof props.input === "number";
+  const spanObj = () => (isPrimitive() || !props.input || typeof props.input !== "object" ? null : props.input);
   const resolved = () => resolveWireStyle(spanObj()?.style, props.theme);
   const text = () => spanObj()?.text ?? "";
   return (
-    <Show when={spanObj()} fallback={<span>{typeof props.input === "string" ? props.input : ""}</span>}>
+    <Show when={spanObj()} fallback={<span>{isPrimitive() ? String(props.input) : ""}</span>}>
       <Show
         when={resolved().link}
         fallback={
@@ -46,7 +37,7 @@ export function SpanList(props: {
   theme?: ThemeSnapshot | null;
 }) {
   const list = (): WireSpanInput[] => {
-    if (!props.spans) return [];
+    if (props.spans === null || props.spans === undefined || props.spans === "") return [];
     return Array.isArray(props.spans) ? props.spans : [props.spans];
   };
   return (
@@ -131,15 +122,23 @@ export function IndentView(props: {
 }) {
   const restSpans = () => props.node.rest ?? props.node.first;
   const child = () => props.node.child;
+  const lineItems = (): WireNode[] | null => {
+    const c = child();
+    if (Array.isArray(c)) return c;
+    if (
+      c &&
+      typeof c === "object" &&
+      (c as { type?: string }).type === "lines" &&
+      Array.isArray((c as WireLinesNode).items)
+    ) {
+      return (c as WireLinesNode).items ?? [];
+    }
+    return null;
+  };
 
   return (
     <Show
-      when={
-        child() &&
-        typeof child() === "object" &&
-        (child() as { type?: string }).type === "lines" &&
-        Array.isArray((child() as WireLinesNode).items)
-      }
+      when={lineItems()}
       fallback={
         <div class="mare-node-indent" data-node-type="indent">
           <span class="mare-node-indent-prefix">
@@ -149,18 +148,20 @@ export function IndentView(props: {
         </div>
       }
     >
-      <div class="mare-node-indent-lines" data-node-type="indent">
-        <For each={(child() as WireLinesNode).items ?? []}>
-          {(item, idx) => (
-            <div class="mare-node-indent-row">
-              <span class="mare-node-indent-prefix">
-                <SpanList spans={idx() === 0 ? props.node.first : restSpans()} theme={props.theme} />
-              </span>
-              <div class="mare-node-indent-body">{props.renderNode(item)}</div>
-            </div>
-          )}
-        </For>
-      </div>
+      {(items) => (
+        <div class="mare-node-indent-lines" data-node-type="indent">
+          <For each={items()}>
+            {(item, idx) => (
+              <div class="mare-node-indent-row">
+                <span class="mare-node-indent-prefix">
+                  <SpanList spans={idx() === 0 ? props.node.first : restSpans()} theme={props.theme} />
+                </span>
+                <div class="mare-node-indent-body">{props.renderNode(item)}</div>
+              </div>
+            )}
+          </For>
+        </div>
+      )}
     </Show>
   );
 }

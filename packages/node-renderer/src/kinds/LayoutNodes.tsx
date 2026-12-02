@@ -1,22 +1,84 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
-import { resolveHighlightName, sanitizeHlClassName } from "../style";
-import type {
-  ThemeSnapshot,
-  WireBlockNode,
-  WireClipNode,
-  WireFramesNode,
-  WireListNode,
-  WireNode,
-  WireRowNode,
-  WireSpanInput,
-  WireSpinnerNode,
-  WireSplitNode,
-} from "../types";
-import { SpanList } from "./TextNodes";
+import {
+  resolveHighlightName,
+  resolveWireStyle,
+  sanitizeHlClassName,
+  type ThemeSnapshot,
+  type WireBlockNode,
+  type WireClipNode,
+  type WireElapsedNode,
+  type WireFramesNode,
+  type WireListNode,
+  type WireNode,
+  type WireRowNode,
+  type WireSpanInput,
+  type WireSpinnerNode,
+  type WireSplitNode,
+} from "../core";
+import { LineView, SpanList } from "./TextNodes";
 
 function prefersReducedMotion(): boolean {
+  if (typeof document !== "undefined" && document.documentElement.dataset.reduceMotion === "true") {
+    return true;
+  }
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/** Format an elapsed duration in milliseconds identically to `mare_shared::time::format_duration_ms`. */
+export function formatDurationMs(ms: number): string {
+  const safeMs = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0;
+  const totalSeconds = Math.floor(safeMs / 1000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  if (totalSeconds < 3600) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}m${String(seconds).padStart(2, "0")}s`;
+  }
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  return `${hours}h${String(minutes).padStart(2, "0")}m`;
+}
+
+export function ElapsedView(props: { node: WireElapsedNode; theme?: ThemeSnapshot | null }) {
+  const baseMs = () => {
+    const raw = Number(props.node.ms ?? 0);
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  };
+  const running = () => props.node.running !== false;
+  const [elapsedMs, setElapsedMs] = createSignal(baseMs());
+
+  createEffect(() => {
+    const base = baseMs();
+    const isRunning = running();
+    setElapsedMs(base);
+    if (!isRunning) return;
+    const startedAt = Date.now();
+    let lastSec = Math.floor(base / 1000);
+    const timer = setInterval(() => {
+      const next = base + Math.max(0, Date.now() - startedAt);
+      const nextSec = Math.floor(next / 1000);
+      if (nextSec !== lastSec) {
+        lastSec = nextSec;
+        setElapsedMs(next);
+      }
+    }, 250);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  const resolvedStyle = () => resolveWireStyle(props.node.style ?? "MareDim", props.theme);
+  const className = () => {
+    const cls = resolvedStyle().className;
+    return cls ? `mare-node-elapsed ${cls}` : "mare-node-elapsed";
+  };
+
+  return (
+    <span class={className()} style={resolvedStyle().style} data-node-type="elapsed">
+      {formatDurationMs(elapsedMs())}
+    </span>
+  );
 }
 
 export function SpinnerView(props: {
@@ -81,19 +143,76 @@ export function RowView(props: { node: WireRowNode; renderNode: (n: WireNode) =>
   );
 }
 
+function estimateNodeLines(node: WireNode, depth = 0): number {
+  if (depth > 8 || node === null || node === undefined || node === "") return 0;
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node).split("\n").length;
+  }
+  if (Array.isArray(node)) {
+    return node.reduce<number>((sum, item) => sum + estimateNodeLines(item, depth + 1), 0);
+  }
+  if (typeof node !== "object") return 1;
+  const typed = node as { type?: string };
+  switch (typed.type) {
+    case "lines": {
+      const items = (node as { items?: WireNode[] }).items;
+      return Array.isArray(items)
+        ? items.reduce<number>((sum, item) => sum + Math.max(1, estimateNodeLines(item, depth + 1)), 0)
+        : 0;
+    }
+    case "markdown":
+    case "presented_markdown": {
+      const text = String((node as { text?: string }).text ?? "");
+      if (!text) return 0;
+      return text.split("\n").length;
+    }
+    case "code": {
+      const code = String((node as { code?: string }).code ?? "");
+      return (code ? code.split("\n").length : 0) + 1;
+    }
+    case "diff": {
+      const d = node as { unified?: string; old?: string; new?: string };
+      if (d.unified) return d.unified.split("\n").length;
+      const oldLen = (d.old ?? "").split("\n").length;
+      const newLen = (d.new ?? "").split("\n").length;
+      return Math.max(oldLen, newLen);
+    }
+    case "block":
+    case "indent":
+    case "clip":
+      return estimateNodeLines((node as { child?: WireNode }).child, depth + 1);
+    case "gap":
+      return Math.max(0, Number((node as { n?: number }).n ?? 1) || 0);
+    case "line":
+    case "paragraph":
+      return 1;
+    default:
+      return 1;
+  }
+}
+
 export function ClipView(props: { node: WireClipNode; renderNode: (n: WireNode) => JSX.Element }) {
   const [expanded, setExpanded] = createSignal(false);
-  const maxLines = () => Math.max(1, Number(props.node.max ?? 6) || 6);
+  const [boxClipped, setBoxClipped] = createSignal(false);
+  let boxRef: HTMLDivElement | undefined;
+
+  const maxLines = () => Math.max(1, Math.floor(Number(props.node.max ?? 5) || 5));
+  const omittedCount = () => Math.max(0, Math.floor(Number(props.node.omitted ?? 0) || 0));
 
   const clippedInfo = createMemo(() => {
     const child = props.node.child;
-    if (
+    let items: WireNode[] | null = null;
+    if (Array.isArray(child)) {
+      items = child;
+    } else if (
       child &&
       typeof child === "object" &&
       (child as { type?: string }).type === "lines" &&
       Array.isArray((child as { items?: WireNode[] }).items)
     ) {
-      const items = (child as { items: WireNode[] }).items;
+      items = (child as { items: WireNode[] }).items;
+    }
+    if (items !== null) {
       const total = items.length;
       if (!expanded() && total > maxLines()) {
         const sliced = props.node.tail ? items.slice(total - maxLines()) : items.slice(0, maxLines());
@@ -108,12 +227,68 @@ export function ClipView(props: { node: WireClipNode; renderNode: (n: WireNode) 
     return { items: null, hiddenCount: 0, arrayBacked: false };
   });
 
+  const measureBoxOverflow = () => {
+    if (clippedInfo().arrayBacked) {
+      setBoxClipped(false);
+      return;
+    }
+    const el = boxRef;
+    if (!el) return;
+    const hasDomMetrics = el.clientHeight > 0 || el.scrollHeight > 0;
+    if (!expanded()) {
+      const overflowing = hasDomMetrics
+        ? el.scrollHeight > el.clientHeight + 1
+        : estimateNodeLines(props.node.child) > maxLines();
+      setBoxClipped(overflowing);
+      if (props.node.tail && hasDomMetrics && overflowing) {
+        el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      }
+    }
+  };
+
+  createEffect(() => {
+    void clippedInfo().arrayBacked;
+    void props.node.child;
+    void maxLines();
+    void expanded();
+    measureBoxOverflow();
+    queueMicrotask(measureBoxOverflow);
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(measureBoxOverflow) : 0;
+
+    const el = boxRef;
+    let ro: ResizeObserver | undefined;
+    let mo: MutationObserver | undefined;
+    if (el) {
+      if (typeof ResizeObserver === "function") {
+        ro = new ResizeObserver(measureBoxOverflow);
+        ro.observe(el);
+      }
+      if (typeof MutationObserver === "function") {
+        mo = new MutationObserver(measureBoxOverflow);
+        mo.observe(el, { childList: true, subtree: true, characterData: true });
+      }
+    }
+    onCleanup(() => {
+      if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      ro?.disconnect();
+      mo?.disconnect();
+    });
+  });
+
+  const canToggle = () => {
+    if (expanded()) return true;
+    return clippedInfo().arrayBacked ? clippedInfo().hiddenCount > 0 : boxClipped();
+  };
+
   return (
     <div class="mare-node-clip" data-node-type="clip">
       <Show
         when={clippedInfo().arrayBacked}
         fallback={
           <div
+            ref={(el) => {
+              boxRef = el;
+            }}
             class={expanded() ? "mare-node-clip-box expanded" : "mare-node-clip-box"}
             style={!expanded() ? { "max-height": `${maxLines() * 1.45}em` } : undefined}
           >
@@ -125,16 +300,24 @@ export function ClipView(props: { node: WireClipNode; renderNode: (n: WireNode) 
           <For each={clippedInfo().items ?? []}>{(item) => props.renderNode(item)}</For>
         </div>
       </Show>
-      <Show when={clippedInfo().hiddenCount > 0 || expanded()}>
+      <Show when={canToggle()}>
         <button
           type="button"
           class="mare-node-clip-toggle"
+          aria-expanded={expanded()}
           onClick={() => setExpanded((v) => !v)}
         >
           {expanded()
             ? "Show fewer lines"
-            : `… ${clippedInfo().hiddenCount} more ${clippedInfo().hiddenCount === 1 ? "line" : "lines"}`}
+            : clippedInfo().arrayBacked
+              ? `… ${clippedInfo().hiddenCount} more ${clippedInfo().hiddenCount === 1 ? "line" : "lines"}`
+              : "… Show more"}
         </button>
+      </Show>
+      <Show when={omittedCount() > 0}>
+        <div class="mare-node-clip-omitted">
+          … {omittedCount()} output {omittedCount() === 1 ? "line" : "lines"} omitted
+        </div>
       </Show>
     </div>
   );
@@ -168,15 +351,36 @@ export function BlockView(props: {
       </Show>
       <div class="mare-node-block-body">{props.renderNode(props.node.child)}</div>
       <Show when={props.node.footer}>
-        <div class="mare-node-block-footer">{props.node.footer}</div>
+        <div class="mare-node-block-footer">
+          <Show
+            when={typeof props.node.footer === "string"}
+            fallback={<SpanList spans={props.node.footer as WireSpanInput | WireSpanInput[]} theme={props.theme} />}
+          >
+            {props.node.footer as string}
+          </Show>
+        </div>
       </Show>
     </div>
   );
 }
 
-export function ListView(props: { node: WireListNode; renderNode: (n: WireNode) => JSX.Element }) {
+export function ListView(props: {
+  node: WireListNode;
+  theme?: ThemeSnapshot | null;
+  renderNode: (n: WireNode) => JSX.Element;
+}) {
   const heightRows = () => Math.max(1, Number(props.node.height ?? 10) || 10);
   const selected1 = () => props.node.selected ?? null;
+
+  const renderListItem = (item: WireNode | WireSpanInput[]): JSX.Element => {
+    if (Array.isArray(item)) {
+      return <LineView node={{ type: "line", spans: item as WireSpanInput[] }} theme={props.theme} />;
+    }
+    if (item && typeof item === "object" && !("type" in item) && "text" in item) {
+      return <LineView node={{ type: "line", spans: [item as WireSpanInput] }} theme={props.theme} />;
+    }
+    return props.renderNode(item);
+  };
 
   return (
     <div
@@ -189,7 +393,7 @@ export function ListView(props: { node: WireListNode; renderNode: (n: WireNode) 
           const isSelected = () => selected1() === idx() + 1;
           return (
             <div class={`mare-node-list-item ${isSelected() ? "selected" : ""}`}>
-              {props.renderNode(item)}
+              {renderListItem(item)}
             </div>
           );
         }}

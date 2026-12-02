@@ -15,10 +15,9 @@ import {
   Square,
   X,
 } from "lucide-solid";
-import { NodeView, type WireNode } from "@mare-web/node-renderer";
-import { copyCodeToClipboard } from "@mare-web/node-renderer/clipboard";
+import { copyCodeToClipboard, NodeView, type WireNode } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
 import { formatErrorText, isComposingKeyEvent } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
 import type { AssistantBlock, TimelineEntry, ToolCallView } from "../state/timeline";
@@ -73,17 +72,16 @@ export function ReasoningBlock(props: {
     <AppCollapsible
       open={open()}
       onOpenChange={setOpen}
-      useViewTransition={true}
       variant="inline"
       dataComponent="reasoning-block"
     >
       <AppCollapsibleTrigger class="collapsible-trigger reasoning-trigger" aria-expanded={open()}>
         <Show when={props.streaming}>
-          <span class="status-dot dot-running" />
+          <span class="status-dot dot-running" aria-hidden="true" />
         </Show>
         <span>{titleText()}</span>
-        <span class="inline-flex items-center text-dim-foreground shrink-0">
-          {open() ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <span class="inline-flex items-center text-dim-foreground shrink-0" aria-hidden="true">
+          <ChevronRight size={13} class="collapsible-chevron" />
         </span>
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="reasoning-body-wrap">
@@ -773,7 +771,7 @@ export function TimelineEntryView(props: {
       <Match when={props.entry.kind === "compaction"}>
         <div class="notice-card">
           <div class="flex items-center gap-2">
-            <Layers size={14} class="text-muted-foreground shrink-0" />
+            <Layers size={14} class="text-muted-foreground shrink-0" aria-hidden="true" />
             <strong>Context compacted</strong>
           </div>
           <Show
@@ -817,7 +815,8 @@ export function TimelineEntryView(props: {
 }
 
 function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom" }> }) {
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(!props.entry.text && props.entry.data !== undefined);
+  const dataPanelId = createUniqueId();
   const dataJson = () => {
     if (props.entry.data === undefined) return "";
     try {
@@ -838,7 +837,12 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
           </Show>
         </div>
         <Show when={dataJson()}>
-          <Button size="sm" onClick={() => setOpen((v) => !v)}>
+          <Button
+            size="sm"
+            aria-expanded={open()}
+            aria-controls={dataPanelId}
+            onClick={() => setOpen((v) => !v)}
+          >
             {open() ? "Hide data ▾" : "Show data ▸"}
           </Button>
         </Show>
@@ -849,7 +853,7 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
         </div>
       </Show>
       <Show when={open() && dataJson()}>
-        <pre class="tool-pre" style={{ "margin-top": "8px", "margin-bottom": "0" }}>
+        <pre id={dataPanelId} class="tool-pre" style={{ "margin-top": "8px", "margin-bottom": "0" }}>
           {dataJson()}
         </pre>
       </Show>
@@ -1062,6 +1066,7 @@ export function Timeline(props: {
         ref={scrollRef}
         class="timeline-scroll"
         role="log"
+        tabIndex={0}
         aria-label="Conversation messages"
         aria-live="off"
         onScroll={handleScroll}
@@ -1073,11 +1078,11 @@ export function Timeline(props: {
               <div class="empty-brand-mark" aria-hidden="true">
                 <MareLogoMark size={24} />
               </div>
-              <h2 class="hero-title">{props.loading ? "Loading thread…" : "What are we building?"}</h2>
+              <h1 class="hero-title">{props.loading ? "Loading thread…" : "What are we building?"}</h1>
               <Show when={!props.loading && workspaceLabel()}>
                 {(label) => (
                   <span class="empty-workspace-meta" title={props.workspaceCwd}>
-                    <FolderGit2 size={13} />
+                    <FolderGit2 size={13} aria-hidden="true" />
                     <span>{label()}</span>
                   </span>
                 )}
@@ -1143,7 +1148,7 @@ export function Timeline(props: {
           title="Jump to latest"
           onClick={scrollToBottom}
         >
-          <ArrowDown size={15} />
+          <ArrowDown size={15} aria-hidden="true" />
         </button>
       </Show>
     </div>

@@ -233,6 +233,15 @@ export function Composer(props: ComposerProps) {
     if (mentionIndex() >= len) setMentionIndex(0);
   });
 
+  createEffect(() => {
+    const cmds = matchingCommands();
+    if (cmds.length === 0) return;
+    const idx = slashIndex();
+    queueMicrotask(() => {
+      document.getElementById(`slash-cmd-${idx}`)?.scrollIntoView?.({ block: "nearest" });
+    });
+  });
+
   const autoResize = () => {
     if (!textareaRef) return;
     textareaRef.style.height = "auto";
@@ -577,7 +586,7 @@ export function Composer(props: ComposerProps) {
       aria-label="Attach image or file"
       onClick={() => fileInputRef?.click()}
     >
-      <Paperclip size={15} />
+      <Paperclip size={15} aria-hidden="true" />
     </button>
   );
 
@@ -593,7 +602,7 @@ export function Composer(props: ComposerProps) {
           title="Send (Enter)"
           onClick={() => void submit("prompt")}
         >
-          <ArrowUp size={16} />
+          <ArrowUp size={16} aria-hidden="true" />
         </button>
       }
     >
@@ -604,7 +613,7 @@ export function Composer(props: ComposerProps) {
           title="Steer running turn (Ctrl+S)"
           onClick={() => void submit("steer")}
         >
-          <CornerDownRight size={13} />
+          <CornerDownRight size={13} aria-hidden="true" />
           <span>Steer</span>
         </button>
       </Show>
@@ -615,7 +624,7 @@ export function Composer(props: ComposerProps) {
         title="Stop (Esc)"
         onClick={props.onCancel}
       >
-        <Square size={12} fill="currentColor" />
+        <Square size={12} fill="currentColor" aria-hidden="true" />
       </button>
     </Show>
   );
@@ -684,22 +693,20 @@ export function Composer(props: ComposerProps) {
                       <Show when={props.onUpdateQueued && item.lane === "follow_up"}>
                         <button
                           type="button"
-                          class="btn btn-ghost btn-sm"
-                          style={{ padding: "0 4px" }}
+                          class="btn btn-ghost btn-sm btn-icon-sm"
                           onClick={() =>
                             void props.onUpdateQueued?.(queueId(), { lane: "steer" }).catch(() => {})
                           }
                           title="Promote to steer"
                           aria-label="Promote queued input to steer"
                         >
-                          <CornerDownRight size={13} />
+                          <CornerDownRight size={13} aria-hidden="true" />
                         </button>
                       </Show>
                       <Show when={props.onUpdateQueued}>
                         <button
                           type="button"
-                          class="btn btn-ghost btn-sm"
-                          style={{ padding: "0 4px" }}
+                          class="btn btn-ghost btn-sm btn-icon-sm"
                           disabled={!editable()}
                           onClick={() => {
                             if (!editable()) return;
@@ -715,31 +722,29 @@ export function Composer(props: ComposerProps) {
                           }
                           aria-label="Edit queued input"
                         >
-                          <Pencil size={12} />
+                          <Pencil size={12} aria-hidden="true" />
                         </button>
                       </Show>
                     </>
                   }>
                     <button
                       type="button"
-                      class="btn btn-ghost btn-sm"
-                      style={{ padding: "0 4px" }}
+                      class="btn btn-ghost btn-sm btn-icon-sm"
                       onClick={() => void commitQueueEdit(queueId())}
                       title="Save queued edit"
                       aria-label="Save queued edit"
                     >
-                      <Check size={13} />
+                      <Check size={13} aria-hidden="true" />
                     </button>
                   </Show>
                   <button
                     type="button"
-                    class="btn btn-ghost btn-sm"
-                    style={{ padding: "0 4px" }}
+                    class="btn btn-ghost btn-sm btn-icon-sm"
                     onClick={() => props.onDeleteQueued(queueId())}
                     title="Remove queued input"
-                    aria-label="Remove queued input"
+                    aria-label={item.text ? `Remove queued input: ${item.text}` : "Remove queued input"}
                   >
-                    <X size={13} />
+                    <X size={13} aria-hidden="true" />
                   </button>
                 </div>
               );
@@ -749,7 +754,7 @@ export function Composer(props: ComposerProps) {
       </Show>
 
       <Show when={matchingCommands().length > 0}>
-        <div class="slash-popup" role="listbox" aria-label="Slash commands">
+        <div id="composer-slash-listbox" class="slash-popup" role="listbox" aria-label="Slash commands">
           <For each={matchingCommands()}>
             {(cmd, idx) => (
               <button
@@ -809,10 +814,10 @@ export function Composer(props: ComposerProps) {
         <Show when={isShellMode()}>
           <div class="composer-shell-bar" data-component="shell-mode-indicator">
             <span class="inline-flex items-center gap-1.5 font-medium">
-              <Terminal size={13} />
-              <span>Shell command mode</span>
+              <Terminal size={13} aria-hidden="true" />
+              <span>Shell prefix (! / !!)</span>
             </span>
-            <span class="text-muted-foreground">Runs in workspace shell</span>
+            <span class="text-muted-foreground">Not supported in web client (blocked from model)</span>
           </div>
         </Show>
 
@@ -851,8 +856,10 @@ export function Composer(props: ComposerProps) {
         <textarea
           ref={textareaRef}
           class="composer-textarea"
+          role="combobox"
           aria-label="Message input"
           aria-autocomplete="list"
+          aria-controls="composer-slash-listbox"
           aria-expanded={matchingCommands().length > 0 || mentionCandidates().length > 0}
           aria-activedescendant={
             matchingCommands().length > 0

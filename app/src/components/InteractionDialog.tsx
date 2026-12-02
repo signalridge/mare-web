@@ -28,6 +28,7 @@ export interface InteractionDialogProps {
     selectId: string,
     index: number,
     tab?: number,
+    sessionId?: string | null,
   ) => Promise<WireNode | undefined>;
 }
 
@@ -65,6 +66,37 @@ function deepEqual(a: unknown, b: unknown): boolean {
       Object.prototype.hasOwnProperty.call(b, k) &&
       deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
   );
+}
+
+interface ArrayChoiceOption {
+  label: string;
+  value: unknown;
+}
+
+function getArrayItemChoices(prop: Record<string, unknown>): ArrayChoiceOption[] {
+  if (prop.type !== "array" || !prop.items || typeof prop.items !== "object") return [];
+  const items = prop.items as Record<string, unknown>;
+  if (Array.isArray(items.enum)) {
+    const names = Array.isArray(items.enumNames) ? items.enumNames : [];
+    return items.enum.map((val, idx) => ({
+      label: typeof names[idx] === "string" ? (names[idx] as string) : String(val),
+      value: val,
+    }));
+  }
+  const union = Array.isArray(items.oneOf)
+    ? items.oneOf
+    : Array.isArray(items.anyOf)
+      ? items.anyOf
+      : null;
+  if (union) {
+    return union
+      .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === "object" && "const" in u))
+      .map((u) => ({
+        label: typeof u.title === "string" ? u.title : String(u.const),
+        value: u.const,
+      }));
+  }
+  return [];
 }
 
 function questionKey(q: UiQuestionItem, idx: number): string {
@@ -122,6 +154,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
   const [textValue, setTextValue] = createSignal("");
   const [filterText, setFilterText] = createSignal("");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
+  const [selectionClearedByUpdate, setSelectionClearedByUpdate] = createSignal(false);
   const [activeTab, setActiveTab] = createSignal(0);
   const [asyncPreview, setAsyncPreview] = createSignal<WireNode | undefined>(undefined);
   const [checkedIndices, setCheckedIndices] = createSignal<number[]>([]);
@@ -130,9 +163,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
   const [elicitError, setElicitError] = createSignal<string | null>(null);
   let lastDialogKey: string | null = null;
   let prevSelectParams: UiSelectParams | null = null;
+  let primaryFieldRef: HTMLInputElement | HTMLTextAreaElement | undefined;
 
   createEffect(() => {
     const d = props.dialog;
+    primaryFieldRef = undefined;
     if (!d) {
       lastDialogKey = null;
       prevSelectParams = null;
@@ -169,11 +204,10 @@ export function InteractionDialog(props: InteractionDialogProps) {
             tabs.filter((t) => t.name === nextTabName).length === 1
           : !usingTabs;
         const prevIdx = untrack(selectedIdx);
-        setSelectedIdx(
-          prevIdx >= 0
-            ? findRemappedSelectIndex(prevItems[prevIdx], nextItems, allowLabelFallback)
-            : -1,
-        );
+        const remappedIdx =
+          prevIdx >= 0 ? findRemappedSelectIndex(prevItems[prevIdx], nextItems, allowLabelFallback) : -1;
+        setSelectionClearedByUpdate(remappedIdx < 0);
+        setSelectedIdx(remappedIdx);
         setCheckedIndices((prev) => {
           const remapped: number[] = [];
           const seen = new Set<number>();
@@ -204,6 +238,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
         usingTabs && typeof tabs[initTab]?.selected === "number"
           ? (tabs[initTab]!.selected as number)
           : undefined;
+      setSelectionClearedByUpdate(false);
       setSelectedIdx(pickInitialSelectIndex(activeItems, tabSelectedItem ?? d.params.selected ?? 0));
       setCheckedIndices(
         activeItems
@@ -242,11 +277,16 @@ export function InteractionDialog(props: InteractionDialogProps) {
       const init: Record<string, unknown> = {};
       for (const [key, prop] of Object.entries(properties)) {
         if (!prop || typeof prop !== "object") continue;
+        const arrChoices = getArrayItemChoices(prop);
         if ("const" in prop) {
           init[key] =
-            prop.type === "array" || prop.type === "object"
+            (prop.type === "array" && arrChoices.length === 0) || prop.type === "object"
               ? JSON.stringify(prop.const, null, 2)
-              : prop.const;
+              : Array.isArray(prop.const)
+                ? [...prop.const]
+                : prop.const;
+        } else if (arrChoices.length > 0) {
+          init[key] = Array.isArray(prop.default) ? [...prop.default] : [];
         } else if (prop.type === "array" || prop.type === "object") {
           init[key] = prop.default !== undefined ? JSON.stringify(prop.default, null, 2) : "";
         } else if (prop.default !== undefined) {
@@ -286,10 +326,31 @@ export function InteractionDialog(props: InteractionDialogProps) {
       });
   });
 
+  const selectableFilteredItems = createMemo(() =>
+    filteredSelectItems().filter(({ item }) => isSelectableSelectItem(item)),
+  );
+
+  const activeSelectIdx = createMemo(() => {
+    if (selectionClearedByUpdate()) return -1;
+    const sel = selectedIdx();
+    const visible = selectableFilteredItems();
+    if (sel >= 0 && visible.some((v) => v.idx === sel)) return sel;
+    return visible[0]?.idx ?? -1;
+  });
+
+  createEffect(() => {
+    if (props.dialog?.kind !== "select" || selectionClearedByUpdate()) return;
+    const active = activeSelectIdx();
+    if (active >= 0 && active !== untrack(selectedIdx)) {
+      setSelectedIdx(active);
+    }
+  });
+
   const inlinePreview = createMemo<WireNode | undefined>(() => {
     const d = props.dialog;
     if (!d || d.kind !== "select") return undefined;
-    const inline = selectItems()[selectedIdx()]?.preview;
+    const idx = activeSelectIdx();
+    const inline = idx >= 0 ? selectItems()[idx]?.preview : undefined;
     return inline !== undefined && inline !== null ? (inline as WireNode) : undefined;
   });
 
@@ -312,19 +373,20 @@ export function InteractionDialog(props: InteractionDialogProps) {
       setAsyncPreview(undefined);
       return;
     }
-    const idx = selectedIdx();
+    const idx = activeSelectIdx();
     if (idx < 0) {
       setAsyncPreview(undefined);
       return;
     }
     const sid = d.params.select_id;
     const tab = d.params.tabs && d.params.tabs.length > 0 ? activeTab() : undefined;
+    const sessionId = d.params.session_id;
     setAsyncPreview(undefined);
     let cancelled = false;
     onCleanup(() => {
       cancelled = true;
     });
-    void fetcher(sid, idx, tab).then(
+    void fetcher(sid, idx, tab, sessionId).then(
       (node) => {
         if (!cancelled) setAsyncPreview(node);
       },
@@ -370,23 +432,34 @@ export function InteractionDialog(props: InteractionDialogProps) {
     props.dialog?.kind === "elicitation" ? props.dialog : undefined;
 
   const moveSelection = (delta: number) => {
-    const visible = filteredSelectItems().filter(
-      ({ item }) => !item.disabled && item.header !== true,
-    );
+    const visible = selectableFilteredItems();
     if (visible.length === 0) return;
-    const curPos = visible.findIndex((v) => v.idx === selectedIdx());
+    const curPos = visible.findIndex((v) => v.idx === activeSelectIdx());
     const nextPos = curPos === -1 ? 0 : (curPos + delta + visible.length) % visible.length;
-    setSelectedIdx(visible[nextPos]!.idx);
+    const nextIdx = visible[nextPos]!.idx;
+    setSelectionClearedByUpdate(false);
+    setSelectedIdx(nextIdx);
+    queueMicrotask(() => {
+      document.getElementById(`select-opt-${nextIdx}`)?.scrollIntoView?.({ block: "nearest" });
+    });
   };
 
-  const confirmSingleSelect = (idx: number) => {
+  const selectHasKeys = () => Boolean(selectDialog()?.params.keys && selectDialog()!.params.keys!.length > 0);
+
+  const resolveSelect = (idx: number, actionKey?: string) => {
     const s = selectDialog();
     if (!s) return;
-    const item = selectItems()[idx];
+    const items = selectItems();
+    const visible = selectableFilteredItems();
+    if (idx < 0 || !visible.some((v) => v.idx === idx)) return;
+    const item = items[idx];
     if (!isSelectableSelectItem(item)) return;
     const itemId = resolveSelectItemId(item);
+    const validChecked = checkedIndices().filter((i) => isSelectableSelectItem(items[i]));
     s.resolve({
       index: idx,
+      ...(s.params.multi ? { selected_indices: validChecked } : {}),
+      ...(actionKey !== undefined ? { key: actionKey } : {}),
       ...(itemId !== undefined ? { item_id: itemId } : {}),
       ...(item?.value !== undefined ? { value: item.value } : {}),
       filter: filterText(),
@@ -436,9 +509,21 @@ export function InteractionDialog(props: InteractionDialogProps) {
       : new Set<string>();
   });
 
+  const isUnsafeElicitationUrl = createMemo(() => {
+    const el = elicitationDialog();
+    if (!el) return false;
+    const hasUrl = typeof el.params.url === "string" || el.params.mode === "url";
+    if (!hasUrl) return false;
+    return parseSafeHttpUrl(el.params.url) === null;
+  });
+
   const submitElicitation = () => {
     const el = elicitationDialog();
     if (!el) return;
+    if (isUnsafeElicitationUrl()) {
+      setElicitError("Blocked unsafe elicitation URL.");
+      return;
+    }
     const content: Record<string, unknown> = {};
     const propsList = elicitProperties();
     const req = elicitRequiredSet();
@@ -446,6 +531,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
     for (const [key, prop] of propsList) {
       const raw = vals[key];
       const label = String(prop.title ?? key);
+      const arrChoices = getArrayItemChoices(prop);
       if (Array.isArray(prop.enum)) {
         if (raw !== undefined && raw !== "") {
           content[key] = raw;
@@ -478,6 +564,21 @@ export function InteractionDialog(props: InteractionDialogProps) {
           }
           content[key] = num;
         }
+      } else if (prop.type === "array" && arrChoices.length > 0) {
+        const chosen = Array.isArray(raw)
+          ? raw.filter((v) => arrChoices.some((opt) => deepEqual(opt.value, v)))
+          : [];
+        if (typeof prop.minItems === "number" && chosen.length < prop.minItems) {
+          setElicitError(`"${label}" requires at least ${prop.minItems} item(s).`);
+          return;
+        }
+        if (typeof prop.maxItems === "number" && chosen.length > prop.maxItems) {
+          setElicitError(`"${label}" allows at most ${prop.maxItems} item(s).`);
+          return;
+        }
+        if (chosen.length > 0 || !req.has(key)) {
+          content[key] = chosen;
+        }
       } else if (prop.type === "array" || prop.type === "object") {
         const rawStr = typeof raw === "string" ? raw.trim() : "";
         if (rawStr !== "") {
@@ -488,9 +589,19 @@ export function InteractionDialog(props: InteractionDialogProps) {
             setElicitError(`"${label}" must be valid JSON.`);
             return;
           }
-          if (prop.type === "array" && !Array.isArray(parsed)) {
-            setElicitError(`"${label}" must be a JSON array.`);
-            return;
+          if (prop.type === "array") {
+            if (!Array.isArray(parsed)) {
+              setElicitError(`"${label}" must be a JSON array.`);
+              return;
+            }
+            if (typeof prop.minItems === "number" && parsed.length < prop.minItems) {
+              setElicitError(`"${label}" requires at least ${prop.minItems} item(s).`);
+              return;
+            }
+            if (typeof prop.maxItems === "number" && parsed.length > prop.maxItems) {
+              setElicitError(`"${label}" allows at most ${prop.maxItems} item(s).`);
+              return;
+            }
           }
           if (
             prop.type === "object" &&
@@ -503,24 +614,14 @@ export function InteractionDialog(props: InteractionDialogProps) {
         }
       } else if (typeof raw === "string") {
         if (raw.trim() !== "") {
-          if (typeof prop.minLength === "number" && raw.length < prop.minLength) {
+          const codePointLen = [...raw].length;
+          if (typeof prop.minLength === "number" && codePointLen < prop.minLength) {
             setElicitError(`"${label}" must be at least ${prop.minLength} characters.`);
             return;
           }
-          if (typeof prop.maxLength === "number" && raw.length > prop.maxLength) {
+          if (typeof prop.maxLength === "number" && codePointLen > prop.maxLength) {
             setElicitError(`"${label}" must be at most ${prop.maxLength} characters.`);
             return;
-          }
-          if (typeof prop.pattern === "string") {
-            try {
-              const re = new RegExp(prop.pattern);
-              if (!re.test(raw)) {
-                setElicitError(`"${label}" does not match required pattern.`);
-                return;
-              }
-            } catch {
-              // Ignore invalid regex from untrusted schema
-            }
           }
           content[key] = raw;
         }
@@ -546,7 +647,16 @@ export function InteractionDialog(props: InteractionDialogProps) {
   };
 
   return (
-    <AppDialog open={Boolean(props.dialog)} onOpenChange={(open) => !open && cancel()}>
+    <AppDialog
+      open={Boolean(props.dialog)}
+      onOpenChange={(open) => !open && cancel()}
+      onOpenAutoFocus={(e) => {
+        if (primaryFieldRef) {
+          e.preventDefault();
+          primaryFieldRef.focus();
+        }
+      }}
+    >
       <Show when={dialogKey()} keyed>
         {(_key) => (
           <Switch>
@@ -581,11 +691,15 @@ export function InteractionDialog(props: InteractionDialogProps) {
                     when={textDialog()?.kind === "editor"}
                     fallback={
                       <input
+                        ref={(el) => {
+                          primaryFieldRef = el;
+                        }}
                         type={(() => {
                           const p = textDialog();
                           return p?.kind === "input" && p.params.secret ? "password" : "text";
                         })()}
                         class="sidebar-search"
+                        aria-label={textDialog()?.params.title || "Input"}
                         style={{ padding: "8px 10px", "font-size": "13.5px" }}
                         placeholder={(() => {
                           const p = textDialog();
@@ -601,7 +715,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                     }
                   >
                     <textarea
+                      ref={(el) => {
+                        primaryFieldRef = el;
+                      }}
                       class="sidebar-search"
+                      aria-label={textDialog()?.params.title || "Edit text"}
                       rows={10}
                       style={{ "font-family": "var(--font-mono)", resize: "vertical" }}
                       value={textValue()}
@@ -622,176 +740,275 @@ export function InteractionDialog(props: InteractionDialogProps) {
             </Match>
 
             <Match when={props.dialog?.kind === "select"}>
-              <>
-                <AppDialogHeader>
-                  <AppDialogTitle>{selectDialog()?.params.title || "Select"}</AppDialogTitle>
-                  <Show
-                    when={
-                      selectDialog()?.params.title_right !== undefined &&
-                      selectDialog()?.params.title_right !== null
-                    }
-                  >
-                    <NodeView node={selectDialog()!.params.title_right as WireNode} />
-                  </Show>
-                </AppDialogHeader>
-                <AppDialogBody
-                  onKeyDown={(e) => {
-                    if (isComposingKeyEvent(e)) return;
-                    if (e.key === "ArrowDown") {
-                      e.preventDefault();
-                      moveSelection(1);
-                    } else if (e.key === "ArrowUp") {
-                      e.preventDefault();
-                      moveSelection(-1);
-                    } else if (
-                      e.key === "Enter" &&
-                      !selectDialog()?.params.multi &&
-                      !(e.target instanceof Element && e.target.closest('[role="tab"]'))
-                    ) {
-                      e.preventDefault();
-                      confirmSingleSelect(selectedIdx());
-                    }
-                  }}
-                >
-                  <Show when={(selectDialog()?.params.body?.length ?? 0) > 0}>
-                    <div class="select-body" data-component="select-body">
-                      <For each={selectDialog()?.params.body}>
-                        {(line) => <NodeView node={line as WireNode} />}
-                      </For>
-                    </div>
-                  </Show>
-                  <Show when={(selectDialog()?.params.tabs?.length ?? 0) > 0}>
-                    <div class="select-tabs" role="tablist">
-                      <For each={selectDialog()?.params.tabs}>
-                        {(t, idx) => (
+              {(() => {
+                const tabRefs: HTMLButtonElement[] = [];
+                const onTabKeyDown = (e: KeyboardEvent) => {
+                  const tabs = selectDialog()?.params.tabs ?? [];
+                  if (tabs.length === 0) return;
+                  let next = activeTab();
+                  if (e.key === "ArrowRight") next = (activeTab() + 1) % tabs.length;
+                  else if (e.key === "ArrowLeft") next = (activeTab() - 1 + tabs.length) % tabs.length;
+                  else if (e.key === "Home") next = 0;
+                  else if (e.key === "End") next = tabs.length - 1;
+                  else return;
+                  e.preventDefault();
+                  const t = tabs[next];
+                  setActiveTab(next);
+                  const s = selectDialog();
+                  const nextItems =
+                    s?.params.items && s.params.items.length > 0
+                      ? s.params.items
+                      : (t?.items ?? []);
+                  const rawSel = typeof t?.selected === "number" ? t.selected : 0;
+                  setSelectionClearedByUpdate(false);
+                  setSelectedIdx(pickInitialSelectIndex(nextItems, rawSel));
+                  setCheckedIndices(
+                    nextItems
+                      .map((item, i) => (item.checked && isSelectableSelectItem(item) ? i : -1))
+                      .filter((i) => i >= 0),
+                  );
+                  tabRefs[next]?.focus();
+                };
+                return (
+                  <>
+                    <AppDialogHeader>
+                      <AppDialogTitle>{selectDialog()?.params.title || "Select"}</AppDialogTitle>
+                      <Show
+                        when={
+                          selectDialog()?.params.title_right !== undefined &&
+                          selectDialog()?.params.title_right !== null
+                        }
+                      >
+                        <NodeView node={selectDialog()!.params.title_right as WireNode} />
+                      </Show>
+                    </AppDialogHeader>
+                    <AppDialogBody
+                      onKeyDown={(e) => {
+                        if (isComposingKeyEvent(e)) return;
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          moveSelection(1);
+                        } else if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          moveSelection(-1);
+                        } else if (
+                          e.key === "Enter" &&
+                          !selectDialog()?.params.multi &&
+                          !(e.target instanceof Element && e.target.closest("button, [role='tab']"))
+                        ) {
+                          e.preventDefault();
+                          resolveSelect(activeSelectIdx());
+                        }
+                      }}
+                    >
+                      <Show when={(selectDialog()?.params.body?.length ?? 0) > 0}>
+                        <div class="select-body" data-component="select-body">
+                          <For each={selectDialog()?.params.body}>
+                            {(line) => <NodeView node={line as WireNode} />}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={(selectDialog()?.params.tabs?.length ?? 0) > 0}>
+                        <div
+                          class="select-tabs"
+                          role="tablist"
+                          aria-label="Categories"
+                          onKeyDown={onTabKeyDown}
+                        >
+                          <For each={selectDialog()?.params.tabs}>
+                            {(t, idx) => (
+                              <Button
+                                ref={(el: HTMLButtonElement) => {
+                                  tabRefs[idx()] = el;
+                                }}
+                                size="sm"
+                                role="tab"
+                                aria-selected={activeTab() === idx()}
+                                tabIndex={activeTab() === idx() ? 0 : -1}
+                                variant={activeTab() === idx() ? "primary" : "default"}
+                                onClick={() => {
+                                  setActiveTab(idx());
+                                  const s = selectDialog();
+                                  const nextItems =
+                                    s?.params.items && s.params.items.length > 0
+                                      ? s.params.items
+                                      : (t.items ?? []);
+                                  const rawSel = typeof t.selected === "number" ? t.selected : 0;
+                                  setSelectionClearedByUpdate(false);
+                                  setSelectedIdx(pickInitialSelectIndex(nextItems, rawSel));
+                                  setCheckedIndices(
+                                    nextItems
+                                      .map((item, i) => (item.checked && isSelectableSelectItem(item) ? i : -1))
+                                      .filter((i) => i >= 0),
+                                  );
+                                }}
+                              >
+                                {t.name ?? (t as { label?: string }).label ?? ""}
+                              </Button>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={selectDialog()?.params.allow_search !== false}>
+                        <input
+                          ref={(el) => {
+                            primaryFieldRef = el;
+                          }}
+                          type="text"
+                          class="sidebar-search"
+                          role={selectDialog()?.params.multi ? undefined : "combobox"}
+                          aria-label="Filter options"
+                          aria-controls={selectDialog()?.params.multi ? undefined : "select-options-list"}
+                          aria-expanded={
+                            selectDialog()?.params.multi ? undefined : filteredSelectItems().length > 0
+                          }
+                          aria-activedescendant={
+                            !selectDialog()?.params.multi && activeSelectIdx() >= 0
+                              ? `select-opt-${activeSelectIdx()}`
+                              : undefined
+                          }
+                          placeholder="Filter options…"
+                          value={filterText()}
+                          onInput={(e) => {
+                            setSelectionClearedByUpdate(false);
+                            setFilterText(e.currentTarget.value);
+                          }}
+                        />
+                      </Show>
+                      <div class={previewNode() !== undefined && previewNode() !== null ? "select-split" : ""}>
+                        <div
+                          id="select-options-list"
+                          role={selectDialog()?.params.multi ? "group" : "listbox"}
+                          aria-label={selectDialog()?.params.title || "Options"}
+                          style={{ display: "flex", "flex-direction": "column", gap: "4px" }}
+                        >
+                          <For each={filteredSelectItems()}>
+                            {({ item, idx }) => (
+                              <Show
+                                when={item.header !== true}
+                                fallback={
+                                  <div class="sidebar-group-label" data-select-header="true">
+                                    {item.label}
+                                  </div>
+                                }
+                              >
+                                <button
+                                  id={`select-opt-${idx}`}
+                                  type="button"
+                                  role={selectDialog()?.params.multi ? "checkbox" : "option"}
+                                  aria-checked={
+                                    selectDialog()?.params.multi ? checkedIndices().includes(idx) : undefined
+                                  }
+                                  aria-selected={
+                                    selectDialog()?.params.multi ? undefined : activeSelectIdx() === idx
+                                  }
+                                  disabled={Boolean(item.disabled)}
+                                  class={`session-item ${activeSelectIdx() === idx ? "active" : ""}`}
+                                  onMouseEnter={() => {
+                                    if (isSelectableSelectItem(item)) {
+                                      setSelectionClearedByUpdate(false);
+                                      setSelectedIdx(idx);
+                                    }
+                                  }}
+                                  onFocus={() => {
+                                    if (isSelectableSelectItem(item)) {
+                                      setSelectionClearedByUpdate(false);
+                                      setSelectedIdx(idx);
+                                    }
+                                  }}
+                                  onClick={() => {
+                                    if (!isSelectableSelectItem(item)) return;
+                                    setSelectionClearedByUpdate(false);
+                                    setSelectedIdx(idx);
+                                    if (selectDialog()?.params.multi) {
+                                      setCheckedIndices((prev) =>
+                                        prev.includes(idx)
+                                          ? prev.filter((x) => x !== idx)
+                                          : [...prev, idx],
+                                      );
+                                    } else if (!selectHasKeys()) {
+                                      resolveSelect(idx);
+                                    }
+                                  }}
+                                >
+                                  <div class="session-item-title">
+                                    <Show when={selectDialog()?.params.multi}>
+                                      <span aria-hidden="true" style={{ "margin-right": "6px" }}>
+                                        {checkedIndices().includes(idx) ? "[x]" : "[ ]"}
+                                      </span>
+                                    </Show>
+                                    {item.label}
+                                  </div>
+                                  <Show when={item.detail}>
+                                    <div class="session-item-meta">{item.detail}</div>
+                                  </Show>
+                                  <Show when={item.lines && item.lines.length > 0}>
+                                    <div class="text-[12px] text-dim-foreground">
+                                      <For each={item.lines}>
+                                        {(line) => <NodeView node={line as WireNode} />}
+                                      </For>
+                                    </div>
+                                  </Show>
+                                </button>
+                              </Show>
+                            )}
+                          </For>
+                        </div>
+                        <Show when={previewNode() !== undefined && previewNode() !== null}>
+                          <div class="select-preview-pane" data-component="select-preview">
+                            <NodeView node={previewNode()} />
+                          </div>
+                        </Show>
+                      </div>
+                    </AppDialogBody>
+                    <AppDialogFooter>
+                      <Button onClick={cancel}>Cancel</Button>
+                      <For each={selectDialog()?.params.keys ?? []}>
+                        {(k) => (
                           <Button
-                            size="sm"
-                            role="tab"
-                            aria-selected={activeTab() === idx()}
-                            variant={activeTab() === idx() ? "primary" : "default"}
-                            onClick={() => {
-                              setActiveTab(idx());
-                              const s = selectDialog();
-                              const nextItems =
-                                s?.params.items && s.params.items.length > 0
-                                  ? s.params.items
-                                  : (t.items ?? []);
-                              const rawSel = typeof t.selected === "number" ? t.selected : 0;
-                              setSelectedIdx(pickInitialSelectIndex(nextItems, rawSel));
-                              setCheckedIndices(
-                                nextItems
-                                  .map((item, i) => (item.checked && isSelectableSelectItem(item) ? i : -1))
-                                  .filter((i) => i >= 0),
-                              );
-                            }}
+                            disabled={activeSelectIdx() < 0}
+                            onClick={() => resolveSelect(activeSelectIdx(), k.key)}
                           >
-                            {t.name ?? (t as { label?: string }).label ?? ""}
+                            <span>{k.label || k.key}</span>
+                            <Show when={k.label && k.label !== k.key}>
+                              <span class="rich-chip ml-1.5 text-[11px]" aria-hidden="true">
+                                {k.key}
+                              </span>
+                            </Show>
                           </Button>
                         )}
                       </For>
-                    </div>
-                  </Show>
-                  <Show when={selectDialog()?.params.allow_search !== false}>
-                    <input
-                      type="text"
-                      class="sidebar-search"
-                      aria-label="Filter options"
-                      placeholder="Filter options…"
-                      value={filterText()}
-                      onInput={(e) => setFilterText(e.currentTarget.value)}
-                    />
-                  </Show>
-                  <div class={previewNode() !== undefined && previewNode() !== null ? "select-split" : ""}>
-                    <div style={{ display: "flex", "flex-direction": "column", gap: "4px" }}>
-                      <For each={filteredSelectItems()}>
-                        {({ item, idx }) => (
-                          <Show
-                            when={item.header !== true}
-                            fallback={
-                              <div class="sidebar-group-label" data-select-header="true">
-                                {item.label}
-                              </div>
+                      <Show when={selectDialog()?.params.multi || selectHasKeys()}>
+                        <Button
+                          variant="primary"
+                          disabled={!selectDialog()?.params.multi && activeSelectIdx() < 0}
+                          onClick={() => {
+                            const s = selectDialog();
+                            if (!s) return;
+                            if (s.params.multi) {
+                              const items = selectItems();
+                              const validChecked = checkedIndices().filter((idx) =>
+                                isSelectableSelectItem(items[idx]),
+                              );
+                              s.resolve({
+                                index: validChecked[0] ?? null,
+                                selected_indices: validChecked,
+                                filter: filterText(),
+                                ...(s.params.tabs?.length ? { tab: activeTab() } : {}),
+                              });
+                            } else {
+                              resolveSelect(activeSelectIdx());
                             }
-                          >
-                            <button
-                              type="button"
-                              disabled={Boolean(item.disabled)}
-                              class={`session-item ${selectedIdx() === idx ? "active" : ""}`}
-                              onMouseEnter={() => {
-                                if (isSelectableSelectItem(item)) setSelectedIdx(idx);
-                              }}
-                              onFocus={() => {
-                                if (isSelectableSelectItem(item)) setSelectedIdx(idx);
-                              }}
-                              onClick={() => {
-                                if (!isSelectableSelectItem(item)) return;
-                                setSelectedIdx(idx);
-                                if (selectDialog()?.params.multi) {
-                                  setCheckedIndices((prev) =>
-                                    prev.includes(idx)
-                                      ? prev.filter((x) => x !== idx)
-                                      : [...prev, idx],
-                                  );
-                                } else {
-                                  confirmSingleSelect(idx);
-                                }
-                              }}
-                            >
-                              <div class="session-item-title">
-                                <Show when={selectDialog()?.params.multi}>
-                                  <span style={{ "margin-right": "6px" }}>
-                                    {checkedIndices().includes(idx) ? "[x]" : "[ ]"}
-                                  </span>
-                                </Show>
-                                {item.label}
-                              </div>
-                              <Show when={item.detail}>
-                                <div class="session-item-meta">{item.detail}</div>
-                              </Show>
-                              <Show when={item.lines && item.lines.length > 0}>
-                                <div class="text-[12px] text-dim-foreground">
-                                  <For each={item.lines}>
-                                    {(line) => <NodeView node={line as WireNode} />}
-                                  </For>
-                                </div>
-                              </Show>
-                            </button>
-                          </Show>
-                        )}
-                      </For>
-                    </div>
-                    <Show when={previewNode() !== undefined && previewNode() !== null}>
-                      <div class="select-preview-pane" data-component="select-preview">
-                        <NodeView node={previewNode()} />
-                      </div>
-                    </Show>
-                  </div>
-                </AppDialogBody>
-                <AppDialogFooter>
-                  <Button onClick={cancel}>Cancel</Button>
-                  <Show when={selectDialog()?.params.multi}>
-                    <Button
-                      variant="primary"
-                      onClick={() => {
-                        const s = selectDialog();
-                        if (!s) return;
-                        const items = selectItems();
-                        const validChecked = checkedIndices().filter((idx) =>
-                          isSelectableSelectItem(items[idx]),
-                        );
-                        s.resolve({
-                          index: validChecked[0] ?? null,
-                          selected_indices: validChecked,
-                          filter: filterText(),
-                          ...(s.params.tabs?.length ? { tab: activeTab() } : {}),
-                        });
-                      }}
-                    >
-                      {selectDialog()?.params.accept_label || "Confirm"}
-                    </Button>
-                  </Show>
-                </AppDialogFooter>
-              </>
+                          }}
+                        >
+                          {selectDialog()?.params.accept_label ||
+                            (selectDialog()?.params.multi ? "Confirm" : "Select")}
+                        </Button>
+                      </Show>
+                    </AppDialogFooter>
+                  </>
+                );
+              })()}
             </Match>
 
             <Match when={props.dialog?.kind === "questions"}>
@@ -803,6 +1020,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                   <For each={questionsDialog()?.params.questions}>
                     {(q, idx) => {
                       const key = questionKey(q, idx());
+                      const qTitleId = `question-label-${idx()}`;
                       const isMulti = Boolean(q.multi_select ?? q.multiple);
                       const allowCustom = (q.allow_custom ?? q.allow_other) !== false;
                       const allowSkip = q.allow_skip !== false;
@@ -819,9 +1037,9 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         }));
                       };
                       return (
-                        <div class="question-block" data-question-id={key}>
+                        <div class="question-block" data-question-id={key} role="group" aria-labelledby={qTitleId}>
                           <div class="flex items-center justify-between gap-2">
-                            <strong class="text-[14px]">{q.question}</strong>
+                            <strong id={qTitleId} class="text-[14px]">{q.question}</strong>
                             <div class="flex items-center gap-2 shrink-0">
                               <Show when={q.header}>
                                 <span class="text-[13px] text-muted-foreground font-medium">{q.header}</span>
@@ -863,6 +1081,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                   return (
                                     <button
                                       type="button"
+                                      aria-pressed={active()}
                                       class={`session-item ${active() ? "active" : ""}`}
                                       onClick={() => {
                                         if (isMulti) {
@@ -881,7 +1100,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                     >
                                       <div class="session-item-title">
                                         <Show when={isMulti}>
-                                          <span class="mr-1.5 font-mono">
+                                          <span aria-hidden="true" class="mr-1.5 font-mono">
                                             {active() ? "[x]" : "[ ]"}
                                           </span>
                                         </Show>
@@ -903,6 +1122,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                             <input
                               type={q.secret ? "password" : "text"}
                               class="sidebar-search"
+                              aria-label={q.options?.length ? `${q.question} (custom answer)` : q.question}
                               placeholder={
                                 q.options?.length ? "Or enter custom answer…" : "Type your answer…"
                               }
@@ -969,7 +1189,10 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           const title = String(prop.title ?? key);
                           const isRequired = elicitRequiredSet().has(key);
                           const enumVals = Array.isArray(prop.enum) ? prop.enum : null;
-                          const isJsonField = prop.type === "array" || prop.type === "object";
+                          const arrChoices = getArrayItemChoices(prop);
+                          const isJsonField =
+                            (prop.type === "array" && arrChoices.length === 0) ||
+                            prop.type === "object";
                           const inputType =
                             prop.type === "number" || prop.type === "integer"
                               ? "number"
@@ -986,62 +1209,123 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                 when={prop.type === "boolean" && !enumVals}
                                 fallback={
                                   <>
-                                    <label for={fieldId} class="text-[13px] font-medium">
-                                      {title}
-                                      {isRequired ? " *" : ""}
-                                    </label>
+                                    <Show
+                                      when={arrChoices.length > 0}
+                                      fallback={
+                                        <label for={fieldId} class="text-[13px] font-medium">
+                                          {title}
+                                          {isRequired ? " *" : ""}
+                                        </label>
+                                      }
+                                    >
+                                      <span id={`${fieldId}-label`} class="text-[13px] font-medium">
+                                        {title}
+                                        {isRequired ? " *" : ""}
+                                      </span>
+                                    </Show>
                                     <Show when={typeof prop.description === "string"}>
                                       <div class="text-[12px] text-dim-foreground">
                                         {prop.description as string}
                                       </div>
                                     </Show>
-                                    <Show
-                                      when={enumVals}
-                                      fallback={
-                                        <Show
-                                          when={isJsonField}
-                                          fallback={
-                                            <input
-                                              id={fieldId}
-                                              name={key}
-                                              type={inputType}
-                                              step={
-                                                prop.type === "integer"
-                                                  ? "1"
-                                                  : prop.type === "number"
-                                                    ? "any"
-                                                    : undefined
-                                              }
-                                              class="sidebar-search"
-                                              readOnly={"const" in prop}
-                                              value={String(elicitValues()[key] ?? "")}
-                                              onInput={(e) => {
-                                                const v = e.currentTarget.value;
-                                                setElicitValues((prev) => ({ ...prev, [key]: v }));
-                                              }}
-                                            />
-                                          }
-                                        >
-                                          <textarea
-                                            id={fieldId}
-                                            name={key}
-                                            rows={3}
-                                            class="sidebar-search font-mono"
-                                            readOnly={"const" in prop}
-                                            placeholder={
-                                              prop.type === "array"
-                                                ? '["item"]'
-                                                : '{"key": "value"}'
+                                      <Show
+                                        when={enumVals}
+                                        fallback={
+                                          <Show
+                                            when={arrChoices.length > 0}
+                                            fallback={
+                                              <Show
+                                                when={isJsonField}
+                                                fallback={
+                                                  <input
+                                                    id={fieldId}
+                                                    name={key}
+                                                    type={inputType}
+                                                    step={
+                                                      prop.type === "integer"
+                                                        ? "1"
+                                                        : prop.type === "number"
+                                                          ? "any"
+                                                          : undefined
+                                                    }
+                                                    class="sidebar-search"
+                                                    readOnly={"const" in prop}
+                                                    value={String(elicitValues()[key] ?? "")}
+                                                    onInput={(e) => {
+                                                      const v = e.currentTarget.value;
+                                                      setElicitValues((prev) => ({ ...prev, [key]: v }));
+                                                    }}
+                                                  />
+                                                }
+                                              >
+                                                <textarea
+                                                  id={fieldId}
+                                                  name={key}
+                                                  rows={3}
+                                                  class="sidebar-search font-mono"
+                                                  readOnly={"const" in prop}
+                                                  placeholder={
+                                                    prop.type === "array"
+                                                      ? '["item"]'
+                                                      : '{"key": "value"}'
+                                                  }
+                                                  value={String(elicitValues()[key] ?? "")}
+                                                  onInput={(e) => {
+                                                    const v = e.currentTarget.value;
+                                                    setElicitValues((prev) => ({ ...prev, [key]: v }));
+                                                  }}
+                                                />
+                                              </Show>
                                             }
-                                            value={String(elicitValues()[key] ?? "")}
-                                            onInput={(e) => {
-                                              const v = e.currentTarget.value;
-                                              setElicitValues((prev) => ({ ...prev, [key]: v }));
-                                            }}
-                                          />
-                                        </Show>
-                                      }
-                                    >
+                                          >
+                                            <div
+                                              id={fieldId}
+                                              role="group"
+                                              aria-labelledby={`${fieldId}-label`}
+                                              class="flex flex-col gap-1.5"
+                                            >
+                                              <For each={arrChoices}>
+                                                {(choice) => {
+                                                  const selectedArr = () =>
+                                                    Array.isArray(elicitValues()[key])
+                                                      ? (elicitValues()[key] as unknown[])
+                                                      : [];
+                                                  const checked = () =>
+                                                    selectedArr().some((v) =>
+                                                      deepEqual(v, choice.value),
+                                                    );
+                                                  return (
+                                                    <label class="flex items-center gap-2 text-[13px] cursor-pointer">
+                                                      <input
+                                                        type="checkbox"
+                                                        checked={checked()}
+                                                        onChange={(e) => {
+                                                          const on = e.currentTarget.checked;
+                                                          const cur = selectedArr();
+                                                          const next = on
+                                                            ? cur.some((v) =>
+                                                                deepEqual(v, choice.value),
+                                                              )
+                                                              ? cur
+                                                              : [...cur, choice.value]
+                                                            : cur.filter(
+                                                                (v) => !deepEqual(v, choice.value),
+                                                              );
+                                                          setElicitValues((prev) => ({
+                                                            ...prev,
+                                                            [key]: next,
+                                                          }));
+                                                        }}
+                                                      />
+                                                      <span>{choice.label}</span>
+                                                    </label>
+                                                  );
+                                                }}
+                                              </For>
+                                            </div>
+                                          </Show>
+                                        }
+                                      >
                                       {(opts) => {
                                         const selectedIdxStr = () => {
                                           const cur = elicitValues()[key];
@@ -1115,7 +1399,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                   <Button onClick={() => elicitationDialog()?.resolve({ action: "decline" })}>
                     Decline
                   </Button>
-                  <Button variant="primary" onClick={submitElicitation}>
+                  <Button
+                    variant="primary"
+                    disabled={isUnsafeElicitationUrl()}
+                    onClick={submitElicitation}
+                  >
                     Accept
                   </Button>
                 </AppDialogFooter>
