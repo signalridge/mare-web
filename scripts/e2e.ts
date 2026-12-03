@@ -219,12 +219,18 @@ try {
   await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: 10_000 });
   await page.locator('[data-component="overlay-surface"] button[aria-label="Close overlay"]').click();
   await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
+  await page.getByRole("button", { name: "New thread", exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".session-item").length >= 2, null, {
+    timeout: 10_000,
+  });
   await page.locator(".session-item:not(.active) button.session-item-select").first().click();
-  await page.waitForTimeout(250);
-  await page.locator(".session-item:not(.active) button.session-item-select", { hasText: /Done/ }).first().click().catch(async () => {
-    await page.locator(".session-item:not(.active) button.session-item-select").first().click();
+  await page.waitForFunction(() => document.body.innerText.includes("Done! Created"), null, {
+    timeout: 10_000,
   });
   await page.waitForTimeout(250);
+  if ((await page.locator('[data-component="overlay-surface"]').count()) !== 0) {
+    throw new Error("Expected dismissed /help overlay to remain closed after switching back to session");
+  }
   await page.reload();
   await page.locator("textarea.composer-textarea").waitFor({ state: "visible", timeout: 10_000 });
   await page.waitForTimeout(300);
@@ -235,9 +241,13 @@ try {
   // #40 & #42: Typing /new switches to a fresh session and autofocuses composer
   await textarea.fill("/new");
   await textarea.press("Enter");
-  await page.waitForFunction(() => document.querySelectorAll(".session-item").length >= 3, null, {
-    timeout: 10_000,
-  });
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".session-item").length >= 2 &&
+      !document.body.innerText.includes("Done! Created"),
+    null,
+    { timeout: 10_000 },
+  );
   await page.waitForFunction(
     () => document.activeElement?.classList?.contains("composer-textarea") === true,
     null,
