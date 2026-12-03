@@ -1215,6 +1215,7 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
   let openFence: { char: "`" | "~"; len: number } | null = null;
   let nestedDepth = 0;
   let lastUnmatchedClose = -1;
+  let frozenUnclosedFallback = -1;
   let lastAnyClose = -1;
 
   while (pos < text.length) {
@@ -1236,6 +1237,7 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
         ) {
           openFence = null;
           nestedDepth = 0;
+          frozenUnclosedFallback = -1;
           pos = nlIdx === -1 ? text.length : nlIdx + 1;
           continue;
         }
@@ -1279,13 +1281,19 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
         }
         col = closeIdx + closeTag.length;
       } else if (openMatch) {
-        if (!openFence || lastUnmatchedClose !== -1) {
-          return lastUnmatchedClose;
+        if (!openFence) {
+          return frozenUnclosedFallback !== -1 ? frozenUnclosedFallback : lastUnmatchedClose;
         }
         const isSameOpen =
           closeTag === "</attached_file>"
             ? openMatch[0].startsWith("<attached_file")
             : openMatch[0].startsWith("<file");
+        if (isSameOpen && lastUnmatchedClose !== -1) {
+          return lastUnmatchedClose;
+        }
+        if (lastUnmatchedClose !== -1 && frozenUnclosedFallback === -1) {
+          frozenUnclosedFallback = lastUnmatchedClose;
+        }
         if (isSameOpen) {
           nestedDepth += 1;
         }
@@ -1296,6 +1304,9 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
     pos = nlIdx === -1 ? text.length : nlIdx + 1;
   }
 
+  if (frozenUnclosedFallback !== -1) {
+    return frozenUnclosedFallback;
+  }
   return lastUnmatchedClose !== -1 ? lastUnmatchedClose : lastAnyClose;
 }
 

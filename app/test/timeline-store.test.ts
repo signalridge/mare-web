@@ -6632,6 +6632,19 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsed.displayText).not.toContain("</file>");
     expect(parsed.displayText).not.toContain("Still inside first.md");
     expect(parsed.displayText).not.toContain("const y = 2;");
+
+    const balancedWithInnerFileTag = [
+      "question",
+      '<attached_file name="README.md">',
+      "```xml",
+      "</attached_file>",
+      '<file path="example">hello</file>',
+      "```",
+      "</attached_file>",
+    ].join("\n");
+    const parsedBalanced = parseUserAttachedFiles(balancedWithInnerFileTag);
+    expect(parsedBalanced.files).toEqual([{ label: "README.md", kind: "attached_file" }]);
+    expect(parsedBalanced.displayText).toBe("question");
   });
 });
 
