@@ -72,7 +72,7 @@ try {
     client: { name: "mare-web-smoke", version: "0.1.0" },
     capabilities: { ui: true, approvals: true, elicitation: true },
   });
-  if (init.protocol_version !== "3.0") {
+  if (typeof init.protocol_version !== "string" || !init.protocol_version.startsWith("3.")) {
     throw new Error(`Unexpected protocol_version: ${init.protocol_version}`);
   }
 

@@ -168,7 +168,7 @@ try {
 
   // 5. Create a new session in sidebar and switch back
   console.log("[e2e] 5. creating new session...");
-  await page.getByRole("button", { name: "+ New" }).click();
+  await page.getByRole("button", { name: "New thread", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll(".session-item").length >= 2, null, {
     timeout: 10_000,
   });
@@ -231,7 +231,7 @@ try {
     throw new Error(`mare token rotate failed: ${rotateRes.stderr.toString()}`);
   }
   // Trigger a live WS frame so the server's WS pump detects token rotation immediately instead of waiting for ping interval
-  await page.getByRole("button", { name: "+ New" }).click();
+  await page.getByRole("button", { name: "New thread", exact: true }).click();
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Login required") &&
