@@ -6102,6 +6102,23 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       expect(ws.sent.some((m) => m.method === "session.delete" && m.params?.session_id === "s-init")).toBe(false);
       expect(store.activeSession()?.session_id).toBe("s-init");
       expect(store.toasts().some((t) => t.level === "error" && /^Session is in use/i.test(t.text))).toBe(true);
+
+      // 5. Delete active s-init while session.close returns { closed: false, reason: "in_use" }:
+      // aborts session.delete and shows "Session is in use (in_use)." error toast.
+      closeResponses.set("s-init", { closed: false, reason: "in_use" });
+      await store.deleteSession("s-init");
+      await Bun.sleep(20);
+      expect(ws.sent.some((m) => m.method === "session.delete" && m.params?.session_id === "s-init")).toBe(false);
+      expect(store.activeSession()?.session_id).toBe("s-init");
+      expect(store.toasts().some((t) => t.level === "error" && /Session is in use \(in_use\)/i.test(t.text))).toBe(true);
+
+      // 6. Delete visited s-visited while session.close returns { closed: false } without a reason
+      // (already-unloaded saved thread): proceeds to session.delete and removes s-visited from sessions().
+      closeResponses.set("s-visited", { closed: false });
+      await store.deleteSession("s-visited");
+      await Bun.sleep(20);
+      expect(ws.sent.some((m) => m.method === "session.delete" && m.params?.session_id === "s-visited")).toBe(true);
+      expect(store.sessions().some((s) => s.session_id === "s-visited")).toBe(false);
     } finally {
       store.stop();
     }
@@ -6243,9 +6260,9 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     }
   });
 
-  test("Astra Should-Fix #1 & #2: busy /new & /clear send guarded agent.cancel and abort on error; fast switch-back awaits inflight session.close", async () => {
+  test("Astra Should-Fix #1 & #2: busy /new & /clear require observed turnId, verify agent.cancel ack, and abort on error/mismatch; fast switch-back awaits inflight session.close", async () => {
     const ws = new WaveWs();
-    let failCancel = true;
+    let cancelMode: "reject" | "empty" | "unmatched" | "cancelled_false" | "wrong_turn" | "ack" = "reject";
     let releaseCloseS1: (() => void) | null = null;
     const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
     try {
@@ -6270,12 +6287,20 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
             session: { session_id: "s1", session_epoch: "ep-s1", cwd: "/repo", loaded: true },
           });
         } else if (msg.method === "agent.cancel") {
-          if (failCancel) {
+          if (cancelMode === "reject") {
             queueMicrotask(() =>
               emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "cancel rejected" } }),
             );
+          } else if (cancelMode === "empty") {
+            reply({});
+          } else if (cancelMode === "unmatched") {
+            reply({ removed: [] });
+          } else if (cancelMode === "cancelled_false") {
+            reply({ cancelled: false, turn_id: msg.params.turn_id });
+          } else if (cancelMode === "wrong_turn") {
+            reply({ removed: [], turn_id: "turn-other" });
           } else {
-            reply({ cancelled: true });
+            reply({ removed: [], turn_id: msg.params.turn_id });
           }
         } else if (msg.method === "session.create") {
           reply({ session_id: "s-fresh", session_epoch: "ep-fresh", cwd: "/repo", loaded: true });
@@ -6304,7 +6329,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       ws.open();
       await Bun.sleep(35);
 
-      // Make s1 busy with turn_id
+      // Busy without observed activeTurnId() must warn and abort without sending unguarded agent.cancel or session.create
       ws.emit({
         jsonrpc: "2.0",
         method: "event",
@@ -6313,6 +6338,27 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
           session_id: "s1",
           session_epoch: "ep-s1",
           seq: 2,
+          data: {},
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.busy()).toBe(true);
+      expect(store.activeTurnId()).toBeNull();
+      await store.sendPrompt("/new");
+      await store.sendPrompt("/clear");
+      expect(ws.sent.some((m) => m.method === "agent.cancel")).toBe(false);
+      expect(ws.sent.some((m) => m.method === "session.create")).toBe(false);
+      expect(store.toasts().some((t) => t.level === "warning")).toBe(true);
+
+      // Make s1 busy with turn_id
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "turn/started",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          seq: 3,
           data: { turn_id: "turn-99" },
         },
       });
@@ -6332,11 +6378,20 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       expect(ws.sent.some((m) => m.method === "session.create")).toBe(false);
       expect(store.toasts().some((t) => t.level === "error" && t.text.includes("cancel rejected"))).toBe(true);
 
-      // Same guard on /clear when cancel succeeds -> creates session
-      failCancel = false;
+      // Empty {}, Core turn_mismatch { removed: [] }, cancelled:false, or mismatched turn_id abort session.create
+      for (const mode of ["empty", "unmatched", "cancelled_false", "wrong_turn"] as const) {
+        cancelMode = mode;
+        const lastToastId = store.toasts().at(-1)?.id ?? 0;
+        await store.sendPrompt("/new");
+        expect(ws.sent.some((m) => m.method === "session.create")).toBe(false);
+        expect(store.toasts().some((t) => t.id > lastToastId && t.level === "warning")).toBe(true);
+      }
+
+      // Same guard on /clear when cancel returns acknowledged turn_id -> creates session
+      cancelMode = "ack";
       await store.sendPrompt("/clear");
       await Bun.sleep(25);
-      expect(ws.sent.filter((m) => m.method === "agent.cancel").length).toBe(2);
+      expect(ws.sent.filter((m) => m.method === "agent.cancel").length).toBe(6);
       expect(store.activeSession()?.session_id).toBe("s-fresh");
 
       // Should-Fix #2: fast session switch-back awaits inflight session.close before dispatching session.load
@@ -6404,6 +6459,49 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsed.displayText).toContain('<file path="example.ts"></file>');
     expect(parsed.displayText).not.toContain("const x = 1;");
     expect(parsed.displayText).not.toContain('{"ok": true}');
+  });
+
+  test("Astra Orig Should-Fix #8: parseUserAttachedFiles keeps fenced closing tags inside attached files inside a single chip", () => {
+    const input = [
+      "Summarize this guide",
+      '<attached_file name="attachment-guide.md">',
+      "# Attachment format",
+      "```xml",
+      '<attached_file name="nested.md">',
+      "nested body",
+      "</attached_file>",
+      "```",
+      "Trailing section after fence.",
+      "~~~xml",
+      "```",
+      "</attached_file>",
+      "~~~",
+      "````markdown",
+      "```",
+      "</attached_file>",
+      "```",
+      "````",
+      "Final line of guide.",
+      "</attached_file>",
+      '<file path="docs/raw.md">',
+      "```xml",
+      "</file>",
+      "```",
+      "After inner file tag.",
+      "</file>",
+    ].join("\n");
+
+    const parsed = parseUserAttachedFiles(input);
+    expect(parsed.files).toEqual([
+      { label: "attachment-guide.md", kind: "attached_file" },
+      { label: "docs/raw.md", kind: "file" },
+    ]);
+    expect(parsed.displayText).toBe("Summarize this guide");
+    expect(parsed.displayText).not.toContain("Trailing section after fence.");
+    expect(parsed.displayText).not.toContain("Final line of guide.");
+    expect(parsed.displayText).not.toContain("After inner file tag.");
+    expect(parsed.displayText).not.toContain("</attached_file>");
+    expect(parsed.displayText).not.toContain("</file>");
   });
 });
 

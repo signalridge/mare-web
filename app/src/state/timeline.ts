@@ -1201,6 +1201,71 @@ export interface UserAttachedFile {
   kind: "attached_file" | "file";
 }
 
+/**
+ * Find the closing `</attached_file>` or `</file>` tag outside nested fenced code blocks
+ * inside an attachment body, falling back to the first seen tag if a trailing fence was unclosed.
+ */
+function findAttachmentCloseTag(text: string, startPos: number, closeTag: string): number {
+  if (!text.includes("```", startPos) && !text.includes("~~~", startPos)) {
+    return text.indexOf(closeTag, startPos);
+  }
+  let pos = startPos;
+  let openFence: { char: "`" | "~"; len: number } | null = null;
+  let fallbackCloseIdx = -1;
+
+  while (pos < text.length) {
+    const nlIdx = text.indexOf("\n", pos);
+    const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+    const atLineStart = pos === 0 || text[pos - 1] === "\n";
+    let line = text.slice(pos, lineEnd);
+    if (line.endsWith("\r")) {
+      line = line.slice(0, -1);
+    }
+
+    if (atLineStart) {
+      if (openFence) {
+        const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (
+          closeMatch &&
+          closeMatch[1]![0] === openFence.char &&
+          closeMatch[1]!.length >= openFence.len
+        ) {
+          openFence = null;
+          pos = nlIdx === -1 ? text.length : nlIdx + 1;
+          continue;
+        }
+      } else {
+        const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+        if (openMatch) {
+          const marker = openMatch[1]!;
+          const info = openMatch[2] ?? "";
+          const char = marker[0] as "`" | "~";
+          if (char === "~" || !info.includes("`")) {
+            openFence = { char, len: marker.length };
+            pos = nlIdx === -1 ? text.length : nlIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    const closeIdx = line.indexOf(closeTag);
+    if (closeIdx !== -1) {
+      const absIdx = pos + closeIdx;
+      if (!openFence) {
+        return absIdx;
+      }
+      if (fallbackCloseIdx === -1) {
+        fallbackCloseIdx = absIdx;
+      }
+    }
+
+    pos = nlIdx === -1 ? text.length : nlIdx + 1;
+  }
+
+  return fallbackCloseIdx;
+}
+
 /** Extract `<attached_file name="...">` and `<file path="...">` blocks outside top-level fenced code blocks into compact attachment pills. */
 export function parseUserAttachedFiles(text: string): {
   displayText: string;
@@ -1245,7 +1310,7 @@ export function parseUserAttachedFiles(text: string): {
 
     const isAttachedFile = match[2] !== undefined;
     const closeTag = isAttachedFile ? "</attached_file>" : "</file>";
-    const closeIdx = text.indexOf(closeTag, matchEnd);
+    const closeIdx = findAttachmentCloseTag(text, matchEnd, closeTag);
     if (closeIdx === -1) {
       outParts.push(text.slice(pos, matchEnd));
       pos = matchEnd;

@@ -3829,7 +3829,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
             if_unused: true,
           };
           const closeRes = await rpc.call<SessionCloseResult>("session.close", closeParams);
-          if (closeRes?.closed === false) {
+          if (closeRes?.closed === false && closeRes.reason) {
             throw new Error(formatSessionInUseReason(closeRes.reason));
           }
           closedBeforeDelete = true;
@@ -4063,13 +4063,35 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         if (/^\/(?:new|clear)(?:\s|$)/.test(trimmed)) {
           failedPromptRetry = null;
           if (busy()) {
-            const turnId = activeTurnId();
-            await rpc.call("agent.cancel", {
+            const turnId = nonEmptyStr(activeTurnId());
+            if (!turnId) {
+              pushToast(
+                "Wait for the current turn to finish before starting a new session.",
+                "warning",
+              );
+              return;
+            }
+            const cancelRes = await rpc.call<{
+              turn_id?: string;
+              cancelled?: boolean;
+              removed?: unknown[];
+            }>("agent.cancel", {
               session_id: s.session_id,
               ...(s.session_epoch ? { expected_epoch: s.session_epoch } : {}),
-              ...(turnId ? { turn_id: turnId } : {}),
+              turn_id: turnId,
               clear_queue: true,
             });
+            const ackTurnId = nonEmptyStr(cancelRes?.turn_id);
+            const acknowledged =
+              cancelRes?.cancelled !== false &&
+              (ackTurnId === turnId || (ackTurnId === null && cancelRes?.cancelled === true));
+            if (!acknowledged) {
+              pushToast(
+                "Current turn could not be cancelled yet; wait for it to finish before starting a new session.",
+                "warning",
+              );
+              return;
+            }
           }
           await createSession();
           return;
