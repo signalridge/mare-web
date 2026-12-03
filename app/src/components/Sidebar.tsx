@@ -90,6 +90,7 @@ export interface SidebarProps {
   onNavigateView?: (view: StudioView) => void;
   hasMore?: boolean;
   loadingMore?: boolean;
+  creatingSession?: boolean;
   onSelect: (sessionId: string) => void;
   onPeekSubagent?: (subagentId: string, parentSessionId?: string) => void;
   onCreate: () => void;
@@ -293,6 +294,7 @@ export function Sidebar(props: SidebarProps) {
           class="sidebar-new-btn"
           aria-label="New thread"
           title="New thread (Ctrl+Shift+O)"
+          disabled={props.creatingSession}
           onClick={props.onCreate}
         >
           <SquarePen size={14} aria-hidden="true" />

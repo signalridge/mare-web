@@ -1,3 +1,4 @@
+import { Check } from "lucide-solid";
 import { NodeView, type WireNode } from "@mare-web/node-renderer";
 import {
   createEffect,
@@ -36,6 +37,15 @@ interface QuestionDraft {
   selected: string[];
   custom: string;
   skipped: boolean;
+}
+
+export function parseCheckboxLabel(rawLabel: string): { label: string; checked: boolean | null } {
+  const match = /^\[(x|X| )\]\s+(.*)$/s.exec(rawLabel);
+  if (!match) return { label: rawLabel, checked: null };
+  return {
+    label: match[2] ?? "",
+    checked: match[1]!.toLowerCase() === "x",
+  };
 }
 
 function parseSafeHttpUrl(raw?: string | null): string | null {
@@ -932,12 +942,28 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                   }}
                                 >
                                   <div class="session-item-title">
-                                    <Show when={selectDialog()?.params.multi}>
-                                      <span aria-hidden="true" style={{ "margin-right": "6px" }}>
-                                        {checkedIndices().includes(idx) ? "[x]" : "[ ]"}
-                                      </span>
-                                    </Show>
-                                    {item.label}
+                                    {(() => {
+                                      const parsed = parseCheckboxLabel(item.label);
+                                      const showBox = Boolean(selectDialog()?.params.multi) || parsed.checked !== null;
+                                      const checked = selectDialog()?.params.multi
+                                        ? checkedIndices().includes(idx)
+                                        : parsed.checked === true;
+                                      return (
+                                        <>
+                                          <Show when={showBox}>
+                                            <span
+                                              class={`dialog-checkbox ${checked ? "is-checked" : ""}`}
+                                              aria-hidden="true"
+                                            >
+                                              <Show when={checked}>
+                                                <Check size={12} strokeWidth={2.5} />
+                                              </Show>
+                                            </span>
+                                          </Show>
+                                          <span>{parsed.label}</span>
+                                        </>
+                                      );
+                                    })()}
                                   </div>
                                   <Show when={item.detail}>
                                     <div class="session-item-meta">{item.detail}</div>
@@ -1099,12 +1125,26 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                       }}
                                     >
                                       <div class="session-item-title">
-                                        <Show when={isMulti}>
-                                          <span aria-hidden="true" class="mr-1.5 font-mono">
-                                            {active() ? "[x]" : "[ ]"}
-                                          </span>
-                                        </Show>
-                                        {opt.label}
+                                        {(() => {
+                                          const parsed = parseCheckboxLabel(opt.label);
+                                          const showBox = isMulti || parsed.checked !== null;
+                                          const checked = isMulti ? active() : parsed.checked === true;
+                                          return (
+                                            <>
+                                              <Show when={showBox}>
+                                                <span
+                                                  class={`dialog-checkbox ${checked ? "is-checked" : ""}`}
+                                                  aria-hidden="true"
+                                                >
+                                                  <Show when={checked}>
+                                                    <Check size={12} strokeWidth={2.5} />
+                                                  </Show>
+                                                </span>
+                                              </Show>
+                                              <span>{parsed.label}</span>
+                                            </>
+                                          );
+                                        })()}
                                         <Show when={opt.recommended}>
                                           <span class="rich-chip ml-1.5">Recommended</span>
                                         </Show>

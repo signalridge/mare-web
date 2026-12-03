@@ -502,6 +502,20 @@ export interface UiOverlayParams {
   node?: unknown;
   open: boolean;
   context?: string | null;
+  opening_id?: string | null;
+}
+
+export interface UiCloseOverlayParams {
+  session_id: string;
+  title?: string;
+  opening_id?: string;
+}
+
+export interface UiCloseOverlayResult {
+  session_id: string;
+  closed: boolean;
+  title?: string | null;
+  opening_id?: string | null;
 }
 
 export interface UiComponentUpdateParams {

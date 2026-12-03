@@ -150,6 +150,31 @@ function asRecord(v: unknown): Record<string, unknown> | null {
 
 const formatSubagentError = formatErrorText;
 
+export function splitInspectorChangePath(
+  rawPath: string,
+  cwd?: string | null,
+): { dir: string; file: string; relative: string } {
+  let rel = rawPath;
+  if (cwd) {
+    const normalizedCwd = cwd.replace(/[\\/]+$/, "");
+    if (
+      normalizedCwd &&
+      (rawPath.startsWith(`${normalizedCwd}/`) || rawPath.startsWith(`${normalizedCwd}\\`))
+    ) {
+      rel = rawPath.slice(normalizedCwd.length + 1);
+    }
+  }
+  const lastSep = Math.max(rel.lastIndexOf("/"), rel.lastIndexOf("\\"));
+  if (lastSep < 0) {
+    return { dir: "", file: rel, relative: rel };
+  }
+  return {
+    dir: rel.slice(0, lastSep + 1),
+    file: rel.slice(lastSep + 1),
+    relative: rel,
+  };
+}
+
 function formatSessionItemPreview(item: SessionItem): { role: string; text: string } {
   const msg = item.message;
   const role = item.type === "user_message" ? "user" : item.type === "tool_call" ? item.name || "tool" : "assistant";
@@ -199,6 +224,16 @@ export function InspectorPane(props: InspectorPaneProps) {
     const key = `${panel.plugin}:${panel.panel_id}`;
     return trig && trig.key === key && trig.el.isConnected ? trig.el : null;
   };
+  let inspectorPanelSlotRef: HTMLDivElement | undefined;
+  createEffect(() => {
+    const active = props.selectedInspectorPanel;
+    if (!active) return;
+    queueMicrotask(() => {
+      if (inspectorPanelSlotRef && typeof inspectorPanelSlotRef.scrollIntoView === "function") {
+        inspectorPanelSlotRef.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+  });
   const tabRefs: Partial<Record<InspectorTab, HTMLSpanElement>> = {};
   const allTools = createMemo(() => collectTimelineToolCalls(props.entries));
 
@@ -580,6 +615,9 @@ export function InspectorPane(props: InspectorPaneProps) {
                   <For each={fileChanges()}>
                     {(item) => {
                       const isExpanded = () => Boolean(expandedFiles()[item.path]);
+                      const pathParts = createMemo(() =>
+                        splitInspectorChangePath(item.path, props.session?.cwd),
+                      );
                       return (
                         <div class="inspector-row">
                           <button
@@ -595,8 +633,11 @@ export function InspectorPane(props: InspectorPaneProps) {
                                 class={`collapsible-chevron ${isExpanded() ? "open" : ""}`}
                                 aria-hidden="true"
                               />
-                              <span class="collapsible-title" title={item.path}>
-                                {item.path}
+                              <span class="collapsible-title change-path" title={item.path}>
+                                <Show when={pathParts().dir}>
+                                  {(dir) => <span class="change-path-dir">{dir()}</span>}
+                                </Show>
+                                <span class="change-path-file">{pathParts().file}</span>
                               </span>
                             </span>
                             <span class="inline-flex items-center gap-2 shrink-0 tabular-nums font-mono text-[13px]">
@@ -1047,6 +1088,69 @@ export function InspectorPane(props: InspectorPaneProps) {
                 )}
               </Show>
 
+              <Show when={props.selectedInspectorPanel}>
+                {(activePanel) => {
+                  const activeProv = createMemo(() =>
+                    resolvePanelProvenance(activePanel(), props.webAssets),
+                  );
+                  return (
+                    <div
+                      ref={inspectorPanelSlotRef}
+                      class="inspector-panel-slot"
+                      data-panel-slot="inspector"
+                      role="region"
+                      aria-label={activePanel().title}
+                    >
+                      <div class="panel-slot-header">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                          <PanelIcon icon={activePanel().icon} size={13} />
+                          <span class="text-[13px] font-medium text-foreground truncate">
+                            {activePanel().title}
+                          </span>
+                          <ProvenanceBadge provenance={activeProv()} />
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label="Close inspector panel"
+                          onClick={() => {
+                            const current = activePanel();
+                            const launcherKey = `${current.plugin}:${current.panel_id}`;
+                            const trig = resolveInspectorTrigger(current);
+                            setInspectorTrigger(null);
+                            props.onCloseInspectorPanel?.();
+                            queueMicrotask(() => {
+                              const liveTrig =
+                                trig && trig.isConnected
+                                  ? trig
+                                  : Array.from(
+                                      document.querySelectorAll<HTMLElement>("[data-panel-launcher]"),
+                                    ).find(
+                                      (el) => el.getAttribute("data-panel-launcher") === launcherKey,
+                                    );
+                              liveTrig?.focus();
+                            });
+                          }}
+                        >
+                          <X size={13} />
+                        </Button>
+                      </div>
+                      <PanelHost
+                        panel={activePanel()}
+                        sessionId={props.session?.session_id}
+                        sessionEpoch={props.session?.session_epoch}
+                        theme={props.theme ?? null}
+                        connectionGeneration={props.connectionGeneration ?? 0}
+                        triggerElement={resolveInspectorTrigger(activePanel())}
+                        openPanel={props.openPanelRpc}
+                        callPanel={props.callPanelRpc}
+                        closePanel={props.closePanelRpc}
+                      />
+                    </div>
+                  );
+                }}
+              </Show>
+
               <Show
                 when={(props.panels?.length ?? 0) > 0}
                 fallback={
@@ -1057,7 +1161,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                   </p>
                 }
               >
-                <div class="inspector-list">
+                <div class="inspector-list inspector-panel-list">
                   <For
                     each={(props.panels ?? []).map(
                       (p) => `${p.scope}\u0000${p.plugin}\u0000${p.panel_id}`,
@@ -1093,6 +1197,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                                 class="inspector-row"
                                 data-panel-entry={`${panel().plugin}:${panel().panel_id}`}
                                 data-panel-ready={String(panel().ready)}
+                                title={prov().summary}
                               >
                                 <div class="flex items-center justify-between gap-2">
                                   <span class="inline-flex items-center gap-1.5 min-w-0">
@@ -1166,13 +1271,6 @@ export function InspectorPane(props: InspectorPaneProps) {
                                     </div>
                                   )}
                                 </Show>
-
-                                <div
-                                  class="text-[11px] font-mono text-dim-foreground truncate"
-                                  title={prov().summary}
-                                >
-                                  {prov().summary}
-                                </div>
                               </div>
                             );
                           }}
@@ -1181,68 +1279,6 @@ export function InspectorPane(props: InspectorPaneProps) {
                     }}
                   </For>
                 </div>
-              </Show>
-
-              <Show when={props.selectedInspectorPanel}>
-                {(activePanel) => {
-                  const activeProv = createMemo(() =>
-                    resolvePanelProvenance(activePanel(), props.webAssets),
-                  );
-                  return (
-                    <div
-                      class="inspector-panel-slot"
-                      data-panel-slot="inspector"
-                      role="region"
-                      aria-label={activePanel().title}
-                    >
-                      <div class="panel-slot-header">
-                        <div class="flex items-center gap-1.5 min-w-0">
-                          <PanelIcon icon={activePanel().icon} size={13} />
-                          <span class="text-[13px] font-medium text-foreground truncate">
-                            {activePanel().title}
-                          </span>
-                          <ProvenanceBadge provenance={activeProv()} />
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-label="Close inspector panel"
-                          onClick={() => {
-                            const current = activePanel();
-                            const launcherKey = `${current.plugin}:${current.panel_id}`;
-                            const trig = resolveInspectorTrigger(current);
-                            setInspectorTrigger(null);
-                            props.onCloseInspectorPanel?.();
-                            queueMicrotask(() => {
-                              const liveTrig =
-                                trig && trig.isConnected
-                                  ? trig
-                                  : Array.from(
-                                      document.querySelectorAll<HTMLElement>("[data-panel-launcher]"),
-                                    ).find(
-                                      (el) => el.getAttribute("data-panel-launcher") === launcherKey,
-                                    );
-                              liveTrig?.focus();
-                            });
-                          }}
-                        >
-                          <X size={13} />
-                        </Button>
-                      </div>
-                      <PanelHost
-                        panel={activePanel()}
-                        sessionId={props.session?.session_id}
-                        sessionEpoch={props.session?.session_epoch}
-                        theme={props.theme ?? null}
-                        connectionGeneration={props.connectionGeneration ?? 0}
-                        triggerElement={resolveInspectorTrigger(activePanel())}
-                        openPanel={props.openPanelRpc}
-                        callPanel={props.callPanelRpc}
-                        closePanel={props.closePanelRpc}
-                      />
-                    </div>
-                  );
-                }}
               </Show>
             </section>
 

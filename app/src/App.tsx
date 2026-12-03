@@ -9,7 +9,7 @@ import {
   Sun,
   X,
 } from "lucide-solid";
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { MareThemeProvider, resolveThemeAppearance } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
@@ -173,8 +173,10 @@ export function App(props: AppProps) {
   const toggleAppearance = () => {
     const next = effectiveAppearance() === "dark" ? "light" : "dark";
     const baseRev = store.theme()?.revision ?? 0;
-    setAppearanceOverrideRev((prev) => Math.max(prev, baseRev) + 1);
-    setAppearanceOverride(next);
+    batch(() => {
+      setAppearanceOverrideRev((prev) => Math.max(prev, baseRev) + 1);
+      setAppearanceOverride(next);
+    });
   };
 
   const effectivePanelTheme = createMemo(() => {
@@ -373,7 +375,10 @@ export function App(props: AppProps) {
         category: "Action",
         title: "New session",
         shortcut: "Ctrl+Shift+O",
-        run: () => void store.createSession(),
+        run: () => {
+          setActiveView("thread");
+          void store.createSession();
+        },
       },
       {
         id: "action:toggle-sidebar",
@@ -412,7 +417,7 @@ export function App(props: AppProps) {
         category: "Action",
         title: "Search conversation transcript",
         shortcut: "Ctrl+F",
-        run: () => void setSearchOpen(true),
+        run: () => openSearch(),
       },
       {
         id: "action:toggle-appearance",
@@ -662,13 +667,13 @@ export function App(props: AppProps) {
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "f") {
         e.preventDefault();
-        setSearchOpen(true);
-        setSearchFocusSeq((n) => n + 1);
+        openSearch();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && lower === "o") {
         if (hasModal) return;
         e.preventDefault();
+        setActiveView("thread");
         void store.createSession();
         return;
       }
@@ -678,13 +683,8 @@ export function App(props: AppProps) {
         toggleExpandAll();
         return;
       }
-      if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        if (inTextInput || hasModal) return;
-        if (lower === "p") {
-          e.preventDefault();
-          statusTriggers?.openModel();
-          return;
-        }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (hasModal) return;
         if (lower === "m") {
           e.preventDefault();
           cycleModel();
@@ -698,6 +698,11 @@ export function App(props: AppProps) {
         if (e.key === ".") {
           e.preventDefault();
           stepEffort(1);
+          return;
+        }
+        if (lower === "p" && !inTextInput) {
+          e.preventDefault();
+          statusTriggers?.openModel();
           return;
         }
       }
@@ -717,7 +722,7 @@ export function App(props: AppProps) {
         if (!hasApproval) {
           if (searchOpen()) {
             e.preventDefault();
-            setSearchOpen(false);
+            closeSearch(true);
             return;
           }
           if (activeView() !== "thread") {
@@ -785,9 +790,70 @@ export function App(props: AppProps) {
     document.title = state === "connected" ? `${title} · mare` : `${connLabel()} · ${title} · mare`;
   });
 
+  let searchRestoreEl: HTMLElement | null = null;
+  const openSearch = () => {
+    if (!searchOpen()) {
+      const active = document.activeElement;
+      searchRestoreEl =
+        active instanceof HTMLElement && !active.closest('[data-component="command-palette"]')
+          ? active
+          : null;
+    }
+    setSearchOpen(true);
+    setSearchFocusSeq((n) => n + 1);
+  };
+
+  const closeSearch = (restoreFocus = true) => {
+    setSearchOpen(false);
+    const target = searchRestoreEl;
+    searchRestoreEl = null;
+    if (!restoreFocus) return;
+    queueMicrotask(() => {
+      if (target && target.isConnected && !target.hasAttribute("disabled")) {
+        target.focus();
+      } else {
+        composerApi?.focus();
+      }
+    });
+  };
+
+  let lastAutoFocusedCreateSeq = 0;
+  createEffect(() => {
+    const seq = store.sessionCreatedSeq();
+    if (seq <= lastAutoFocusedCreateSeq) return;
+    if (
+      store.sessionLoading() ||
+      paletteOpen() ||
+      Boolean(store.overlay()?.open) ||
+      store.pendingDialogs().length > 0 ||
+      statusDialogOpen() ||
+      sidebarDialogOpen() ||
+      activeView() !== "thread" ||
+      store.connectionState() !== "connected" ||
+      !store.activeSession()
+    ) {
+      return;
+    }
+    lastAutoFocusedCreateSeq = seq;
+    const focusComposer = () => composerApi?.focus();
+    queueMicrotask(() => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(focusComposer);
+      } else {
+        focusComposer();
+      }
+    });
+  });
+
+  createEffect(() => {
+    if (store.sessionLoading() && renaming()) {
+      setRenaming(false);
+    }
+  });
+
   const startRename = () => {
     const s = store.activeSession();
-    if (!s) return;
+    if (!s || store.sessionLoading()) return;
     setRenameDraft(s.name ?? "");
     setRenaming(true);
     queueMicrotask(() => {
@@ -807,10 +873,10 @@ export function App(props: AppProps) {
     if (restoreFocus) {
       queueMicrotask(() => sessionTitleBtnRef?.focus());
     }
-    if (!s) return;
+    if (!s || store.sessionLoading()) return;
     const trimmed = renameDraft().trim();
     if (trimmed && trimmed !== s.name) {
-      await store.renameSession(s.session_id, trimmed);
+      await store.renameSession(s.session_id, trimmed).catch(() => {});
     }
   };
 
@@ -863,6 +929,7 @@ export function App(props: AppProps) {
           onNavigateView={navigateView}
           hasMore={store.hasMoreSessions()}
           loadingMore={store.loadingMoreSessions()}
+          creatingSession={store.creatingSession()}
           onSelect={(sid) => {
             pendingPeekTarget = null;
             setActiveView("thread");
@@ -936,6 +1003,7 @@ export function App(props: AppProps) {
                     aria-label="Rename session"
                     class="sidebar-search"
                     style={{ width: "clamp(120px, 32vw, 220px)" }}
+                    disabled={store.sessionLoading()}
                     value={renameDraft()}
                     onInput={(e) => setRenameDraft(e.currentTarget.value)}
                     onBlur={() => void commitRename(false)}
@@ -960,6 +1028,7 @@ export function App(props: AppProps) {
                   type="button"
                   class="session-title-btn"
                   aria-label={`${sessionTitle()}, rename session`}
+                  disabled={store.sessionLoading()}
                   onClick={startRename}
                   title={sessionTitleTooltip()}
                 >
@@ -1002,11 +1071,8 @@ export function App(props: AppProps) {
                 aria-pressed={searchOpen()}
                 title="Search conversation (Ctrl+F)"
                 onClick={() => {
-                  setSearchOpen((v) => {
-                    const next = !v;
-                    if (next) setSearchFocusSeq((n) => n + 1);
-                    return next;
-                  });
+                  if (searchOpen()) closeSearch(true);
+                  else openSearch();
                 }}
               >
                 <Search size={15} aria-hidden="true" />
@@ -1198,7 +1264,7 @@ export function App(props: AppProps) {
                         hasPendingApproval={hasInlineApproval()}
                         searchOpen={searchOpen()}
                         searchFocusSeq={searchFocusSeq()}
-                        onCloseSearch={() => setSearchOpen(false)}
+                        onCloseSearch={() => closeSearch(true)}
                         expandSignal={expandSignal()}
                       />
                     </main>
@@ -1301,7 +1367,11 @@ export function App(props: AppProps) {
                   />
                   <Composer
                     sessionId={store.activeSession()?.session_id}
-                    disabled={store.connectionState() !== "connected" || !store.activeSession()}
+                    disabled={
+                      store.connectionState() !== "connected" ||
+                      !store.activeSession() ||
+                      store.sessionLoading()
+                    }
                     busy={store.busy()}
                     queue={store.queue()}
                     commands={store.commands()}
@@ -1470,10 +1540,10 @@ export function App(props: AppProps) {
                 onFocusIn={() => store.pauseToast(t.id)}
                 onFocusOut={() => store.resumeToast(t.id)}
               >
-                <span>{t.text}</span>
+                <span class="toast-text">{t.text}</span>
                 <button
                   type="button"
-                  class="btn btn-ghost btn-sm btn-icon-sm"
+                  class="btn btn-ghost btn-sm btn-icon-sm toast-dismiss"
                   aria-label="Dismiss notification"
                   onClick={() => store.dismissToast(t.id)}
                 >

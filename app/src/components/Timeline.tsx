@@ -10,6 +10,7 @@ import {
   FolderGit2,
   GitFork,
   Layers,
+  Paperclip,
   Search,
   Send,
   Square,
@@ -20,7 +21,14 @@ import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
 import { formatErrorText, isComposingKeyEvent } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
-import type { AssistantBlock, TimelineEntry, ToolCallView } from "../state/timeline";
+import {
+  canForkTimelineEntry,
+  firstCompletedTurnIndex,
+  parseUserAttachedFiles,
+  type AssistantBlock,
+  type TimelineEntry,
+  type ToolCallView,
+} from "../state/timeline";
 import { MareLogoMark } from "./MareLogoMark";
 import { Markdown } from "./Markdown";
 import { aggregateEntryFileChanges, parseToolDetailsRecord } from "./tool-registry";
@@ -215,12 +223,14 @@ function entryMatchesQuery(entry: TimelineEntry, q: string): boolean {
 
 function TurnActions(props: {
   entry: TimelineEntry;
+  canFork?: boolean;
   onForkEntry?: (itemId: string) => void;
   modelId?: string;
 }) {
   const [copied, setCopied] = createSignal(false);
   const canCopy = () => props.entry.kind === "user" || props.entry.kind === "assistant";
   const forkTarget = () => {
+    if (props.canFork === false) return undefined;
     if (props.entry.kind === "user") return props.entry.entryId;
     if (props.entry.kind === "assistant" && !props.entry.streaming) return props.entry.entryId;
     return undefined;
@@ -593,6 +603,7 @@ function AssistantEntry(props: {
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
   expandSignal?: { seq: number; expanded: boolean };
+  canFork?: boolean;
   onForkEntry?: (itemId: string) => void;
   onInspectChanges?: (filePath?: string) => void;
   subagents?: SubagentSummary[];
@@ -688,6 +699,7 @@ function AssistantEntry(props: {
       <div class="msg-assistant-footer">
         <TurnActions
           entry={props.entry}
+          canFork={props.canFork}
           onForkEntry={props.onForkEntry}
           modelId={props.entry.modelId}
         />
@@ -708,6 +720,7 @@ export function TimelineEntryView(props: {
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
   expandSignal?: { seq: number; expanded: boolean };
+  canFork?: boolean;
   onForkEntry?: (itemId: string) => void;
   onInspectChanges?: (filePath?: string) => void;
   subagents?: SubagentSummary[];
@@ -716,6 +729,9 @@ export function TimelineEntryView(props: {
   onCancelSubagent?: (subagentId: string) => Promise<void>;
 }) {
   const userEntry = () => props.entry as Extract<TimelineEntry, { kind: "user" }>;
+  const parsedUserFiles = createMemo(() =>
+    props.entry.kind === "user" ? parseUserAttachedFiles(userEntry().text) : { displayText: "", files: [] },
+  );
   const compactionEntry = () => props.entry as Extract<TimelineEntry, { kind: "compaction" }>;
   const noticeEntry = () => props.entry as Extract<TimelineEntry, { kind: "notice" }>;
   const printEntry = () => props.entry as Extract<TimelineEntry, { kind: "print" }>;
@@ -725,8 +741,20 @@ export function TimelineEntryView(props: {
       <Match when={props.entry.kind === "user"}>
         <div class="msg-user-turn entry-turn-wrap" data-entry-kind="user">
           <div class="msg-user">
-            <Show when={userEntry().text}>
-              <Markdown text={userEntry().text} />
+            <Show when={parsedUserFiles().displayText}>
+              <Markdown text={parsedUserFiles().displayText} />
+            </Show>
+            <Show when={parsedUserFiles().files.length > 0}>
+              <div class="user-attachment-chips" data-component="user-attachment-chips">
+                <For each={parsedUserFiles().files}>
+                  {(file) => (
+                    <span class="rich-chip user-file-chip" data-component="user-file-chip" title={file.label}>
+                      <Paperclip size={12} aria-hidden="true" />
+                      <span>{file.label}</span>
+                    </span>
+                  )}
+                </For>
+              </div>
             </Show>
             <Show when={userEntry().images.length > 0}>
               <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap", "margin-top": "6px" }}>
@@ -744,7 +772,7 @@ export function TimelineEntryView(props: {
               </div>
             </Show>
           </div>
-          <TurnActions entry={userEntry()} onForkEntry={props.onForkEntry} />
+          <TurnActions entry={userEntry()} canFork={props.canFork} onForkEntry={props.onForkEntry} />
         </div>
       </Match>
       <Match when={props.entry.kind === "assistant"}>
@@ -754,6 +782,7 @@ export function TimelineEntryView(props: {
           presentations={props.presentations}
           onRequestPresentation={props.onRequestPresentation}
           expandSignal={props.expandSignal}
+          canFork={props.canFork}
           onForkEntry={props.onForkEntry}
           onInspectChanges={props.onInspectChanges}
           subagents={props.subagents}
@@ -887,6 +916,7 @@ export function Timeline(props: {
   const [matchCursor, setMatchCursor] = createSignal(0);
 
   const workspaceLabel = createMemo(() => workspaceBasename(props.workspaceCwd));
+  const firstCompletedIdx = createMemo(() => firstCompletedTurnIndex(props.entries));
 
   const matchingIndices = createMemo<number[]>(() => {
     const q = props.searchOpen ? searchQuery().trim() : "";
@@ -1124,6 +1154,7 @@ export function Timeline(props: {
                           presentations={props.presentations}
                           onRequestPresentation={props.onRequestPresentation}
                           expandSignal={props.expandSignal}
+                          canFork={canForkTimelineEntry(props.entries, vRow.index, firstCompletedIdx())}
                           onForkEntry={props.onForkEntry}
                           onInspectChanges={props.onInspectChanges}
                           subagents={props.subagents}

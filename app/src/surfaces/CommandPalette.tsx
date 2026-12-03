@@ -23,6 +23,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const [query, setQuery] = createSignal("");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
   let inputRef: HTMLInputElement | undefined;
+  let executedItem = false;
 
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -43,6 +44,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
   createEffect(() => {
     if (!props.open) return;
+    executedItem = false;
     setQuery("");
     setSelectedIdx(0);
     queueMicrotask(() => inputRef?.focus());
@@ -50,6 +52,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
   const execute = (item: PaletteItem | undefined) => {
     if (!item) return;
+    executedItem = true;
     props.onClose();
     void item.run();
   };
@@ -112,6 +115,12 @@ export function CommandPalette(props: CommandPaletteProps) {
       onOpenAutoFocus={(e) => {
         e.preventDefault();
         inputRef?.focus();
+      }}
+      onCloseAutoFocus={(e) => {
+        if (executedItem) {
+          executedItem = false;
+          e.preventDefault();
+        }
       }}
       onKeyDown={handleKeyDown}
     >

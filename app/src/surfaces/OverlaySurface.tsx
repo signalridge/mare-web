@@ -6,13 +6,19 @@ import { Button } from "../components/ui/button";
 import type { KeymapActionInfo, KeymapSnapshot, UiOverlayParams } from "../rpc/types";
 import { keyboardEventToMareKey } from "./keymap";
 
+export interface OverlayCloseTarget {
+  session_id?: string | null;
+  title?: string;
+  opening_id?: string | null;
+}
+
 export interface OverlaySurfaceProps {
   overlay: UiOverlayParams | null;
   widthCols?: number;
   uiResponder?: boolean;
   keymapRevision?: number;
   hasPendingApproval?: boolean;
-  onClose: () => void;
+  onClose: (target?: OverlayCloseTarget) => void;
   onGetKeymap?: (context?: string) => Promise<KeymapSnapshot | null>;
   onCallKeymap?: (opts: { context?: string; key?: string; action?: string }) => Promise<boolean>;
 }
@@ -154,19 +160,33 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     return derived;
   });
 
-  const handleEscape = () => {
+  const requestClose = () => {
     const ov = active();
     if (!ov) return;
+    const target: OverlayCloseTarget = {
+      session_id: ov.session_id,
+      title: ov.title,
+      opening_id: ov.opening_id,
+    };
     if (ov.context && props.onCallKeymap && props.uiResponder !== false) {
       void props.onCallKeymap({
         context: ov.context,
         key: "esc",
-      }).then((handled) => {
-        if (!handled) props.onClose();
-      });
+      }).then(
+        (handled) => {
+          if (!handled) props.onClose(target);
+        },
+        () => {
+          props.onClose(target);
+        },
+      );
       return;
     }
-    props.onClose();
+    props.onClose(target);
+  };
+
+  const handleEscape = () => {
+    requestClose();
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -220,10 +240,10 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     }
     const key = keyboardEventToMareKey(e);
     if (!key) return;
-    if (key === "esc" && !ov.context) {
+    if (key === "esc") {
       e.preventDefault();
       e.stopPropagation();
-      props.onClose();
+      requestClose();
       return;
     }
     if (ov.context && props.onCallKeymap && props.uiResponder !== false) {
@@ -232,17 +252,7 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
       void props.onCallKeymap({
         context: ov.context,
         key,
-      }).then((handled) => {
-        if (!handled && key === "esc") {
-          props.onClose();
-        }
       });
-      return;
-    }
-    if (key === "esc") {
-      e.preventDefault();
-      e.stopPropagation();
-      props.onClose();
     }
   };
 
@@ -259,7 +269,7 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
           size="sm"
           class="btn-icon-sm"
           aria-label="Close overlay"
-          onClick={props.onClose}
+          onClick={() => requestClose()}
         >
           <X size={14} aria-hidden="true" />
         </Button>
@@ -326,7 +336,7 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
         modal={!props.hasPendingApproval}
         onOpenChange={(open) => {
           if (!open && !props.hasPendingApproval && !deferKobalte()) {
-            props.onClose();
+            requestClose();
           }
         }}
       >

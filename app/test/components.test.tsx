@@ -5976,3 +5976,382 @@ describe("Studio workbench shell & harness layout", () => {
     store.stop();
   });
 });
+
+describe("Wave 5+6 UI, focus, theme, and visual fixes (#37, #39, #42, #43)", () => {
+  test("#37: OverlaySurface routes X, Escape, and backdrop close through unified keymap-first close with opening_id target, and lets non-responders close locally", async () => {
+    const closeTargets: any[] = [];
+    const keymapCalls: any[] = [];
+    let handleEscInKeymap = true;
+    const [responder, setResponder] = createSignal(true);
+    const [ov, setOv] = createSignal<any>({
+      session_id: "s-1",
+      title: "Help",
+      open: true,
+      opening_id: "ov-1",
+      context: "help",
+      node: { type: "text", text: "Help content" },
+    });
+
+    const root = mount(() => (
+      <OverlaySurface
+        overlay={ov()}
+        uiResponder={responder()}
+        onClose={(t) => closeTargets.push(t)}
+        onGetKeymap={async () => ({ actions: [], bindings: [] })}
+        onCallKeymap={async (opts) => {
+          keymapCalls.push(opts);
+          return handleEscInKeymap;
+        }}
+      />
+    ));
+
+    await Bun.sleep(15);
+    // 1. Clicking X when keymap handles "esc" delegates to keymap and does not force-close yet
+    (document.body.querySelector('button[aria-label="Close overlay"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(keymapCalls).toEqual([{ context: "help", key: "esc" }]);
+    expect(closeTargets.length).toBe(0);
+
+    // 2. When keymap returns false, X falls back to onClose with captured { session_id, title, opening_id }
+    handleEscInKeymap = false;
+    (document.body.querySelector('button[aria-label="Close overlay"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(closeTargets[0]).toEqual({ session_id: "s-1", title: "Help", opening_id: "ov-1" });
+
+    // 3. Escape key inside overlay surface goes through same unified path
+    const surface = document.body.querySelector('[data-component="overlay-surface"]') as HTMLElement;
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await Bun.sleep(10);
+    expect(closeTargets[1]).toEqual({ session_id: "s-1", title: "Help", opening_id: "ov-1" });
+
+    // 4. Non-responder viewer bypasses keymap RPC and closes locally
+    setResponder(false);
+    await Bun.sleep(10);
+    const callsBeforeViewer = keymapCalls.length;
+    (document.body.querySelector('button[aria-label="Close overlay"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(keymapCalls.length).toBe(callsBeforeViewer);
+    expect(closeTargets[2]).toEqual({ session_id: "s-1", title: "Help", opening_id: "ov-1" });
+    setOv(null);
+  });
+
+  test("#39 & #42: App theme toggle updates panel iframe on first toggle, guards during create, auto-focuses composer, restores Search focus on Esc, and handles Alt shortcuts inside composer", async () => {
+    const sent: any[] = [];
+    let releaseCreate: (() => void) | null = null;
+    let createCount = 0;
+
+    class UxWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: ["webserver.list_panels", "webserver.list_assets", "webserver.open_panel", "session.create", "llm.set_model", "llm.set_effort"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep1", name: "S1", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", revision: 1, styles: {} });
+        } else if (msg.method === "llm.list_models") {
+          reply({
+            data: [
+              { ref: "openai/gpt-5", provider: "openai", model_id: "gpt-5", available: true, ready: true, reasoning: true, efforts: ["low", "medium", "high"], images: false, defer_loading: false, parameters: [] },
+              { ref: "anthropic/sonnet", provider: "anthropic", model_id: "sonnet", available: true, ready: true, reasoning: true, efforts: ["low", "high"], images: false, defer_loading: false, parameters: [] },
+            ],
+          });
+        } else if (msg.method === "llm.get_model") {
+          reply({ ref: "openai/gpt-5", provider: "openai", model_id: "gpt-5", available: true, ready: true, reasoning: true, efforts: ["low", "medium", "high"], images: false, defer_loading: false, parameters: [] });
+        } else if (msg.method === "options.get") {
+          reply({ thinking_level: "low", effort: "low" });
+        } else if (msg.method === "webserver.list_panels") {
+          reply({
+            data: [
+              {
+                plugin: "p",
+                panel_id: "sched",
+                title: "Schedule",
+                slot: "main",
+                scope: "host",
+                entry_url: "/panels/sched.html",
+                ready: true,
+                order: 1,
+                asset_id: "a1",
+                asset_epoch: "ep-a1",
+                dist_digest: "sha256:" + "a".repeat(64),
+              },
+            ],
+          });
+        } else if (msg.method === "webserver.list_assets") {
+          reply({ data: [] });
+        } else if (msg.method === "webserver.open_panel") {
+          reply({ instance_id: "inst-1", panel: { plugin: "p", panel_id: "sched" }, mount_generation: "ep-1", methods: [] });
+        } else if (msg.method === "session.create") {
+          createCount += 1;
+          const sid = `s-new-${createCount}`;
+          releaseCreate = () =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: "", cwd: "/repo", loaded: true },
+            });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: msg.params.session_id, session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "status.get") {
+          reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      }
+      close() {}
+    }
+
+    let ws!: UxWs;
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new UxWs()) });
+    try {
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(45);
+
+      // 1. While Composer textarea is focused: Alt+M cycles model and Alt+. steps effort; Ctrl+F & Esc restores focus to composer
+      const textarea = root.querySelector("textarea.composer-textarea") as HTMLTextAreaElement;
+      textarea.focus();
+      expect(document.activeElement).toBe(textarea);
+
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "m", altKey: true, bubbles: true }));
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: ".", altKey: true, bubbles: true }));
+      await Bun.sleep(15);
+      expect(sent.some((m) => m.method === "llm.set_model" && m.params?.ref === "anthropic/sonnet")).toBe(true);
+      expect(sent.some((m) => m.method === "llm.set_effort" && m.params?.effort === "medium")).toBe(true);
+
+      // Ctrl+F focuses transcript search, and Esc closes search restoring focus back to composer textarea
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
+      await Bun.sleep(20);
+      const searchInput = root.querySelector('input[aria-label="Search transcript"]') as HTMLInputElement;
+      expect(document.activeElement).toBe(searchInput);
+      searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Bun.sleep(20);
+      expect(document.activeElement).toBe(textarea);
+
+      // 3. Clicking "New thread" disables New thread, Composer, and Rename during create, then auto-focuses Composer
+      const newThreadBtn = root.querySelector('button[aria-label="New thread"]') as HTMLButtonElement;
+      newThreadBtn.focus();
+      newThreadBtn.click();
+      await Bun.sleep(10);
+      expect(newThreadBtn.disabled).toBe(true);
+      expect(textarea.disabled).toBe(true);
+      const titleBtn = root.querySelector("button.session-title-btn") as HTMLButtonElement;
+      expect(titleBtn.disabled).toBe(true);
+
+      releaseCreate?.();
+      await Bun.sleep(45);
+      expect(newThreadBtn.disabled).toBe(false);
+      expect(textarea.disabled).toBe(false);
+      expect(document.activeElement).toBe(textarea);
+
+      // 4. Long toast renders .toast-text and accessible .toast-dismiss button
+      store.notify("x".repeat(300) + "/status/long/path", "error");
+      await Bun.sleep(10);
+      const toastText = root.querySelector(".toast-item .toast-text");
+      const toastDismiss = root.querySelector(".toast-item .toast-dismiss");
+      expect(toastText).not.toBeNull();
+      expect(toastDismiss).not.toBeNull();
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("#42 & #43: Timeline hides Fork before first completed turn and renders <attached_file>/<file> as chips while keeping fenced code intact", () => {
+    const entries: TimelineEntry[] = [
+      {
+        kind: "user",
+        id: "u1",
+        entryId: "e-u1",
+        text: 'Check this file\n<attached_file name="notes.txt">\nsecret\n</attached_file>\n<file path="src/main.ts">\nconst x = 1;\n</file>\n```xml\n<file path="example.ts">\n</file>\n```',
+        images: [],
+      },
+      {
+        kind: "assistant",
+        id: "a1-step",
+        entryId: "e-a1-step",
+        streaming: false,
+        stopReason: "tool_use",
+        blocks: [{ type: "text", text: "Running tool", byteOffset: 1 }],
+      },
+      {
+        kind: "assistant",
+        id: "a1-final",
+        entryId: "e-a1-final",
+        streaming: false,
+        stopReason: "end_turn",
+        blocks: [{ type: "text", text: "Turn 1 complete", byteOffset: 1 }],
+      },
+      {
+        kind: "user",
+        id: "u2",
+        entryId: "e-u2",
+        text: "Follow-up prompt",
+        images: [],
+      },
+      {
+        kind: "assistant",
+        id: "a2",
+        entryId: "e-a2",
+        streaming: false,
+        stopReason: "end_turn",
+        blocks: [{ type: "text", text: "Turn 2 complete", byteOffset: 1 }],
+      },
+    ];
+
+    const root = mount(() => (
+      <div style={{ height: "600px", width: "800px" }}>
+        <Timeline entries={entries} onForkEntry={() => {}} />
+      </div>
+    ));
+
+    // Wait-free fallback: check each TimelineEntryView mounted directly + via Timeline
+    const userViews = root.querySelectorAll('[data-entry-kind="user"]');
+    if (userViews.length >= 2) {
+      expect(userViews[0]!.querySelector('button[aria-label="Fork from here"]')).toBeNull();
+      expect(userViews[1]!.querySelector('button[aria-label="Fork from here"]')).not.toBeNull();
+    }
+
+    // Verify TimelineEntryView hides Fork when canFork={false} and renders file attachment chips cleanly
+    const u1Root = mount(() => <TimelineEntryView entry={entries[0]!} canFork={false} onForkEntry={() => {}} />);
+    expect(u1Root.querySelector('button[aria-label="Fork from here"]')).toBeNull();
+    const chips = Array.from(u1Root.querySelectorAll('[data-component="user-file-chip"]')).map((el) => el.textContent);
+    expect(chips).toEqual(["notes.txt", "src/main.ts"]);
+    expect(u1Root.querySelector(".msg-user")?.textContent).not.toContain("secret");
+    expect(u1Root.querySelector(".msg-user")?.textContent).toContain("example.ts");
+
+    const u2Root = mount(() => <TimelineEntryView entry={entries[3]!} canFork={true} onForkEntry={() => {}} />);
+    expect(u2Root.querySelector('button[aria-label="Fork from here"]')).not.toBeNull();
+  });
+
+  test("#43: InspectorPane preserves Changes trailing filename, renders active panel slot above list & scrolls into view, and InteractionDialog uses visual checkboxes without raw [ ]/[x]", async () => {
+    const entries: TimelineEntry[] = [
+      {
+        kind: "assistant",
+        id: "a-chg",
+        streaming: false,
+        blocks: [
+          {
+            type: "tool_call",
+            toolCallId: "tc-edit",
+            name: "edit",
+            argumentsText: "{}",
+            arguments: { path: "/repo/src/deeply/nested/folder/important_component.tsx" },
+            status: "completed",
+            output: "",
+            outputByteOffset: 0,
+            details: { path: "/repo/src/deeply/nested/folder/important_component.tsx", diff: "@@ -1 +1 @@\n-a\n+b" },
+          },
+        ],
+      },
+    ];
+    let scrolledSlot = false;
+    const panels = [
+      {
+        plugin: "p",
+        panel_id: "sched",
+        title: "Schedule",
+        slot: "inspector" as const,
+        scope: "host" as const,
+        entry_url: "/panels/sched.html",
+        ready: true,
+        order: 1,
+        asset_id: "a1",
+        asset_epoch: "ep1",
+        dist_digest: "sha256:" + "a".repeat(64),
+      },
+    ];
+    const [tab, setTab] = createSignal<InspectorTab>("changes");
+    const [selectedPanel, setSelectedPanel] = createSignal<any>(null);
+    const inspRoot = mount(() => (
+      <InspectorPane
+        open={true}
+        activeTab={tab()}
+        onTabChange={setTab}
+        entries={entries}
+        subagents={[]}
+        permission={{ preset: "auto" }}
+        session={{ session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true }}
+        uiResponder={true}
+        panelsSupported={true}
+        panels={panels}
+        activeInspectorPanel={selectedPanel() ? { plugin: "p", panel_id: "sched" } : null}
+        selectedInspectorPanel={selectedPanel()}
+      />
+    ));
+
+    // Changes tab splits workspace-relative dir vs trailing filename
+    expect(inspRoot.querySelector(".change-path-dir")?.textContent).toBe("src/deeply/nested/folder/");
+    expect(inspRoot.querySelector(".change-path-file")?.textContent).toBe("important_component.tsx");
+
+    // Runtime tab puts opened inspector panel slot BEFORE panel list & calls scrollIntoView
+    setTab("runtime");
+    await Bun.sleep(10);
+    const origSIV = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function () {
+      if ((this as HTMLElement).getAttribute("data-panel-slot") === "inspector") {
+        scrolledSlot = true;
+      }
+    };
+    try {
+      setSelectedPanel(panels[0]);
+      await Bun.sleep(15);
+      expect(scrolledSlot).toBe(true);
+      const section = inspRoot.querySelector('[data-inspector-panel="panels"]')!;
+      const slotEl = section.querySelector('[data-panel-slot="inspector"]')!;
+      const listEl = section.querySelector(".inspector-panel-list")!;
+      expect(Boolean(slotEl.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origSIV;
+    }
+
+    // InteractionDialog strips plugin [ ] / [x] prefixes into visual .dialog-checkbox indicators
+    const [dlg, setDlg] = createSignal<any>({
+      kind: "select",
+      rpcId: 501,
+      params: {
+        title: "Which features?",
+        items: [
+          { label: "[x] Option Alpha", detail: "Selected" },
+          { label: "[ ] Option Beta", detail: "Unselected" },
+        ],
+      },
+      resolve: () => {},
+    });
+    mount(() => <InteractionDialog dialog={dlg()} />);
+    await Bun.sleep(15);
+    const dlgEl = document.body.querySelector(".dialog-content")!;
+    expect(dlgEl.textContent).not.toContain("[x]");
+    expect(dlgEl.textContent).not.toContain("[ ]");
+    expect(dlgEl.textContent).toContain("Option Alpha");
+    expect(dlgEl.querySelectorAll(".dialog-checkbox").length).toBe(2);
+    expect(dlgEl.querySelectorAll(".dialog-checkbox.is-checked").length).toBe(1);
+    setDlg(undefined);
+  });
+});

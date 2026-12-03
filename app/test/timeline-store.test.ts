@@ -5471,3 +5471,526 @@ describe("createMareStore baseline + callbacks", () => {
   });
 });
 
+describe("Wave 5+6 store fixes (#37-#42)", () => {
+  class WaveWs implements WebSocketLike {
+    readyState = 1;
+    sent: any[] = [];
+    private listeners: MockListenerMap = new Map();
+    onSend?: (msg: any, emit: (payload: unknown) => void) => void;
+    addEventListener(type: string, fn: (ev: any) => void) {
+      addMockListener(this.listeners, type, fn);
+    }
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      removeMockListener(this.listeners, type, fn);
+    }
+    open() {
+      this.listeners.get("open")?.forEach((fn) => fn({}));
+    }
+    emit(msg: unknown) {
+      this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+    }
+    send(raw: string) {
+      const msg = JSON.parse(raw);
+      this.sent.push(msg);
+      if (this.onSend) {
+        this.onSend(msg, (p) => this.emit(p));
+      }
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  test("#37: closeOverlay sends ui.close_overlay with opening_id/title, filters stale open:false, and non-responder viewer dismisses locally", async () => {
+    const ws = new WaveWs();
+    let responderMode = true;
+    let snapshotOverlays: any[] = [];
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+      persistTabSession: true,
+    });
+    try {
+      sessionStorage.clear();
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) =>
+          queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: [
+                "ui.attach",
+                "ui.close_overlay",
+                "session.list",
+                "session.load",
+                "events.subscribe",
+                "status.get",
+                "theme.get",
+                "llm.list_models",
+                "llm.get_model",
+                "commands.list",
+                "usage.get",
+                "permissions.get",
+                "permissions.list",
+                "options.get",
+                "ui.list_markdown_presenters",
+                "subagent.list",
+                "agent.get",
+                "agent.list_queue",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep1", name: "One", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: "ep1",
+            responder: responderMode,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: snapshotOverlays },
+          });
+        } else if (msg.method === "ui.close_overlay") {
+          reply({
+            session_id: msg.params.session_id,
+            closed: true,
+            title: msg.params.title,
+            opening_id: msg.params.opening_id,
+          });
+        } else if (msg.method === "session.load") {
+          reply({ session_id: msg.params.session_id, session_epoch: "ep-s2", name: "Two", cwd: "/repo", loaded: true });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "status.get") {
+          reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", revision: 1, styles: {} });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+
+      // 1. Open Help (ov-1) then replace with Status (ov-2); delayed open:false for ov-1 must NOT close ov-2
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s1", title: "Help", open: true, opening_id: "ov-1", node: { type: "text", text: "Help" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s1", title: "Status", open: true, opening_id: "ov-2", node: { type: "text", text: "Status" } },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s1", title: "Help", open: false, opening_id: "ov-1" },
+      });
+      await Bun.sleep(10);
+      expect(store.overlay()?.opening_id).toBe("ov-2");
+      expect(store.overlay()?.title).toBe("Status");
+
+      // 2. Responder closeOverlay sends ui.close_overlay with exact session_id, title, opening_id
+      store.closeOverlay({ session_id: "s1", title: "Status", opening_id: "ov-2" });
+      await Bun.sleep(15);
+      expect(store.overlay()).toBeNull();
+      const closeReq = ws.sent.find((m) => m.method === "ui.close_overlay");
+      expect(closeReq?.params).toEqual({
+        session_id: "s1",
+        title: "Status",
+        opening_id: "ov-2",
+      });
+      expect(closeReq?.params?.expected_epoch).toBeUndefined();
+
+      // 3. Non-responder viewer dismisses locally without calling ui.close_overlay, and same opening_id stays hidden on snapshot replay
+      responderMode = false;
+      snapshotOverlays = [
+        { session_id: "s1", title: "Help", open: true, opening_id: "ov-3", node: { type: "text", text: "Viewer help" } },
+      ];
+      await store.switchSession("s1");
+      await store.switchSession("s2");
+      await store.switchSession("s1");
+      await Bun.sleep(25);
+      expect(store.uiResponder()).toBe(false);
+      expect(store.overlay()?.opening_id).toBe("ov-3");
+
+      const closeCallsBefore = ws.sent.filter((m) => m.method === "ui.close_overlay").length;
+      store.closeOverlay();
+      await Bun.sleep(10);
+      expect(store.overlay()).toBeNull();
+      expect(ws.sent.filter((m) => m.method === "ui.close_overlay").length).toBe(closeCallsBefore);
+
+      // Re-attach snapshot with same ov-3 does NOT replay dismissed overlay
+      await store.switchSession("s2");
+      await store.switchSession("s1");
+      await Bun.sleep(25);
+      expect(store.overlay()).toBeNull();
+
+      // New opening_id ov-4 opens cleanly even though title is still "Help"
+      snapshotOverlays = [
+        { session_id: "s1", title: "Help", open: true, opening_id: "ov-4", node: { type: "text", text: "New help" } },
+      ];
+      await store.switchSession("s2");
+      await store.switchSession("s1");
+      await Bun.sleep(25);
+      expect(store.overlay()?.opening_id).toBe("ov-4");
+    } finally {
+      store.stop();
+      sessionStorage.clear();
+      localStorage.clear();
+    }
+  });
+
+  test("#38: failed ui.attach on s2 scopes callback cleanup strictly to s2 and preserves s1 open approval & callbacks", async () => {
+    const ws = new WaveWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    let s1CustomAborted = false;
+    let s2CustomAborted = false;
+    store.rpc.onCallback("ui.custom_test", (params: { tag?: string }, { signal }) => {
+      return new Promise((resolve) => {
+        signal.addEventListener("abort", () => {
+          if (params?.tag === "s1") s1CustomAborted = true;
+          if (params?.tag === "s2") s2CustomAborted = true;
+          resolve({ cancelled: true });
+        });
+      });
+    });
+
+    let failNextAttachFor: string | null = null;
+    let releaseAttachS2: (() => void) | null = null;
+    ws.onSend = (msg, emit) => {
+      if (!msg.method) return;
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.1",
+          server: { name: "mare", version: "1.3.0" },
+          capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+          session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true },
+        });
+      } else if (msg.method === "ui.attach") {
+        if (failNextAttachFor && msg.params?.session_id === failNextAttachFor) {
+          releaseAttachS2 = () =>
+            emit({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "attach denied on s2" } });
+          return;
+        }
+        reply({ session_id: msg.params.session_id, session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+      } else if (msg.method === "session.load") {
+        reply({ session_id: msg.params.session_id, session_epoch: "ep2", cwd: "/repo", loaded: true });
+      } else if (msg.method === "events.subscribe") {
+        reply({ mode: "live", session_epoch: msg.params?.session_id === "s2" ? "ep2" : "ep1", seq: 1 });
+      } else if (msg.method === "status.get") {
+        reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+      } else if (msg.method === "theme.get") {
+        reply({ appearance: "dark", revision: 1, styles: {} });
+      } else {
+        reply({ data: [] });
+      }
+    };
+
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(30);
+
+    // Trigger pending approval, confirm, and custom callback belonging to s1
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 901,
+      method: "approval.request",
+      params: { session_id: "s1", kind: "tool", cwd: "/repo", tool: "bash", command: "ls" },
+    });
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 902,
+      method: "ui.confirm",
+      params: { session_id: "s1", prompt: "Keep s1 open?" },
+    });
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 903,
+      method: "ui.custom_test",
+      params: { session_id: "s1", tag: "s1" },
+    });
+    await Bun.sleep(10);
+    expect(store.pendingApprovals().length).toBe(1);
+    expect(store.pendingDialogs().length).toBe(1);
+
+    // Switch to s2 where ui.attach fails AND s2 has its own callback in flight during attach
+    failNextAttachFor = "s2";
+    const sw = store.switchSession("s2");
+    await Bun.sleep(10);
+    ws.emit({
+      jsonrpc: "2.0",
+      id: 904,
+      method: "ui.custom_test",
+      params: { session_id: "s2", tag: "s2" },
+    });
+    await Bun.sleep(5);
+    releaseAttachS2?.();
+    await sw;
+    await Bun.sleep(25);
+
+    expect(store.pendingApprovals().map((a) => a.rpcId)).toEqual([901]);
+    expect(store.pendingDialogs().map((d) => d.rpcId)).toEqual([902]);
+    expect(s1CustomAborted).toBe(false);
+    expect(s2CustomAborted).toBe(true);
+    expect(ws.sent.some((m) => m.id === 901)).toBe(false);
+    expect(ws.sent.some((m) => m.id === 902)).toBe(false);
+
+    store.stop();
+  });
+
+  test("#39, #40, #41, #42: coalesces createSession, blocks in-flight prompt/rename bleed, handles /new & /clear, closes idle sessions, deletes unsaved & sanitizes lock errors, suppresses duplicate slash JSON toasts, and persists per-tab sessionStorage", async () => {
+    const ws = new WaveWs();
+    let releaseCreate: (() => void) | null = null;
+    let createSeq = 0;
+    let sessionDeleteMode: "ok" | "missing_unsaved" | "locked_path" = "ok";
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+      persistTabSession: true,
+    });
+
+    try {
+      sessionStorage.clear();
+      localStorage.clear();
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: [
+                "session.create",
+                "session.load",
+                "session.close",
+                "session.delete",
+                "session.fork",
+                "session.list",
+                "session.update",
+                "agent.prompt",
+                "agent.cancel",
+                "commands.run",
+                "events.subscribe",
+                "ui.attach",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-init", session_epoch: "ep-init", name: "Initial", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.create") {
+          createSeq += 1;
+          const sid = `s-new-${createSeq}`;
+          const doResolve = () =>
+            emit({ jsonrpc: "2.0", id: msg.id, result: { session_id: sid, session_epoch: `ep-${sid}`, name: "", cwd: "/repo", loaded: true } });
+          if (createSeq === 1) {
+            releaseCreate = doResolve;
+          } else {
+            queueMicrotask(doResolve);
+          }
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.fork") {
+          reply({ session_id: "s-cloned", session_epoch: "ep-cloned", name: "Cloned", cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.close") {
+          reply({ session_id: msg.params.session_id, closed: true });
+        } else if (msg.method === "session.delete") {
+          if (sessionDeleteMode === "missing_unsaved") {
+            queueMicrotask(() =>
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: `no session matches ${msg.params.session_id}`, data: { code: "unknown_session" } },
+              }),
+            );
+          } else if (sessionDeleteMode === "locked_path") {
+            queueMicrotask(() =>
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "session is already open in this process: /Users/alice/.mare/sessions/secret.jsonl" },
+              }),
+            );
+          } else {
+            reply({ ok: true });
+          }
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [
+              { session_id: "s-init", name: "Initial", cwd: "/repo", loaded: false, leaf_entry_id: "leaf-init" },
+              { session_id: "s-other", name: "Other", cwd: "/repo", loaded: false, leaf_entry_id: "leaf-other" },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "commands.run") {
+          if (msg.params.line === "/status") {
+            emit({
+              jsonrpc: "2.0",
+              method: "ui.overlay",
+              params: { session_id: msg.params.session_id, title: "Status", open: true, opening_id: "ov-cmd", node: { type: "text", text: "ok" } },
+            });
+            reply({ result: { status: "completed", checks: [{ name: "raw-json-should-not-toast" }] } });
+          } else if (msg.params.line === "/hooks list") {
+            emit({
+              jsonrpc: "2.0",
+              method: "ui.notify",
+              params: { text: "2 hooks registered", level: "info" },
+            });
+            reply({ result: "2 hooks registered" });
+          } else {
+            reply({ result: { ok: true, nested: [1, 2, 3] } });
+          }
+        } else if (msg.method === "agent.prompt") {
+          reply({ status: "started", input_id: "in-1" });
+        } else if (msg.method === "agent.cancel") {
+          reply({ ok: true });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: msg.params.session_id, session_epoch: "ep-x", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep-x", seq: 1 });
+        } else if (msg.method === "status.get") {
+          reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", revision: 1, styles: {} });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-init");
+      expect(sessionStorage.getItem("mare:web:tab-session-id")).toBe("s-init");
+
+      // #39: Duplicate createSession coalesces; prompt & rename during createSession are rejected and never hit s-init
+      const c1 = store.createSession();
+      const c2 = store.createSession();
+      expect(store.creatingSession()).toBe(true);
+      await expect(store.sendPrompt("must not bleed to s-init")).rejects.toThrow();
+      await expect(store.renameSession("s-init", "Stale rename")).rejects.toThrow();
+      expect(ws.sent.filter((m) => m.method === "session.create").length).toBe(1);
+      expect(ws.sent.filter((m) => m.method === "agent.prompt").length).toBe(0);
+      expect(ws.sent.filter((m) => m.method === "session.update").length).toBe(0);
+
+      releaseCreate?.();
+      await Promise.all([c1, c2]);
+      await Bun.sleep(25);
+      expect(store.creatingSession()).toBe(false);
+      expect(store.activeSession()?.session_id).toBe("s-new-1");
+      expect(sessionStorage.getItem("mare:web:tab-session-id")).toBe("s-new-1");
+
+      // #41: Leaving idle s-init triggered session.close for s-init
+      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s-init")).toBe(true);
+
+      // #40: /new creates a new session and switches Web so next prompt goes to s-new-2
+      await store.sendPrompt("/new");
+      await Bun.sleep(25);
+      expect(store.activeSession()?.session_id).toBe("s-new-2");
+      expect(ws.sent.some((m) => m.method === "commands.run" && m.params?.line === "/new")).toBe(false);
+      await store.sendPrompt("Hello in new thread");
+      const sentPrompt = ws.sent.find((m) => m.method === "agent.prompt");
+      expect(sentPrompt?.params?.session_id).toBe("s-new-2");
+
+      // /clear also switches to a fresh session (s-new-3)
+      await store.sendPrompt("/clear");
+      await Bun.sleep(25);
+      expect(store.activeSession()?.session_id).toBe("s-new-3");
+
+      // #42: slash commands suppress raw JSON & duplicate ui.notify toasts
+      const toastLenBeforeStatus = store.toasts().length;
+      await store.sendPrompt("/status");
+      await Bun.sleep(10);
+      expect(store.overlay()?.title).toBe("Status");
+      expect(store.toasts().length).toBe(toastLenBeforeStatus);
+
+      await store.sendPrompt("/hooks list");
+      await Bun.sleep(10);
+      expect(store.toasts().filter((t) => t.text === "2 hooks registered").length).toBe(1);
+
+      await store.sendPrompt("/unknown-json-obj");
+      await Bun.sleep(10);
+      expect(store.toasts().some((t) => t.text.includes('"nested"'))).toBe(false);
+
+      // #42: Deleting fresh never-saved active session handles unknown_session cleanly without error toast
+      sessionDeleteMode = "missing_unsaved";
+      const errCountBefore = store.toasts().filter((t) => t.level === "error").length;
+      await store.deleteSession("s-new-3");
+      await Bun.sleep(25);
+      expect(store.toasts().filter((t) => t.level === "error").length).toBe(errCountBefore);
+      expect(store.activeSession()?.session_id).toBe("s-init");
+
+      // #42: Raw host filesystem paths are sanitized in already-open delete error
+      sessionDeleteMode = "locked_path";
+      await store.deleteSession("s-other");
+      await Bun.sleep(15);
+      const lockToast = store.toasts().find((t) => /another tab or client/i.test(t.text));
+      expect(lockToast).toBeDefined();
+      expect(store.toasts().some((t) => t.text.includes("/Users/alice") || t.text.includes("secret.jsonl"))).toBe(false);
+
+      // #41: Active tab lease in localStorage prevents closing or deleting a session open in another tab
+      localStorage.setItem(
+        "mare:web:active-tabs",
+        JSON.stringify({ "other-tab-id": { sessionId: "s-other", updatedAt: Date.now() } }),
+      );
+      await store.deleteSession("s-other");
+      expect(ws.sent.filter((m) => m.method === "session.delete" && m.params?.session_id === "s-other").length).toBe(1); // only the earlier test call
+
+      // #42 / mare#782: Reload with persisted sessionStorage selects this tab's session over init.session
+      sessionStorage.setItem("mare:web:tab-session-id", "s-other");
+      store.stop();
+      const ws2 = new WaveWs();
+      ws2.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: { methods: ["session.load"], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
+            session: { session_id: "s-init", session_epoch: "ep-init", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.load") {
+          reply({ session_id: msg.params.session_id, session_epoch: "ep-reloaded", name: "Tab Two", cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.list") {
+          reply({ data: [{ session_id: "s-other", cwd: "/repo", loaded: true }], next_cursor: null });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: msg.params.session_id, session_epoch: "ep-reloaded", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep-reloaded", seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+      const store2 = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => ws2,
+        persistTabSession: true,
+      });
+      store2.start();
+      await Bun.sleep(0);
+      ws2.open();
+      await Bun.sleep(35);
+      expect(store2.activeSession()?.session_id).toBe("s-other");
+      store2.stop();
+    } finally {
+      store.stop();
+      sessionStorage.clear();
+      localStorage.clear();
+    }
+  });
+});
+

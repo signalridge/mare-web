@@ -2629,4 +2629,116 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
 
     store.stop();
   });
+
+  test("#42: App batches appearance toggle & revision so first and second theme toggles immediately update mounted PanelHost iframe", async () => {
+    const prevUrl = window.location.href;
+    window.location.href = `${ORIGIN}/`;
+    let ws!: MockSocket;
+    const mountedClients: MountedMarePanel[] = [];
+    const themeEvents: Array<{ revision?: number; appearance?: string }> = [];
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        ws = new MockSocket((msg, emit) => {
+          const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.1",
+              server: { name: "mare", version: "1.3.0" },
+              capabilities: {
+                methods: ["webserver.list_panels", "webserver.list_assets", "webserver.open_panel"],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
+            });
+          } else if (msg.method === "theme.get") {
+            reply(makeTheme(1, "dark"));
+          } else if (msg.method === "webserver.list_panels") {
+            reply({
+              data: [
+                makePanel({
+                  slot: "main",
+                  scope: "host",
+                  mount_generation: "mg-theme",
+                  dist_digest: DIGEST_A,
+                }),
+              ],
+            });
+          } else if (msg.method === "webserver.list_assets") {
+            reply({ data: [] });
+          } else if (msg.method === "webserver.open_panel") {
+            reply({
+              instance_id: "inst-theme",
+              panel: { plugin: "ci-fixture-panel", panel_id: "overview" },
+              entry_url: "/panels/ci-fixture.html",
+              dist_digest: DIGEST_A,
+              mount_generation: "mg-theme",
+              methods: [],
+            });
+          } else if (msg.method === "ui.attach") {
+            reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+          } else if (msg.method === "status.get") {
+            reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+          } else {
+            reply({ data: [] });
+          }
+        });
+        return ws;
+      },
+      probeAuth: async () => true,
+    });
+
+    try {
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(35);
+
+      store.openPanelInSlot(store.panels()[0]!);
+      await Bun.sleep(25);
+      const iframe = root.querySelector("iframe") as HTMLIFrameElement;
+      expect(iframe).not.toBeNull();
+
+      const mounted = await mountMarePanel(
+        (ctx) => {
+          themeEvents.push({ revision: ctx.theme?.revision, appearance: ctx.theme?.appearance });
+          const stop = ctx.onThemeChange((next: SanitizedThemeSnapshot) => {
+            themeEvents.push({ revision: next.revision, appearance: next.appearance });
+          });
+          return () => stop();
+        },
+        { windowObj: createFakeChildWindow(iframe) },
+      );
+      mountedClients.push(mounted);
+      await Bun.sleep(15);
+
+      // First toggle: must immediately deliver revision 2 + appearance "light"
+      const toLightBtn = root.querySelector('button[aria-label="Switch to light mode"]') as HTMLButtonElement;
+      expect(toLightBtn).not.toBeNull();
+      toLightBtn.click();
+      await Bun.sleep(15);
+      expect(themeEvents).toEqual([
+        { revision: 1, appearance: "dark" },
+        { revision: 2, appearance: "light" },
+      ]);
+
+      // Second toggle: must immediately deliver revision 3 + appearance "dark"
+      const toDarkBtn = root.querySelector('button[aria-label="Switch to dark mode"]') as HTMLButtonElement;
+      expect(toDarkBtn).not.toBeNull();
+      toDarkBtn.click();
+      await Bun.sleep(15);
+      expect(themeEvents).toEqual([
+        { revision: 1, appearance: "dark" },
+        { revision: 2, appearance: "light" },
+        { revision: 3, appearance: "dark" },
+      ]);
+    } finally {
+      for (const c of mountedClients) c.dispose();
+      store.stop();
+      window.location.href = prevUrl;
+    }
+  });
 });

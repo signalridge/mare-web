@@ -1195,3 +1195,92 @@ export function applyTimelineEvent(
 
   return { offsetMismatch: false };
 }
+
+export interface UserAttachedFile {
+  label: string;
+  kind: "attached_file" | "file";
+}
+
+/** Extract `<attached_file name="...">` and `<file path="...">` blocks outside fenced code blocks into compact attachment pills. */
+export function parseUserAttachedFiles(text: string): {
+  displayText: string;
+  files: UserAttachedFile[];
+} {
+  if (!text || (!text.includes("<attached_file") && !text.includes("<file"))) {
+    return { displayText: text, files: [] };
+  }
+  const files: UserAttachedFile[] = [];
+  const seen = new Set<string>();
+  const fenceSplit = text.split(/(```[\s\S]*?```)/g);
+  const tagRe = /<attached_file\s+name="([^"]*)"\s*>[\s\S]*?<\/attached_file>|<file\s+path="([^"]*)"\s*>[\s\S]*?<\/file>/g;
+
+  const cleanedParts = fenceSplit.map((part, idx) => {
+    if (idx % 2 === 1) return part;
+    return part.replace(tagRe, (_full, attachedName?: string, filePath?: string) => {
+      if (attachedName !== undefined) {
+        const label = attachedName.trim();
+        if (label && !seen.has(`a:${label}`)) {
+          seen.add(`a:${label}`);
+          files.push({ label, kind: "attached_file" });
+        }
+      } else if (filePath !== undefined) {
+        const label = filePath.trim();
+        if (label && !seen.has(`f:${label}`)) {
+          seen.add(`f:${label}`);
+          files.push({ label, kind: "file" });
+        }
+      }
+      return "";
+    });
+  });
+
+  if (files.length === 0) {
+    return { displayText: text, files: [] };
+  }
+  const displayText = cleanedParts.join("").replace(/\n{3,}/g, "\n\n").trim();
+  return { displayText, files };
+}
+
+/** Index of the first finalized assistant turn in `entries`, or `-1` if no completed turn exists yet. */
+export function firstCompletedTurnIndex(entries: readonly TimelineEntry[]): number {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (
+      e.kind === "assistant" &&
+      !e.streaming &&
+      e.stopReason !== "tool_use" &&
+      e.stopReason !== "failed" &&
+      e.stopReason !== "cancelled"
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Whether entry at `index` has a prior completed turn so `session.fork(..., before_item_id)` can succeed. */
+export function canForkTimelineEntry(
+  entries: readonly TimelineEntry[],
+  index: number,
+  firstCompletedIdx = firstCompletedTurnIndex(entries),
+): boolean {
+  if (firstCompletedIdx < 0 || index <= firstCompletedIdx) return false;
+  const entry = entries[index];
+  if (!entry) return false;
+  if (entry.kind === "user") return Boolean(entry.entryId);
+  if (entry.kind === "assistant") return !entry.streaming && Boolean(entry.entryId);
+  return false;
+}
+
+/** Latest forkable user entry for slash `/fork` without explicit target item. */
+export function findLastForkableUserEntry(
+  entries: readonly TimelineEntry[],
+): Extract<TimelineEntry, { kind: "user" }> | null {
+  const firstCompletedIdx = firstCompletedTurnIndex(entries);
+  if (firstCompletedIdx < 0) return null;
+  for (let i = entries.length - 1; i > firstCompletedIdx; i--) {
+    const e = entries[i]!;
+    if (e.kind === "user" && e.entryId) return e;
+  }
+  return null;
+}
