@@ -6503,5 +6503,135 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsed.displayText).not.toContain("</attached_file>");
     expect(parsed.displayText).not.toContain("</file>");
   });
+
+  test("Astra Orig Should-Fix #1: busy /new rejects { cancelled: true } without turn_id and aborts if switchSession occurs while agent.cancel is awaiting", async () => {
+    const ws = new WaveWs();
+    let releaseCancel: ((result: unknown) => void) | null = null;
+    let deferCancel = false;
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    try {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: [
+                "session.create",
+                "session.load",
+                "session.close",
+                "agent.cancel",
+                "events.subscribe",
+                "ui.attach",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep-s1", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "agent.cancel") {
+          if (deferCancel) {
+            releaseCancel = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
+            return;
+          }
+          reply({ cancelled: true });
+        } else if (msg.method === "session.create") {
+          reply({ session_id: "s-fresh", session_epoch: "ep-fresh", cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.close") {
+          reply({ closed: true });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: "ep-x",
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id}`, seq: 1 });
+        } else if (msg.method === "agent.get") {
+          reply({ busy: false });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "turn/started",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          seq: 2,
+          data: { turn_id: "turn-100" },
+        },
+      });
+      await Bun.sleep(10);
+
+      // Bare { cancelled: true } without matching turn_id must be rejected
+      const lastToastId = store.toasts().at(-1)?.id ?? 0;
+      await store.sendPrompt("/new");
+      expect(ws.sent.some((m) => m.method === "session.create")).toBe(false);
+      expect(store.toasts().some((t) => t.id > lastToastId && t.level === "warning")).toBe(true);
+
+      // If user switches sessions while agent.cancel is in flight, /new must abort without calling session.create
+      deferCancel = true;
+      const pendingNew = store.sendPrompt("/new");
+      await Bun.sleep(10);
+      expect(releaseCancel).not.toBeNull();
+      await store.switchSession("s2");
+      await Bun.sleep(10);
+      releaseCancel?.({ cancelled: true, turn_id: "turn-100" });
+      await pendingNew;
+      await Bun.sleep(20);
+      expect(ws.sent.some((m) => m.method === "session.create")).toBe(false);
+      expect(store.activeSession()?.session_id).toBe("s2");
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("Astra Orig Should-Fix #8: unclosed fence with literal closing tag inside attachment 1 does not swallow attachment 2", () => {
+    const input = [
+      '<attached_file name="first.md">',
+      "```markdown",
+      "Literal tag inside unclosed markdown:",
+      "</attached_file>",
+      "Still inside first.md",
+      "</attached_file>",
+      "compare with",
+      '<attached_file name="second.md">',
+      "```ts",
+      "const y = 2;",
+      "```",
+      "</attached_file>",
+      "and",
+      '<file path="third.ts">',
+      "export const z = 3;",
+      "</file>",
+    ].join("\n");
+
+    const parsed = parseUserAttachedFiles(input);
+    expect(parsed.files).toEqual([
+      { label: "first.md", kind: "attached_file" },
+      { label: "second.md", kind: "attached_file" },
+      { label: "third.ts", kind: "file" },
+    ]);
+    expect(parsed.displayText).toBe("compare with\n\nand");
+    expect(parsed.displayText).not.toContain("</attached_file>");
+    expect(parsed.displayText).not.toContain("</file>");
+    expect(parsed.displayText).not.toContain("Still inside first.md");
+    expect(parsed.displayText).not.toContain("const y = 2;");
+  });
 });
 

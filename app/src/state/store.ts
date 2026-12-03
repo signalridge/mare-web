@@ -4081,10 +4081,11 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
               turn_id: turnId,
               clear_queue: true,
             });
-            const ackTurnId = nonEmptyStr(cancelRes?.turn_id);
+            if (sessionTransitionGen !== gen || activeSession()?.session_id !== s.session_id) {
+              return;
+            }
             const acknowledged =
-              cancelRes?.cancelled !== false &&
-              (ackTurnId === turnId || (ackTurnId === null && cancelRes?.cancelled === true));
+              cancelRes?.cancelled !== false && cancelRes?.turn_id === turnId;
             if (!acknowledged) {
               pushToast(
                 "Current turn could not be cancelled yet; wait for it to finish before starting a new session.",

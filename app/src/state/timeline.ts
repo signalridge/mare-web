@@ -1203,15 +1203,19 @@ export interface UserAttachedFile {
 
 /**
  * Find the closing `</attached_file>` or `</file>` tag outside nested fenced code blocks
- * inside an attachment body, falling back to the first seen tag if a trailing fence was unclosed.
+ * inside an attachment body. If a fence inside the attachment was left unclosed, fall back
+ * to the last matching closing tag seen before any subsequent attachment opening tag or EOF.
  */
 function findAttachmentCloseTag(text: string, startPos: number, closeTag: string): number {
   if (!text.includes("```", startPos) && !text.includes("~~~", startPos)) {
     return text.indexOf(closeTag, startPos);
   }
+  const anyOpenRe = /<attached_file\s+name="[^"]*"\s*>|<file\s+path="[^"]*"\s*>/g;
   let pos = startPos;
   let openFence: { char: "`" | "~"; len: number } | null = null;
-  let fallbackCloseIdx = -1;
+  let nestedDepth = 0;
+  let lastUnmatchedClose = -1;
+  let lastAnyClose = -1;
 
   while (pos < text.length) {
     const nlIdx = text.indexOf("\n", pos);
@@ -1231,6 +1235,7 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
           closeMatch[1]!.length >= openFence.len
         ) {
           openFence = null;
+          nestedDepth = 0;
           pos = nlIdx === -1 ? text.length : nlIdx + 1;
           continue;
         }
@@ -1242,6 +1247,7 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
           const char = marker[0] as "`" | "~";
           if (char === "~" || !info.includes("`")) {
             openFence = { char, len: marker.length };
+            nestedDepth = 0;
             pos = nlIdx === -1 ? text.length : nlIdx + 1;
             continue;
           }
@@ -1249,21 +1255,48 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
       }
     }
 
-    const closeIdx = line.indexOf(closeTag);
-    if (closeIdx !== -1) {
-      const absIdx = pos + closeIdx;
-      if (!openFence) {
-        return absIdx;
+    let col = 0;
+    while (col < line.length) {
+      const closeIdx = line.indexOf(closeTag, col);
+      anyOpenRe.lastIndex = col;
+      const openMatch = anyOpenRe.exec(line);
+      const openIdx = openMatch ? openMatch.index : -1;
+
+      if (closeIdx === -1 && openIdx === -1) {
+        break;
       }
-      if (fallbackCloseIdx === -1) {
-        fallbackCloseIdx = absIdx;
+
+      if (closeIdx !== -1 && (openIdx === -1 || closeIdx < openIdx)) {
+        const absIdx = pos + closeIdx;
+        if (!openFence) {
+          return absIdx;
+        }
+        lastAnyClose = absIdx;
+        if (nestedDepth > 0) {
+          nestedDepth -= 1;
+        } else {
+          lastUnmatchedClose = absIdx;
+        }
+        col = closeIdx + closeTag.length;
+      } else if (openMatch) {
+        if (!openFence || lastUnmatchedClose !== -1) {
+          return lastUnmatchedClose;
+        }
+        const isSameOpen =
+          closeTag === "</attached_file>"
+            ? openMatch[0].startsWith("<attached_file")
+            : openMatch[0].startsWith("<file");
+        if (isSameOpen) {
+          nestedDepth += 1;
+        }
+        col = openIdx + openMatch[0].length;
       }
     }
 
     pos = nlIdx === -1 ? text.length : nlIdx + 1;
   }
 
-  return fallbackCloseIdx;
+  return lastUnmatchedClose !== -1 ? lastUnmatchedClose : lastAnyClose;
 }
 
 /** Extract `<attached_file name="...">` and `<file path="...">` blocks outside top-level fenced code blocks into compact attachment pills. */
