@@ -1201,7 +1201,7 @@ export interface UserAttachedFile {
   kind: "attached_file" | "file";
 }
 
-/** Extract `<attached_file name="...">` and `<file path="...">` blocks outside fenced code blocks into compact attachment pills. */
+/** Extract `<attached_file name="...">` and `<file path="...">` blocks outside top-level fenced code blocks into compact attachment pills. */
 export function parseUserAttachedFiles(text: string): {
   displayText: string;
   files: UserAttachedFile[];
@@ -1211,33 +1211,63 @@ export function parseUserAttachedFiles(text: string): {
   }
   const files: UserAttachedFile[] = [];
   const seen = new Set<string>();
-  const fenceSplit = text.split(/(```[\s\S]*?```)/g);
-  const tagRe = /<attached_file\s+name="([^"]*)"\s*>[\s\S]*?<\/attached_file>|<file\s+path="([^"]*)"\s*>[\s\S]*?<\/file>/g;
+  const outParts: string[] = [];
+  const topTokenRe = /(`{3,})|<attached_file\s+name="([^"]*)"\s*>|<file\s+path="([^"]*)"\s*>/g;
 
-  const cleanedParts = fenceSplit.map((part, idx) => {
-    if (idx % 2 === 1) return part;
-    return part.replace(tagRe, (_full, attachedName?: string, filePath?: string) => {
-      if (attachedName !== undefined) {
-        const label = attachedName.trim();
-        if (label && !seen.has(`a:${label}`)) {
-          seen.add(`a:${label}`);
-          files.push({ label, kind: "attached_file" });
-        }
-      } else if (filePath !== undefined) {
-        const label = filePath.trim();
-        if (label && !seen.has(`f:${label}`)) {
-          seen.add(`f:${label}`);
-          files.push({ label, kind: "file" });
-        }
+  let pos = 0;
+  while (pos < text.length) {
+    topTokenRe.lastIndex = pos;
+    const match = topTokenRe.exec(text);
+    if (!match) {
+      outParts.push(text.slice(pos));
+      break;
+    }
+
+    const matchStart = match.index;
+    const matchEnd = topTokenRe.lastIndex;
+
+    if (match[1] !== undefined) {
+      // Top-level fenced code block: preserve verbatim up to its matching closing fence.
+      const fenceLen = match[1].length;
+      const closeFenceRe = new RegExp("`{" + fenceLen + ",}", "g");
+      closeFenceRe.lastIndex = matchEnd;
+      const closeMatch = closeFenceRe.exec(text);
+      if (closeMatch) {
+        outParts.push(text.slice(pos, closeFenceRe.lastIndex));
+        pos = closeFenceRe.lastIndex;
+      } else {
+        // Unclosed fence marker; keep marker and continue scanning so trailing attachments still parse.
+        outParts.push(text.slice(pos, matchEnd));
+        pos = matchEnd;
       }
-      return "";
-    });
-  });
+      continue;
+    }
+
+    const isAttachedFile = match[2] !== undefined;
+    const closeTag = isAttachedFile ? "</attached_file>" : "</file>";
+    const closeIdx = text.indexOf(closeTag, matchEnd);
+    if (closeIdx === -1) {
+      outParts.push(text.slice(pos, matchEnd));
+      pos = matchEnd;
+      continue;
+    }
+
+    outParts.push(text.slice(pos, matchStart));
+    const rawLabel = (isAttachedFile ? match[2] : match[3]) ?? "";
+    const label = rawLabel.trim();
+    const kind: UserAttachedFile["kind"] = isAttachedFile ? "attached_file" : "file";
+    const keyPrefix = isAttachedFile ? "a" : "f";
+    if (label && !seen.has(`${keyPrefix}:${label}`)) {
+      seen.add(`${keyPrefix}:${label}`);
+      files.push({ label, kind });
+    }
+    pos = closeIdx + closeTag.length;
+  }
 
   if (files.length === 0) {
     return { displayText: text, files: [] };
   }
-  const displayText = cleanedParts.join("").replace(/\n{3,}/g, "\n\n").trim();
+  const displayText = outParts.join("").replace(/\n{3,}/g, "\n\n").trim();
   return { displayText, files };
 }
 

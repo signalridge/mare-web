@@ -6354,4 +6354,233 @@ describe("Wave 5+6 UI, focus, theme, and visual fixes (#37, #39, #42, #43)", () 
     expect(dlgEl.querySelectorAll(".dialog-checkbox.is-checked").length).toBe(1);
     setDlg(undefined);
   });
+
+  test("Astra P2 #8: OverlaySurface delayed Esc fallback from session A never closes same-title overlay in session B", async () => {
+    const closeTargets: any[] = [];
+    let resolveKeymap!: (handled: boolean) => void;
+    const [activeSid, setActiveSid] = createSignal("s1");
+    const [ov, setOv] = createSignal<any>({
+      session_id: "s1",
+      title: "Help",
+      open: true,
+      context: "help",
+      node: { type: "text", text: "Help in s1" },
+    });
+
+    mount(() => (
+      <OverlaySurface
+        overlay={ov()}
+        activeSessionId={activeSid()}
+        uiResponder={true}
+        onClose={(t) => closeTargets.push(t)}
+        onGetKeymap={async () => ({ actions: [], bindings: [] })}
+        onCallKeymap={() =>
+          new Promise<boolean>((resolve) => {
+            resolveKeymap = resolve;
+          })
+        }
+      />
+    ));
+
+    await Bun.sleep(15);
+    const surface = document.body.querySelector('[data-component="overlay-surface"]') as HTMLElement;
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await Bun.sleep(5);
+
+    // Switch to session B with same title "Help" before keymap RPC settles
+    setActiveSid("s2");
+    setOv({
+      session_id: "s2",
+      title: "Help",
+      open: true,
+      context: "help",
+      node: { type: "text", text: "Help in s2" },
+    });
+    await Bun.sleep(10);
+
+    resolveKeymap(false);
+    await Bun.sleep(15);
+    expect(closeTargets.length).toBe(0);
+    setOv(null);
+  });
+
+  test("Astra P2 #7 & Should-Fix #3: App prioritizes active-session dialogs/approvals, shows background provenance with Switch to session, preserves readonly on active thread, and reacts to ui.responder_changed", async () => {
+    const sent: any[] = [];
+    let responderBySession: Record<string, boolean> = { s1: true, s2: false };
+
+    class CrossSessionWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        const reply = (result: unknown) =>
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: ["session.list", "session.load", "ui.attach", "events.subscribe"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s2", session_epoch: "ep2", name: "Session Two", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [
+              { session_id: "s1", name: "Session One", cwd: "/repo", loaded: true },
+              { session_id: "s2", name: "Session Two", cwd: "/repo", loaded: true },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({
+            session_id: sid,
+            session_epoch: `ep-${sid}`,
+            name: sid === "s1" ? "Session One" : "Session Two",
+            cwd: "/repo",
+            loaded: true,
+          });
+        } else if (msg.method === "ui.attach") {
+          const sid = msg.params.session_id;
+          reply({
+            session_id: sid,
+            session_epoch: `ep-${sid}`,
+            responder: responderBySession[sid] ?? false,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id}`, seq: 1 });
+        } else if (msg.method === "status.get") {
+          reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", revision: 1, styles: {} });
+        } else {
+          reply({ data: [] });
+        }
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    let ws!: CrossSessionWs;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => (ws = new CrossSessionWs()),
+    });
+
+    try {
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(45);
+
+      // Active session is s2 with responder: false (read-only on s2)
+      expect(store.activeSession()?.session_id).toBe("s2");
+      expect(store.uiResponder()).toBe(false);
+      expect(Boolean(root.querySelector('[data-component="readonly-banner"]'))).toBe(true);
+
+      // Background session s1 emits a pending dialog while active s2 is read-only:
+      // Active s2 stays read-only (not falsely treated as responder), while s1's dialog shows provenance + Switch button
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 801,
+        method: "ui.confirm",
+        params: { session_id: "s1", prompt: "Confirm action in s1?" },
+      });
+      await Bun.sleep(20);
+      const provEl = document.body.querySelector('[data-component="dialog-provenance"]');
+      expect(provEl?.textContent).toContain("From another session:");
+      expect(provEl?.textContent).toContain("Session One (s1)");
+      expect(Boolean(root.querySelector('[data-component="readonly-banner"]'))).toBe(true);
+      const switchBtn = provEl?.querySelector('button[data-action="switch-dialog-session"]') as HTMLButtonElement | null;
+      expect(Boolean(switchBtn)).toBe(true);
+
+      // If s2 ALSO has an active dialog while s2 is NOT responder, active-owned s2 dialog is NOT exposed as responder
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 802,
+        method: "ui.confirm",
+        params: { session_id: "s2", prompt: "Should stay hidden while non-responder on s2" },
+      });
+      await Bun.sleep(15);
+      expect(document.body.textContent).not.toContain("Should stay hidden while non-responder on s2");
+
+      // Become responder on s2 via ui.responder_changed -> s2's own dialog (802) is prioritized over s1's (801)
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        method: "ui.responder_changed",
+        params: { session_id: "s2", responder: true },
+      });
+      await Bun.sleep(15);
+      expect(store.uiResponder()).toBe(true);
+      expect(document.body.textContent).toContain("Should stay hidden while non-responder on s2");
+      expect(document.body.querySelector('[data-component="dialog-provenance"]') === null).toBe(true);
+
+      // Same prioritization for approvals: s1 approval queued first, s2 approval queued second -> s2 prioritized!
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 803,
+        method: "approval.request",
+        params: { session_id: "s1", kind: "tool", cwd: "/repo", tool: "bash", command: "echo s1" },
+      });
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 804,
+        method: "approval.request",
+        params: { session_id: "s2", kind: "tool", cwd: "/repo", tool: "bash", command: "echo s2" },
+      });
+      await Bun.sleep(15);
+      expect(document.body.querySelector('[data-component="approval-card"]')?.textContent).toContain("echo s2");
+
+      // Answer s2's dialog (802) -> falls back to background s1 dialog (801) with Switch to session button
+      const yesBtn = Array.from(document.body.querySelectorAll(".dialog-footer button")).find(
+        (b) => b.textContent?.trim() === "Yes",
+      ) as HTMLButtonElement | undefined;
+      yesBtn?.click();
+      await Bun.sleep(20);
+      expect(document.body.textContent).toContain("Confirm action in s1?");
+      const switchBtn2 = document.body.querySelector('button[data-action="switch-dialog-session"]') as HTMLButtonElement | null;
+      expect(Boolean(switchBtn2)).toBe(true);
+
+      // Clicking Switch to session loads s1 (where responder is true) and clears the cross-session banner
+      switchBtn2?.click();
+      await Bun.sleep(45);
+      expect(store.activeSession()?.session_id).toBe("s1");
+      expect(document.body.querySelector('[data-component="dialog-provenance"]') === null).toBe(true);
+      expect(document.body.textContent).toContain("Confirm action in s1?");
+
+      // Revoking responder on s1 via ui.responder_changed immediately hides active-session interactive controls
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        method: "ui.responder_changed",
+        params: { session_id: "s1", responder: false },
+      });
+      await Bun.sleep(15);
+      expect(store.uiResponder()).toBe(false);
+      expect(Boolean(root.querySelector('[data-component="readonly-banner"]'))).toBe(true);
+      expect(document.body.querySelector(".dialog-content:not([data-closed])") === null).toBe(true);
+      expect(document.body.textContent).not.toContain("Confirm action in s1?");
+      expect(document.body.querySelector('[data-component="approval-card"]') === null).toBe(true);
+    } finally {
+      store.stop();
+    }
+  });
 });

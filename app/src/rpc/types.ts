@@ -64,6 +64,18 @@ export interface LiveSession extends SessionSummary {
   session_epoch: string;
 }
 
+export interface SessionCloseParams {
+  session_id: string;
+  expected_epoch?: string;
+  if_unused?: boolean;
+}
+
+export interface SessionCloseResult {
+  session_id?: string;
+  closed?: boolean;
+  reason?: string;
+}
+
 export interface ServerInfo {
   name: string;
   version: string;
@@ -594,6 +606,12 @@ export interface UiAttachResult {
   responder: boolean;
   takeover: string[];
   snapshot: UiShellSnapshot;
+}
+
+export interface UiResponderChangedParams {
+  session_id?: string | null;
+  responder?: boolean;
+  reason?: string | null;
 }
 
 export interface KeymapActionInfo {

@@ -14,6 +14,7 @@ export interface OverlayCloseTarget {
 
 export interface OverlaySurfaceProps {
   overlay: UiOverlayParams | null;
+  activeSessionId?: string | null;
   widthCols?: number;
   uiResponder?: boolean;
   keymapRevision?: number;
@@ -164,9 +165,25 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     const ov = active();
     if (!ov) return;
     const target: OverlayCloseTarget = {
-      session_id: ov.session_id,
+      session_id: ov.session_id ?? props.activeSessionId,
       title: ov.title,
       opening_id: ov.opening_id,
+    };
+    const nonEmpty = (v: unknown): string | null =>
+      typeof v === "string" && v.trim() ? v.trim() : null;
+    const stillMatchesCurrent = () => {
+      const cur = active();
+      if (!cur) return false;
+      const targetSid = nonEmpty(target.session_id);
+      const curSid = nonEmpty(cur.session_id ?? props.activeSessionId);
+      if (targetSid && curSid && targetSid !== curSid) return false;
+      const targetOpeningId = nonEmpty(target.opening_id);
+      const curOpeningId = nonEmpty(cur.opening_id);
+      if (targetOpeningId && curOpeningId && targetOpeningId !== curOpeningId) return false;
+      const targetTitle = nonEmpty(target.title);
+      const curTitle = nonEmpty(cur.title);
+      if (targetTitle && curTitle && targetTitle !== curTitle) return false;
+      return true;
     };
     if (ov.context && props.onCallKeymap && props.uiResponder !== false) {
       void props.onCallKeymap({
@@ -174,10 +191,10 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
         key: "esc",
       }).then(
         (handled) => {
-          if (!handled) props.onClose(target);
+          if (!handled && stillMatchesCurrent()) props.onClose(target);
         },
         () => {
-          props.onClose(target);
+          if (stillMatchesCurrent()) props.onClose(target);
         },
       );
       return;

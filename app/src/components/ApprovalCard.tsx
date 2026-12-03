@@ -8,6 +8,7 @@ export interface ApprovalCardProps {
   queueCount?: number;
   sessions?: SessionSummary[];
   activeSessionId?: string | null;
+  onSwitchSession?: (sessionId: string) => void;
   onAnswer: (decision: ApprovalDecision, amendment?: unknown, reason?: string) => void;
 }
 
@@ -228,10 +229,22 @@ export function ApprovalCard(props: ApprovalCardProps) {
             data-component="approval-provenance"
           >
             <Show when={provenance().sessionLabel}>
-              <span>
-                session: <code>{provenance().sessionLabel}</code>
+              <span class="inline-flex flex-wrap items-center gap-1.5">
+                <span>
+                  session: <code>{provenance().sessionLabel}</code>
+                </span>
                 <Show when={provenance().isOtherSession}>
-                  <span class="rich-chip ml-1.5">Background session</span>
+                  <span class="rich-chip">Background session</span>
+                  <Show when={provenance().sid && props.onSwitchSession}>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-action="switch-approval-session"
+                      onClick={() => props.onSwitchSession?.(provenance().sid!)}
+                    >
+                      Switch to session
+                    </button>
+                  </Show>
                 </Show>
               </span>
             </Show>

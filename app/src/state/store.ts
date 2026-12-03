@@ -44,6 +44,8 @@ import type {
   ServiceCatalogEntry,
   ServicesListResult,
   SessionItem,
+  SessionCloseParams,
+  SessionCloseResult,
   SessionSummary,
   SnapshotNotification,
   StatusSnapshot,
@@ -63,6 +65,7 @@ import type {
   UiOverlayParams,
   UiQuestionsParams,
   UiQuestionsResult,
+  UiResponderChangedParams,
   UiSelectCloseParams,
   UiSelectParams,
   UiSelectResult,
@@ -198,9 +201,15 @@ function nonEmptyStr(v: unknown): string | null {
 
 function overlayMatchesTarget(
   active: UiOverlayParams | null,
-  target: { title?: string | null; opening_id?: string | null },
+  target: { session_id?: string | null; title?: string | null; opening_id?: string | null },
+  fallbackSessionId?: string | null,
 ): boolean {
   if (!active) return false;
+  const targetSessionId = nonEmptyStr(target.session_id);
+  const activeSessionId = nonEmptyStr(active.session_id) ?? nonEmptyStr(fallbackSessionId);
+  if (targetSessionId && activeSessionId && targetSessionId !== activeSessionId) {
+    return false;
+  }
   const targetOpeningId = nonEmptyStr(target.opening_id);
   const activeOpeningId = nonEmptyStr(active.opening_id);
   if (targetOpeningId && activeOpeningId && targetOpeningId !== activeOpeningId) {
@@ -212,6 +221,36 @@ function overlayMatchesTarget(
     return false;
   }
   return true;
+}
+
+function formatSessionInUseReason(reason?: string | null): string {
+  const cleaned = nonEmptyStr(reason);
+  if (!cleaned) {
+    return "Session is in use by another tab, client, or active task.";
+  }
+  switch (cleaned) {
+    case "other_attachments":
+    case "attached":
+      return "Session is in use in another tab or client.";
+    case "busy":
+      return "Session is in use by an active turn.";
+    case "running_subagents":
+    case "subagents":
+      return "Session is in use by running subagents.";
+    case "background_jobs":
+    case "jobs":
+      return "Session is in use by running background jobs.";
+    case "pending_interactive":
+    case "pending_approvals":
+      return "Session is in use by a pending approval or prompt.";
+    default:
+      if (/^session is in use/i.test(cleaned)) {
+        return cleaned;
+      }
+      return cleaned.includes(" ")
+        ? `Session is in use: ${cleaned}`
+        : `Session is in use (${cleaned}).`;
+  }
 }
 
 function formatSessionDeleteError(err: unknown): string {
@@ -588,7 +627,16 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     const sid = nonEmptyStr(sessionId);
     const oid = nonEmptyStr(openingId);
     if (!sid || !oid) return;
-    const list = locallyDismissedOverlays.get(sid) ?? [];
+    let list = locallyDismissedOverlays.get(sid);
+    if (!list) {
+      const persisted = loadDismissedOverlaysMap()[sid];
+      list = Array.isArray(persisted)
+        ? persisted.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+        : [];
+      if (list.length > 0) {
+        locallyDismissedOverlays.set(sid, list);
+      }
+    }
     if (!list.includes(oid)) {
       const next = [...list, oid].slice(-MAX_LOCAL_DISMISSED_OVERLAYS);
       locallyDismissedOverlays.set(sid, next);
@@ -733,14 +781,18 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     if (wasBusy || hadPendingInteractive || hadRunningSubagents) return;
     if (isSessionHeldByOtherTab(sid)) return;
     if (inflightSessionCloses.has(sid)) return;
+    const params: SessionCloseParams = {
+      session_id: sid,
+      ...(prevSession?.session_epoch ? { expected_epoch: prevSession.session_epoch } : {}),
+      if_unused: true,
+    };
     const promise = rpc
-      .call("session.close", {
-        session_id: sid,
-        ...(prevSession?.session_epoch ? { expected_epoch: prevSession.session_epoch } : {}),
-      })
+      .call<SessionCloseResult>("session.close", params)
       .then(
-        () => {
-          visitedSessionIds.delete(sid);
+        (res) => {
+          if (res?.closed !== false) {
+            visitedSessionIds.delete(sid);
+          }
         },
         () => {},
       )
@@ -1451,10 +1503,11 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
 
   function applyOverlayState(o: UiOverlayParams): void {
     if (!o || !isActiveSessionTarget(o.session_id)) return;
-    const sid = nonEmptyStr(o.session_id) ?? activeSession()?.session_id ?? null;
+    const activeSid = activeSession()?.session_id ?? null;
+    const sid = nonEmptyStr(o.session_id) ?? activeSid;
     if (!o.open || o.node === null || o.node === undefined) {
       const cur = overlay();
-      if (cur && overlayMatchesTarget(cur, o)) {
+      if (cur && overlayMatchesTarget(cur, o, activeSid)) {
         setOverlay(null);
       }
       return;
@@ -1463,7 +1516,11 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       return;
     }
     overlayActivitySeq += 1;
-    setOverlay(o);
+    setOverlay(
+      sid && !nonEmptyStr(o.session_id)
+        ? { ...o, session_id: sid }
+        : o,
+    );
   }
 
   function applyShellSnapshot(snap: UiShellSnapshot | null | undefined): void {
@@ -1481,9 +1538,21 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     for (const s of snap.statuses ?? []) upsertStatusSegment(s);
     const sid = activeSession()?.session_id ?? null;
     const activeOverlay = (snap.overlays ?? []).find(
-      (o) => o.open && o.node != null && !isLocallyDismissedOverlay(sid, o.opening_id),
+      (o) =>
+        o.open &&
+        o.node != null &&
+        !isLocallyDismissedOverlay(nonEmptyStr(o.session_id) ?? sid, o.opening_id),
     );
     if (activeOverlay) applyOverlayState(activeOverlay);
+  }
+
+  function handleResponderChanged(params: UiResponderChangedParams): void {
+    if (!params || typeof params.responder !== "boolean") return;
+    const curSid = nonEmptyStr(activeSession()?.session_id);
+    if (!curSid) return;
+    const targetSid = nonEmptyStr(params.session_id);
+    if (targetSid && targetSid !== curSid) return;
+    setUiResponder(params.responder);
   }
 
   rpc.onNotification<UiWidgetParams>("ui.widget", upsertWidget);
@@ -1491,6 +1560,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   rpc.onNotification<UiStatusParams>("ui.status", upsertStatusSegment);
 
   rpc.onNotification<UiOverlayParams>("ui.overlay", applyOverlayState);
+
+  rpc.onNotification<UiResponderChangedParams>("ui.responder_changed", handleResponderChanged);
+  rpc.onNotification<UiResponderChangedParams>("ui/responder-changed", handleResponderChanged);
 
   rpc.onNotification<{ session_id?: string | null; label?: string | null; detail?: string | null }>(
     "ui.working",
@@ -3638,6 +3710,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     pendingSwitchSessionId = sessionId;
     setSessionLoading(true);
     try {
+      await awaitInflightSessionClose(sessionId);
+      if (myTransGen !== sessionTransitionGen) return;
       const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
       if (myTransGen !== sessionTransitionGen) return;
       failedPromptRetry = null;
@@ -3744,15 +3818,20 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       await awaitInflightSessionClose(sessionId);
       if (
         supportsSessionClose() &&
-        (wasActive || targetSummary?.loaded || visitedSessionIds.has(sessionId))
+        (wasActive || visitedSessionIds.has(sessionId))
       ) {
         try {
-          await rpc.call("session.close", {
+          const closeParams: SessionCloseParams = {
             session_id: sessionId,
             ...(wasActive && prevActive?.session_epoch
               ? { expected_epoch: prevActive.session_epoch }
               : {}),
-          });
+            if_unused: true,
+          };
+          const closeRes = await rpc.call<SessionCloseResult>("session.close", closeParams);
+          if (closeRes?.closed === false) {
+            throw new Error(formatSessionInUseReason(closeRes.reason));
+          }
           closedBeforeDelete = true;
           visitedSessionIds.delete(sessionId);
         } catch (closeErr) {
@@ -3984,7 +4063,13 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         if (/^\/(?:new|clear)(?:\s|$)/.test(trimmed)) {
           failedPromptRetry = null;
           if (busy()) {
-            await rpc.call("agent.cancel", { session_id: s.session_id }).catch(() => {});
+            const turnId = activeTurnId();
+            await rpc.call("agent.cancel", {
+              session_id: s.session_id,
+              ...(s.session_epoch ? { expected_epoch: s.session_epoch } : {}),
+              ...(turnId ? { turn_id: turnId } : {}),
+              clear_queue: true,
+            });
           }
           await createSession();
           return;
@@ -4437,10 +4522,17 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
 
   function closeOverlay(target?: CloseOverlayTarget): void {
     const cur = overlay();
-    if (cur && target && !overlayMatchesTarget(cur, target)) {
-      return;
+    const activeSid = nonEmptyStr(activeSession()?.session_id);
+    if (target) {
+      if (cur && !overlayMatchesTarget(cur, target, activeSid)) {
+        return;
+      }
+      const targetSid = nonEmptyStr(target.session_id);
+      if (!cur && targetSid && activeSid && targetSid !== activeSid) {
+        return;
+      }
     }
-    const sid = nonEmptyStr(target?.session_id) ?? nonEmptyStr(cur?.session_id) ?? activeSession()?.session_id ?? null;
+    const sid = nonEmptyStr(target?.session_id) ?? nonEmptyStr(cur?.session_id) ?? activeSid;
     const title = nonEmptyStr(target?.title) ?? nonEmptyStr(cur?.title);
     const openingId = nonEmptyStr(target?.opening_id) ?? nonEmptyStr(cur?.opening_id);
     markOverlayLocallyDismissed(sid, openingId);

@@ -11,7 +11,13 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import type { UiQuestionAnswer, UiQuestionItem, UiSelectItem, UiSelectParams } from "../rpc/types";
+import type {
+  SessionSummary,
+  UiQuestionAnswer,
+  UiQuestionItem,
+  UiSelectItem,
+  UiSelectParams,
+} from "../rpc/types";
 import { isComposingKeyEvent } from "../lib/utils";
 import type { PendingDialog } from "../state/store";
 import { Button } from "./ui/button";
@@ -25,6 +31,9 @@ import {
 
 export interface InteractionDialogProps {
   dialog: PendingDialog | undefined;
+  sessions?: SessionSummary[];
+  activeSessionId?: string | null;
+  onSwitchSession?: (sessionId: string) => void;
   onFetchSelectPreview?: (
     selectId: string,
     index: number,
@@ -656,6 +665,23 @@ export function InteractionDialog(props: InteractionDialogProps) {
     el.resolve({ action: "accept", content });
   };
 
+  const dialogProvenance = createMemo(() => {
+    const d = props.dialog;
+    if (!d || props.activeSessionId === undefined) return null;
+    const paramSid =
+      "session_id" in d.params && typeof d.params.session_id === "string"
+        ? d.params.session_id
+        : null;
+    const ownerSid = d.ownerSessionId ?? paramSid ?? null;
+    if (!ownerSid || ownerSid === props.activeSessionId) return null;
+    const matched = props.sessions?.find((s) => s.session_id === ownerSid);
+    const sessionLabel = matched?.name ? `${matched.name} (${ownerSid})` : ownerSid;
+    return {
+      sessionId: ownerSid,
+      sessionLabel,
+    };
+  });
+
   return (
     <AppDialog
       open={Boolean(props.dialog)}
@@ -669,7 +695,29 @@ export function InteractionDialog(props: InteractionDialogProps) {
     >
       <Show when={dialogKey()} keyed>
         {(_key) => (
-          <Switch>
+          <>
+            <Show when={dialogProvenance()}>
+              {(prov) => (
+                <div
+                  class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[12.5px] border-b border-[var(--border)] bg-[var(--bg-subtle,var(--bg-app))] text-muted-foreground"
+                  data-component="dialog-provenance"
+                >
+                  <span>
+                    From another session: <code>{prov().sessionLabel}</code>
+                  </span>
+                  <Show when={props.onSwitchSession}>
+                    <Button
+                      size="sm"
+                      data-action="switch-dialog-session"
+                      onClick={() => props.onSwitchSession?.(prov().sessionId)}
+                    >
+                      Switch to session
+                    </Button>
+                  </Show>
+                </div>
+              )}
+            </Show>
+            <Switch>
             <Match when={props.dialog?.kind === "confirm"}>
               <>
                 <AppDialogHeader>
@@ -1450,6 +1498,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
               </>
             </Match>
           </Switch>
+          </>
         )}
       </Show>
     </AppDialog>

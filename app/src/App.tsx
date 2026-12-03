@@ -37,6 +37,33 @@ import { WidgetArea } from "./surfaces/WidgetArea";
 
 const SHELL_THEME_STORAGE_KEY = "mare:shell-theme";
 
+function selectVisibleQueueItem<T extends { ownerSessionId?: string | null }>(
+  items: T[],
+  activeSid: string | null,
+  isActiveResponder: boolean,
+  getFallbackSid: (item: T) => string | null,
+): T | undefined {
+  if (items.length === 0) return undefined;
+  const getOwner = (item: T) => {
+    const raw = item.ownerSessionId ?? getFallbackSid(item);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  };
+  if (activeSid) {
+    const activeOwned = items.find((item) => getOwner(item) === activeSid);
+    if (activeOwned) {
+      return isActiveResponder ? activeOwned : undefined;
+    }
+    const backgroundOwned = items.find((item) => {
+      const owner = getOwner(item);
+      return owner !== null && owner !== activeSid;
+    });
+    if (backgroundOwned) {
+      return backgroundOwned;
+    }
+  }
+  return isActiveResponder ? items[0] : undefined;
+}
+
 function readStoredShellTheme(): "studio" | "tui" {
   try {
     if (typeof localStorage !== "undefined") {
@@ -105,10 +132,29 @@ export function App(props: AppProps) {
   };
 
   const protoVer = () => store.protocolVersion() ?? store.lastKnownProtocolVersion();
+  const visibleApproval = createMemo(() =>
+    selectVisibleQueueItem(
+      store.pendingApprovals(),
+      store.activeSession()?.session_id ?? null,
+      store.uiResponder(),
+      (a) => a.params.session_id ?? null,
+    ),
+  );
+  const visibleDialog = createMemo(() =>
+    selectVisibleQueueItem(
+      store.pendingDialogs(),
+      store.activeSession()?.session_id ?? null,
+      store.uiResponder(),
+      (d) =>
+        "session_id" in d.params && typeof d.params.session_id === "string"
+          ? d.params.session_id
+          : null,
+    ),
+  );
   const elevatedApproval = () =>
     Boolean(store.overlay()?.open) ||
     paletteOpen() ||
-    store.pendingDialogs().length > 0 ||
+    Boolean(visibleDialog()) ||
     statusDialogOpen() ||
     sidebarDialogOpen() ||
     activeView() !== "thread" ||
@@ -296,7 +342,7 @@ export function App(props: AppProps) {
   });
 
   const hasInlineApproval = () =>
-    !elevatedApproval() && store.uiResponder() && store.pendingApprovals().length > 0;
+    !elevatedApproval() && Boolean(visibleApproval());
 
   const activeThreadToolCalls = createMemo(() => collectTimelineToolCalls(store.timeline()));
   const activeThreadFileChanges = createMemo(() =>
@@ -624,10 +670,10 @@ export function App(props: AppProps) {
       const inTextInput = Boolean(
         target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'),
       );
-      const hasApproval = store.uiResponder() && store.pendingApprovals().length > 0;
+      const hasApproval = Boolean(visibleApproval());
       const hasModal =
         Boolean(store.overlay()?.open) ||
-        store.pendingDialogs().length > 0 ||
+        Boolean(visibleDialog()) ||
         statusDialogOpen() ||
         sidebarDialogOpen() ||
         Boolean(
@@ -1345,13 +1391,17 @@ export function App(props: AppProps) {
                   {store.busy() ? "Assistant is working" : `${connLabel()} · ${sessionTitle()}`}
                 </div>
 
-                <Show when={!elevatedApproval() && store.uiResponder() && store.pendingApprovals()[0]}>
+                <Show when={!elevatedApproval() && visibleApproval()}>
                   {(approval) => (
                     <ApprovalCard
                       approval={approval()}
                       queueCount={store.pendingApprovals().length}
                       sessions={store.sessions()}
                       activeSessionId={store.activeSession()?.session_id}
+                      onSwitchSession={(sid) => {
+                        setActiveView("thread");
+                        void store.switchSession(sid);
+                      }}
                       onAnswer={(decision, amendment, reason) =>
                         store.answerApproval(approval().rpcId, decision, amendment, reason)
                       }
@@ -1494,15 +1544,16 @@ export function App(props: AppProps) {
 
         <OverlaySurface
           overlay={store.overlay()}
+          activeSessionId={store.activeSession()?.session_id}
           widthCols={store.viewport().width}
           uiResponder={store.uiResponder()}
           keymapRevision={store.keymapRevision()}
-          hasPendingApproval={store.uiResponder() && store.pendingApprovals().length > 0}
+          hasPendingApproval={Boolean(visibleApproval())}
           onClose={store.closeOverlay}
           onGetKeymap={(ctx) => store.getKeymap(ctx)}
           onCallKeymap={(opts) => store.callKeymap(opts)}
         />
-        <Show when={elevatedApproval() && store.uiResponder() && store.pendingApprovals()[0]}>
+        <Show when={elevatedApproval() && visibleApproval()}>
           {(approval) => (
             <div class="approval-dock-layer" data-kb-top-layer="">
               <ApprovalCard
@@ -1510,6 +1561,10 @@ export function App(props: AppProps) {
                 queueCount={store.pendingApprovals().length}
                 sessions={store.sessions()}
                 activeSessionId={store.activeSession()?.session_id}
+                onSwitchSession={(sid) => {
+                  setActiveView("thread");
+                  void store.switchSession(sid);
+                }}
                 onAnswer={(decision, amendment, reason) =>
                   store.answerApproval(approval().rpcId, decision, amendment, reason)
                 }
@@ -1518,7 +1573,13 @@ export function App(props: AppProps) {
           )}
         </Show>
         <InteractionDialog
-          dialog={store.uiResponder() ? store.pendingDialogs()[0] : undefined}
+          dialog={visibleDialog()}
+          sessions={store.sessions()}
+          activeSessionId={store.activeSession()?.session_id ?? null}
+          onSwitchSession={(sid) => {
+            setActiveView("thread");
+            void store.switchSession(sid);
+          }}
           onFetchSelectPreview={(sid, idx, tab, sessionId) =>
             store.fetchSelectPreview(sid, idx, tab, sessionId)
           }
