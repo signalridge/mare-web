@@ -4,7 +4,7 @@ import { render } from "solid-js/web";
 import { App } from "../src/App";
 import { ApprovalCard } from "../src/components/ApprovalCard";
 import { AppDialog, AppDialogBody, AppDialogFooter, AppDialogHeader, AppDialogTitle } from "../src/components/ui/dialog";
-import { Composer } from "../src/components/Composer";
+import { Composer, MAX_ATTACHMENT_COUNT, MAX_TOTAL_ATTACHMENT_BYTES } from "../src/components/Composer";
 import { DiffView } from "../src/components/DiffView";
 import { InspectorPane, type InspectorTab } from "../src/components/InspectorPane";
 import { InteractionDialog } from "../src/components/InteractionDialog";
@@ -6909,5 +6909,96 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(cssText).toMatch(/\.dialog-footer\s*\{[^}]*flex-wrap:\s*wrap/s);
     expect(cssText).toMatch(/\.dialog-footer\s+\.btn\s*\{[^}]*white-space:\s*normal/s);
     expect(cssText).toMatch(/\.question-block-header\s*\{[^}]*flex-wrap:\s*wrap/s);
+  });
+
+  test("Composer enforces aggregate attachment count and total byte limits across concurrent drops and resets on session switch", async () => {
+    const [sid, setSid] = createSignal<string | undefined>("s1");
+    const validationErrors: string[] = [];
+
+    const root = mount(() => (
+      <Composer
+        sessionId={sid()}
+        disabled={false}
+        busy={false}
+        queue={[]}
+        commands={[]}
+        onSend={async () => {}}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+        onValidationError={(msg) => validationErrors.push(msg)}
+      />
+    ));
+    await Bun.sleep(10);
+
+    const fileInput = root.querySelector('input[type="file"]') as HTMLInputElement;
+    const makeSizedTextFile = (name: string, size: number, delayMs = 0): File => {
+      const f = new File([`content:${name}`], name, { type: "text/plain" });
+      Object.defineProperty(f, "size", { value: size, configurable: true });
+      if (delayMs > 0) {
+        Object.defineProperty(f, "slice", {
+          value: () => ({
+            arrayBuffer: () =>
+              new Promise<ArrayBuffer>((resolve) =>
+                setTimeout(() => resolve(new TextEncoder().encode(name).buffer), delayMs),
+              ),
+          }),
+        });
+      }
+      return f;
+    };
+
+    // 1. Enforce MAX_ATTACHMENT_COUNT (16)
+    const seventeenFiles = Array.from({ length: MAX_ATTACHMENT_COUNT + 1 }, (_, i) =>
+      makeSizedTextFile(`f-${i}.txt`, 128),
+    );
+    Object.defineProperty(fileInput, "files", { value: seventeenFiles, configurable: true });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(40);
+    expect(validationErrors.at(-1)).toContain(`${MAX_ATTACHMENT_COUNT} attachment limit`);
+    expect(root.textContent).toContain("f-15.txt");
+    expect(root.textContent).not.toContain("f-16.txt");
+
+    // 2. Switching session clears attachments and resets aggregate reservations
+    setSid("s2");
+    await Bun.sleep(20);
+    expect(root.textContent).not.toContain("f-0.txt");
+
+    // 3. Enforce MAX_TOTAL_ATTACHMENT_BYTES (32 MB) across concurrent inflight drops
+    const sevenMb = 7 * 1024 * 1024;
+    const fourMb = 4 * 1024 * 1024;
+    expect(sevenMb * 4 + fourMb).toBe(MAX_TOTAL_ATTACHMENT_BYTES);
+
+    const dropA = [
+      makeSizedTextFile("slow-a1.txt", sevenMb, 35),
+      makeSizedTextFile("slow-a2.txt", sevenMb, 35),
+      makeSizedTextFile("slow-a3.txt", sevenMb, 35),
+    ];
+    Object.defineProperty(fileInput, "files", { value: dropA, configurable: true });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(5);
+
+    const dropB = [
+      makeSizedTextFile("conc-b1.txt", sevenMb, 15),
+      makeSizedTextFile("conc-b2.txt", sevenMb, 15),
+    ];
+    Object.defineProperty(fileInput, "files", { value: dropB, configurable: true });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+    await Bun.sleep(150);
+    expect(validationErrors.at(-1)).toContain("32 MB total attachment limit");
+    expect(root.textContent).toContain("slow-a1.txt");
+    expect(root.textContent).toContain("slow-a2.txt");
+    expect(root.textContent).toContain("conc-b1.txt");
+    expect(root.textContent).toContain("conc-b2.txt");
+    expect(root.textContent).not.toContain("slow-a3.txt");
+
+    // Remaining exact 4 MB headroom is still available once inflight reservations settle cleanly
+    Object.defineProperty(fileInput, "files", {
+      value: [makeSizedTextFile("fit-exact.txt", fourMb)],
+      configurable: true,
+    });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(30);
+    expect(root.textContent).toContain("fit-exact.txt");
   });
 });

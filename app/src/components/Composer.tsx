@@ -48,6 +48,8 @@ export interface ComposerProps {
 }
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+export const MAX_ATTACHMENT_COUNT = 16;
+export const MAX_TOTAL_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -129,6 +131,8 @@ export function Composer(props: ComposerProps) {
   const fetchedDirs = new Map<string, string[]>();
   let prevSessionId: string | undefined;
   let sessionGeneration = 0;
+  let reservedAttachmentCount = 0;
+  let reservedAttachmentBytes = 0;
 
   createEffect(() => {
     const nextSid = props.sessionId;
@@ -136,6 +140,8 @@ export function Composer(props: ComposerProps) {
     setRemoteFiles([]);
     if (prevSessionId && nextSid && prevSessionId !== nextSid) {
       sessionGeneration += 1;
+      reservedAttachmentCount = 0;
+      reservedAttachmentBytes = 0;
       setSending(false);
       setHistory([]);
       setText("");
@@ -290,55 +296,88 @@ export function Composer(props: ComposerProps) {
     const gen = sessionGeneration;
     const added: ComposerAttachment[] = [];
     const rejected: string[] = [];
-    for (const file of files) {
+    let callReservedCount = 0;
+    let callReservedBytes = 0;
+    const releaseReservation = (count: number, bytes: number) => {
       if (gen !== sessionGeneration) return;
-      const label = file.name || "file";
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        rejected.push(`${label} exceeds 8 MB limit`);
-        continue;
-      }
-      const id = `att-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-      const mime = file.type || "application/octet-stream";
-      if (mime.startsWith("image/")) {
-        try {
-          const data = await readFileAsBase64(file);
-          if (gen !== sessionGeneration) return;
-          added.push({ id, kind: "image", name: file.name || "image.png", mime, size: file.size, data });
-        } catch {
-          if (gen !== sessionGeneration) return;
-          rejected.push(`Could not read image ${label}`);
+      reservedAttachmentCount = Math.max(0, reservedAttachmentCount - count);
+      reservedAttachmentBytes = Math.max(0, reservedAttachmentBytes - bytes);
+    };
+    try {
+      for (const file of files) {
+        if (gen !== sessionGeneration) return;
+        const label = file.name || "file";
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          rejected.push(`${label} exceeds 8 MB limit`);
+          continue;
         }
-      } else {
-        try {
-          const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
-          if (gen !== sessionGeneration) return;
-          if (head.includes(0)) {
-            rejected.push(`${label} looks like a binary file (only images and text files are supported)`);
-            continue;
+        const cur = attachments();
+        const curBytes = cur.reduce((sum, a) => sum + a.size, 0);
+        if (cur.length + reservedAttachmentCount + 1 > MAX_ATTACHMENT_COUNT) {
+          rejected.push(`${label} exceeds ${MAX_ATTACHMENT_COUNT} attachment limit`);
+          continue;
+        }
+        if (curBytes + reservedAttachmentBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+          rejected.push(`${label} exceeds 32 MB total attachment limit`);
+          continue;
+        }
+        reservedAttachmentCount += 1;
+        reservedAttachmentBytes += file.size;
+        callReservedCount += 1;
+        callReservedBytes += file.size;
+        const releaseSingle = () => {
+          callReservedCount -= 1;
+          callReservedBytes -= file.size;
+          releaseReservation(1, file.size);
+        };
+        const id = `att-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+        const mime = file.type || "application/octet-stream";
+        if (mime.startsWith("image/")) {
+          try {
+            const data = await readFileAsBase64(file);
+            if (gen !== sessionGeneration) return;
+            added.push({ id, kind: "image", name: file.name || "image.png", mime, size: file.size, data });
+          } catch {
+            releaseSingle();
+            if (gen !== sessionGeneration) return;
+            rejected.push(`Could not read image ${label}`);
           }
-          const textContent = await readFileAsText(file);
-          if (gen !== sessionGeneration) return;
-          added.push({
-            id,
-            kind: "file",
-            name: file.name || "file.txt",
-            mime,
-            size: file.size,
-            textContent,
-          });
-        } catch {
-          if (gen !== sessionGeneration) return;
-          rejected.push(`Could not read ${label}`);
+        } else {
+          try {
+            const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+            if (gen !== sessionGeneration) return;
+            if (head.includes(0)) {
+              releaseSingle();
+              rejected.push(`${label} looks like a binary file (only images and text files are supported)`);
+              continue;
+            }
+            const textContent = await readFileAsText(file);
+            if (gen !== sessionGeneration) return;
+            added.push({
+              id,
+              kind: "file",
+              name: file.name || "file.txt",
+              mime,
+              size: file.size,
+              textContent,
+            });
+          } catch {
+            releaseSingle();
+            if (gen !== sessionGeneration) return;
+            rejected.push(`Could not read ${label}`);
+          }
         }
       }
-    }
-    if (gen !== sessionGeneration) return;
-    if (added.length > 0) {
-      props.onInvalidatePromptRetry?.();
-      setAttachments((prev) => [...prev, ...added]);
-    }
-    if (rejected.length > 0) {
-      props.onValidationError?.(rejected.join("; "));
+      if (gen !== sessionGeneration) return;
+      if (added.length > 0) {
+        props.onInvalidatePromptRetry?.();
+        setAttachments((prev) => [...prev, ...added]);
+      }
+      if (rejected.length > 0) {
+        props.onValidationError?.(rejected.join("; "));
+      }
+    } finally {
+      releaseReservation(callReservedCount, callReservedBytes);
     }
   };
 

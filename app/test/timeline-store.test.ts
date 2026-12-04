@@ -7516,5 +7516,104 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       store.stop();
     }
   });
+
+  test("deleteSession clears locally dismissed overlays for deleted session from memory and sessionStorage", async () => {
+    sessionStorage.clear();
+    localStorage.clear();
+    const ws = new SessionMockWs();
+    let sessions = [
+      { session_id: "s1", title: "First", updated_at: "2026-04-04T00:00:00Z", active: false },
+      { session_id: "s2", title: "Second", updated_at: "2026-04-04T00:00:01Z", active: false },
+    ];
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+      persistTabSession: true,
+    });
+    try {
+      ws.onSend = (msg, emit) => {
+        const reply = (result: unknown) =>
+          queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            session_id: "s1",
+            capabilities: { ui_overlay_close: true },
+          });
+        } else if (msg.method === "session.list") {
+          reply({ sessions });
+        } else if (msg.method === "session.attach") {
+          reply({ session_id: msg.params.session_id, entries: [] });
+        } else if (msg.method === "session.close") {
+          reply({ closed: true });
+        } else if (msg.method === "session.delete") {
+          const sid = msg.params.session_id;
+          sessions = sessions.filter((s) => s.session_id !== sid);
+          reply({ deleted: true });
+        } else if (msg.method === "ui.attach") {
+          const sid = String(msg.params.session_id ?? "s1");
+          reply({
+            session_id: sid,
+            session_epoch: `ep-${sid}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id ?? "s1"}`, seq: 1 });
+        } else {
+          reply({});
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s1", title: "Help", open: true, opening_id: "ov-del-1", node: "S1 Help" },
+      });
+      await Bun.sleep(5);
+      store.closeOverlay({ session_id: "s1", title: "Help", opening_id: "ov-del-1" });
+      expect(store.overlay()).toBeNull();
+
+      await store.switchSession("s2");
+      await Bun.sleep(20);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s2", title: "Help", open: true, opening_id: "ov-keep-2", node: "S2 Help" },
+      });
+      await Bun.sleep(5);
+      store.closeOverlay({ session_id: "s2", title: "Help", opening_id: "ov-keep-2" });
+
+      const beforeDelete = JSON.parse(sessionStorage.getItem("mare:web:dismissed-overlays") ?? "{}") as Record<
+        string,
+        string[]
+      >;
+      expect(beforeDelete.s1).toEqual(["ov-del-1"]);
+      expect(beforeDelete.s2).toEqual(["ov-keep-2"]);
+
+      await store.deleteSession("s1");
+      await Bun.sleep(20);
+
+      const afterDeleteS1 = JSON.parse(sessionStorage.getItem("mare:web:dismissed-overlays") ?? "{}") as Record<
+        string,
+        string[]
+      >;
+      expect(afterDeleteS1.s1).toBeUndefined();
+      expect(afterDeleteS1.s2).toEqual(["ov-keep-2"]);
+
+      await store.deleteSession("s2");
+      await Bun.sleep(20);
+      expect(sessionStorage.getItem("mare:web:dismissed-overlays")).toBeNull();
+    } finally {
+      store.stop();
+      sessionStorage.clear();
+      localStorage.clear();
+    }
+  });
 });
 

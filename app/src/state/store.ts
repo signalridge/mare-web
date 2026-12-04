@@ -789,6 +789,23 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
   }
 
+  function clearLocallyDismissedOverlays(sessionId: string) {
+    const sid = nonEmptyStr(sessionId);
+    if (!sid) return;
+    locallyDismissedOverlays.delete(sid);
+    if (persistTabSession) {
+      const persisted = loadDismissedOverlaysMap();
+      if (Object.prototype.hasOwnProperty.call(persisted, sid)) {
+        delete persisted[sid];
+        safeStorageSet(
+          "session",
+          DISMISSED_OVERLAYS_STORAGE_KEY,
+          Object.keys(persisted).length > 0 ? JSON.stringify(persisted) : null,
+        );
+      }
+    }
+  }
+
   function readPersistedTabSessionId(): string | null {
     if (!persistTabSession) return null;
     return nonEmptyStr(safeStorageGet("session", TAB_SESSION_STORAGE_KEY));
@@ -4065,6 +4082,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       }
       recentlyDeletedSessionIds.add(sessionId);
       visitedSessionIds.delete(sessionId);
+      clearLocallyDismissedOverlays(sessionId);
       if (readPersistedTabSessionId() === sessionId) {
         persistTabSessionId(null);
       }
