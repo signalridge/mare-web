@@ -3,6 +3,8 @@ import {
   applyTimelineEvent,
   applyTimelineEventImmutable,
   buildTimelineFromBaseline,
+  buildTimelineFromSessionItems,
+  mergeActiveItemsIntoTimeline,
   parseUserAttachedFiles,
   type TimelineEntry,
 } from "../src/state/timeline";
@@ -7612,6 +7614,306 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     } finally {
       store.stop();
       sessionStorage.clear();
+      localStorage.clear();
+    }
+  });
+
+  test("mergeActiveItemsIntoTimeline restores active assistant items lacking type (role-only) and streams subsequent deltas", () => {
+    const entries = buildTimelineFromBaseline([], [
+      {
+        item_id: "m-role-only",
+        item: { message: undefined, role: "assistant" } as unknown as NonNullable<
+          Parameters<typeof mergeActiveItemsIntoTimeline>[1][number]["item"]
+        >,
+        content: [
+          { kind: "thinking", text: "Think", offset: 5 },
+          { kind: "text", text: "Hello ", offset: 6 },
+        ],
+      },
+    ]);
+
+    expect(entries).toHaveLength(1);
+    const assistant = entries[0];
+    expect(assistant?.kind).toBe("assistant");
+    if (assistant?.kind === "assistant") {
+      expect(assistant.streaming).toBe(true);
+      expect(assistant.blocks.find((b) => b.type === "text")?.text).toBe("Hello ");
+    }
+
+    const r = applyTimelineEvent(entries, {
+      type: "item/delta",
+      seq: 1,
+      turn_id: "t1",
+      data: { turn_id: "t1", item_id: "m-role-only", kind: "text", delta: "world!", offset: 6 },
+    });
+    expect(r.offsetMismatch).toBe(false);
+    if (assistant?.kind === "assistant") {
+      expect(assistant.blocks.find((b) => b.type === "text")?.text).toBe("Hello world!");
+    }
+  });
+
+  test("unresolved tool_call during active turn or present in activeItems renders as pending/running rather than completed", () => {
+    const rawEntries = [
+      {
+        type: "message",
+        entry_id: "e-user",
+        message: { role: "user", content: [{ type: "text", text: "write b.txt" }] },
+      },
+      {
+        type: "message",
+        entry_id: "e-asst",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "writing" },
+            { type: "tool_call", id: "call-pending", name: "write", arguments: { path: "b.txt" } },
+          ],
+        },
+      },
+    ];
+
+    const withActiveItem = buildTimelineFromBaseline(
+      rawEntries,
+      [
+        {
+          item_id: "call-pending",
+          item: { type: "tool_call", tool_call_id: "call-pending", name: "write", arguments: { path: "b.txt" } },
+          content: [],
+        },
+      ],
+      { turnActive: true },
+    );
+    const asst = withActiveItem.find((e) => e.kind === "assistant");
+    expect(asst?.kind).toBe("assistant");
+    const tool = asst?.kind === "assistant" ? asst.blocks.find((b) => b.type === "tool_call") : undefined;
+    expect(tool?.type).toBe("tool_call");
+    if (tool?.type === "tool_call") {
+      expect(tool.status).toBe("pending");
+    }
+
+    // Active output elevates pending tool call to running
+    const runningEntries = buildTimelineFromBaseline(
+      rawEntries,
+      [
+        {
+          item_id: "call-pending",
+          item: { type: "tool_call", tool_call_id: "call-pending", name: "write" },
+          content: [{ kind: "tool_output", text: "working...", offset: 10 }],
+        },
+      ],
+      { turnActive: true },
+    );
+    const runningAsst = runningEntries.find((e) => e.kind === "assistant");
+    const runningTool =
+      runningAsst?.kind === "assistant" ? runningAsst.blocks.find((b) => b.type === "tool_call") : undefined;
+    expect(runningTool?.type === "tool_call" ? runningTool.status : "").toBe("running");
+
+    // Journal fallback (SessionItem[]) during active turn keeps unresolved tool_call pending
+    const sessionItems = buildTimelineFromSessionItems(
+      [
+        {
+          item_id: "i-asst",
+          type: "assistant_message",
+          message: {
+            role: "assistant",
+            content: [{ type: "tool_call", id: "call-wait", name: "write", arguments: {} }],
+          },
+        },
+      ],
+      { turnActive: true },
+    );
+    const itemAsst = sessionItems[0];
+    const itemTool =
+      itemAsst?.kind === "assistant" ? itemAsst.blocks.find((b) => b.type === "tool_call") : undefined;
+    expect(itemTool?.type === "tool_call" ? itemTool.status : "").toBe("pending");
+  });
+
+  test("parseUserAttachedFiles handles nested XML, quotes, prose, blockquotes, 4-space code, 3+ unclosed fences, and large docs in linear time", () => {
+    const att = (name: string, body: string) =>
+      `\n<attached_file name="${name.replace(/"/g, "&quot;")}">\n${body}\n</attached_file>`;
+
+    // 1. Literal close tag, inline open+close pair, XML inner <file>, nested unfenced <attached_file>, and quote in filename
+    const sourceAndXml = [
+      "inspect",
+      att("parser.ts", 'const closeTag = "</attached_file>";\nconst SECRET_REST = 1;'),
+      att("timeline.ts", 'text: `\\n<attached_file name="${n}">\\n${c}\\n</attached_file>`,\nrest_of_file();'),
+      att('we"ird.txt', "quoted name body"),
+      '\n<file path="x.xml">\n<root><file>inner</file></root>\n</file>',
+      att(
+        "nested-unfenced.md",
+        '<attached_file name="inner.txt">\ninner body\n</attached_file>\nouter tail',
+      ),
+      "\ntail",
+    ].join("");
+    const parsedSource = parseUserAttachedFiles(sourceAndXml);
+    expect(parsedSource.files).toEqual([
+      { label: "parser.ts", kind: "attached_file" },
+      { label: "timeline.ts", kind: "attached_file" },
+      { label: 'we"ird.txt', kind: "attached_file" },
+      { label: "x.xml", kind: "file" },
+      { label: "nested-unfenced.md", kind: "attached_file" },
+    ]);
+    expect(parsedSource.displayText).toBe("inspect\n\ntail");
+
+    // 2. Prose, inline code, blockquote (with fenced XML example), and 4-space indented code/fence are NOT treated as attachments or fences
+    const proseAndQuotes = [
+      'How do I write a <file path="a.txt"> tag? Should I close it with </file> or not?',
+      'Explain `<attached_file name="x">` and `</attached_file>` syntax.',
+      '> ```xml\n> <attached_file name="quoted.xml">\n> body\n> </attached_file>\n> ```',
+      '    <attached_file name="indented.txt">\n    code\n    </attached_file>',
+      "    ```",
+      '<attached_file name="real.txt">\nreal body\n</attached_file>',
+    ].join("\n");
+    const parsedProse = parseUserAttachedFiles(proseAndQuotes);
+    expect(parsedProse.files).toEqual([{ label: "real.txt", kind: "attached_file" }]);
+    expect(parsedProse.displayText).toContain('<file path="a.txt">');
+    expect(parsedProse.displayText).toContain('`<attached_file name="x">`');
+    expect(parsedProse.displayText).toContain('<attached_file name="quoted.xml">');
+    expect(parsedProse.displayText).toContain('<attached_file name="indented.txt">');
+
+    // 3. 3, 4, and 5 attachments each ending inside an unclosed fence preserve all pills
+    for (const n of [3, 4, 5]) {
+      const multi = "q" + Array.from({ length: n }, (_, i) => att(`f${i}.md`, "```\nunclosed " + i)).join("");
+      const res = parseUserAttachedFiles(multi);
+      expect(res.files.map((f) => f.label)).toEqual(Array.from({ length: n }, (_, i) => `f${i}.md`));
+      expect(res.displayText).toBe("q");
+    }
+
+    // 4. Linear-time scaling on 5,000 fenced blocks after unclosed fence and 3,000 unclosed-fence attachments
+    const doc = Array.from({ length: 5000 }, (_, i) => `## h${i}\n\ntext\n\n\`\`\`sh\ncmd ${i}\n\`\`\`\n`).join("");
+    const largeDoc = "review" + att("truncated.md", doc + "```sh\ncut off here") + att("guide.md", doc);
+    const t0 = performance.now();
+    const resDoc = parseUserAttachedFiles(largeDoc);
+    const docMs = performance.now() - t0;
+    expect(resDoc.files.map((f) => f.label)).toEqual(["truncated.md", "guide.md"]);
+    expect(resDoc.displayText).toBe("review");
+    expect(docMs).toBeLessThan(250);
+
+    const manyUnclosed = "q" + Array.from({ length: 3000 }, (_, i) => att(`u${i}.md`, "```\nunclosed " + i)).join("");
+    const t1 = performance.now();
+    const resMany = parseUserAttachedFiles(manyUnclosed);
+    const manyMs = performance.now() - t1;
+    expect(resMany.files).toHaveLength(3000);
+    expect(resMany.displayText).toBe("q");
+    expect(manyMs).toBeLessThan(250);
+  });
+
+  test("stale /resume pagination aborts when session changes during refresh and storage release reclaims uiResponder", async () => {
+    const ws = new SessionMockWs();
+    let releaseSecondList: (() => void) | null = null;
+    let listCount = 0;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+      persistTabSession: true,
+    });
+    try {
+      localStorage.clear();
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: [
+                "session.create",
+                "session.load",
+                "session.close",
+                "session.list",
+                "events.subscribe",
+                "ui.attach",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep-s1", name: "One", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          listCount += 1;
+          if (listCount >= 2 && !releaseSecondList) {
+            releaseSecondList = () =>
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    { session_id: "s1", name: "One", cwd: "/repo", loaded: true },
+                    { session_id: "alpha", name: "Alpha", cwd: "/repo", loaded: false },
+                    { session_id: "target-late", name: "Target Late", cwd: "/repo", loaded: false },
+                  ],
+                  next_cursor: null,
+                },
+              });
+            return;
+          }
+          reply({
+            data: [
+              { session_id: "s1", name: "One", cwd: "/repo", loaded: true },
+              { session_id: "alpha", name: "Alpha", cwd: "/repo", loaded: false },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.close") {
+          reply({ closed: true });
+        } else if (msg.method === "ui.attach") {
+          const sid = msg.params.session_id;
+          reply({
+            session_id: sid,
+            session_epoch: `ep-${sid}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id ?? "s1"}`, seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+
+      // Simulate another tab holding alpha and taking responder
+      localStorage.setItem(
+        "mare:web:active-tabs",
+        JSON.stringify({ "other-tab": { sessionId: "s1", updatedAt: Date.now() } }),
+      );
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.responder_changed",
+        params: { session_id: "s1", responder: false },
+      });
+      await Bun.sleep(5);
+      expect(store.uiResponder()).toBe(false);
+
+      // When other-tab drops its lease and fires storage event, store reclaims responder via ui.attach
+      const attachCountBefore = ws.sent.filter((m) => m.method === "ui.attach").length;
+      localStorage.setItem("mare:web:active-tabs", JSON.stringify({}));
+      window.dispatchEvent(new StorageEvent("storage", { key: "mare:web:active-tabs" }));
+      await Bun.sleep(25);
+      expect(ws.sent.filter((m) => m.method === "ui.attach").length).toBeGreaterThan(attachCountBefore);
+      expect(store.uiResponder()).toBe(true);
+
+      // Start slow /resume target-late, switch to alpha while refreshSessions() is in flight -> must not override alpha
+      const pendingResume = store.sendPrompt("/resume target-late");
+      await Bun.sleep(10);
+      expect(releaseSecondList).not.toBeNull();
+      await store.switchSession("alpha");
+      await Bun.sleep(15);
+      releaseSecondList?.();
+      await pendingResume;
+      await Bun.sleep(20);
+      expect(store.activeSession()?.session_id).toBe("alpha");
+      expect(ws.sent.some((m) => m.method === "session.load" && m.params?.session_id === "target-late")).toBe(false);
+    } finally {
+      store.stop();
       localStorage.clear();
     }
   });

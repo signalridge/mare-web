@@ -137,9 +137,13 @@ async function runResilienceTest(
     await page.waitForSelector('[data-component="mare-app"]');
   }
   await page.waitForFunction(
-    () =>
-      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
-      "connected",
+    () => {
+      const app = document.querySelector('[data-component="mare-app"]');
+      return (
+        app?.getAttribute("data-connection-state") === "connected" &&
+        app?.getAttribute("data-sync-state") === "live"
+      );
+    },
     null,
     {
       timeout: 15_000,

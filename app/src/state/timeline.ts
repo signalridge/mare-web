@@ -368,6 +368,7 @@ function userMessageToTimelineEntry(
 export interface BaselineProjectionOptions {
   hasLeafEntryId?: boolean;
   leafEntryId?: string | null;
+  turnActive?: boolean;
 }
 
 function isTreeJournalEntry(raw: Record<string, unknown>): boolean {
@@ -489,12 +490,29 @@ export function projectBranchJournalEntries(
   return kept;
 }
 
+function markUnresolvedToolCallsPending(entries: TimelineEntry[], resolvedToolIds: ReadonlySet<string>): void {
+  for (const entry of entries) {
+    if (entry.kind === "tool_call") {
+      if (!resolvedToolIds.has(entry.tool.toolCallId) && entry.tool.status === "completed") {
+        entry.tool.status = "pending";
+      }
+    } else if (entry.kind === "assistant") {
+      for (const blk of entry.blocks) {
+        if (blk.type === "tool_call" && !resolvedToolIds.has(blk.toolCallId) && blk.status === "completed") {
+          blk.status = "pending";
+        }
+      }
+    }
+  }
+}
+
 function normalizeJournalEntries(
   rawEntries: unknown[],
   opts?: BaselineProjectionOptions,
 ): TimelineEntry[] {
   const projected = projectBranchJournalEntries(rawEntries, opts);
   const entries: TimelineEntry[] = [];
+  const resolvedToolIds = new Set<string>();
   for (let i = 0; i < projected.length; i++) {
     const raw = projected[i] as Record<string, unknown> | undefined;
     if (!raw || typeof raw !== "object") continue;
@@ -525,7 +543,9 @@ function normalizeJournalEntries(
           timestamp: msg.timestamp,
         });
       } else if (msg.role === "tool_result" && typeof (msg.tool_call_id ?? msg.call_id) === "string") {
-        const target = findToolCall(entries, (msg.tool_call_id ?? msg.call_id) as string);
+        const tcId = (msg.tool_call_id ?? msg.call_id) as string;
+        resolvedToolIds.add(tcId);
+        const target = findToolCall(entries, tcId);
         if (target) {
           applyToolResultToView(target, msg);
         }
@@ -542,6 +562,9 @@ function normalizeJournalEntries(
       const entry = customEntryToTimelineEntry(id, raw);
       if (entry) entries.push(entry);
     }
+  }
+  if (opts?.turnActive) {
+    markUnresolvedToolCallsPending(entries, resolvedToolIds);
   }
   return entries;
 }
@@ -598,8 +621,12 @@ function customEntryToTimelineEntry(
   return { kind: "custom", id, customType, title, text, data };
 }
 
-export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEntry[] {
+export function buildTimelineFromSessionItems(
+  items: SessionItem[],
+  opts?: { turnActive?: boolean },
+): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
+  const resolvedToolIds = new Set<string>();
   for (const item of items) {
     if (item.type === "user_message" && item.message) {
       const entry = userMessageToTimelineEntry(item.item_id, item.entry_id, item.message);
@@ -619,6 +646,16 @@ export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEnt
       });
     } else if (item.type === "tool_call") {
       const cid = item.tool_call_id ?? item.call_id ?? item.item_id;
+      const hasTerminal =
+        Boolean(item.message) ||
+        Boolean(item.result_status) ||
+        item.status === "completed" ||
+        item.status === "error" ||
+        item.status === "denied" ||
+        item.status === "cancelled";
+      if (hasTerminal) {
+        resolvedToolIds.add(cid);
+      }
       const existing = findToolCall(entries, cid);
       if (existing) {
         if (item.arguments) existing.arguments = item.arguments;
@@ -630,7 +667,7 @@ export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEnt
           name: item.name ?? "tool",
           argumentsText: item.arguments ? JSON.stringify(item.arguments) : "",
           arguments: item.arguments,
-          status: "completed",
+          status: opts?.turnActive && !hasTerminal ? "pending" : "completed",
           output: "",
           outputByteOffset: 0,
         };
@@ -648,6 +685,9 @@ export function buildTimelineFromSessionItems(items: SessionItem[]): TimelineEnt
       if (entry) entries.push(entry);
     }
   }
+  if (opts?.turnActive) {
+    markUnresolvedToolCallsPending(entries, resolvedToolIds);
+  }
   return entries;
 }
 
@@ -656,13 +696,14 @@ export function mergeActiveItemsIntoTimeline(
   activeItems: BaselineActiveItem[],
 ): TimelineEntry[] {
   for (const active of activeItems) {
-    if (active.item?.type === "assistant_message") {
+    const rawItem = active.item as (SessionItem & { role?: unknown }) | undefined;
+    if (rawItem?.type === "assistant_message" || (!rawItem?.type && rawItem?.role === "assistant")) {
       const alreadyPresent = entries.some(
         (e) =>
           e.id === active.item_id ||
           (e.kind === "assistant" &&
-            Boolean(active.item?.entry_id) &&
-            e.entryId === active.item?.entry_id),
+            Boolean(rawItem.entry_id) &&
+            e.entryId === rawItem.entry_id),
       );
       if (alreadyPresent) continue;
       const blocks: AssistantBlock[] = [];
@@ -704,20 +745,29 @@ export function mergeActiveItemsIntoTimeline(
       entries.push({
         kind: "assistant",
         id: active.item_id,
-        entryId: active.item.entry_id,
+        entryId: rawItem.entry_id,
         streaming: true,
         blocks,
-        providerId: active.item.message?.provider_id,
-        modelId: active.item.message?.model_id,
+        providerId: rawItem.message?.provider_id,
+        modelId: rawItem.message?.model_id,
       });
-    } else if (active.item?.type === "tool_call") {
-      const cid = active.item.tool_call_id ?? active.item.call_id ?? active.item_id;
+    } else if (rawItem?.type === "tool_call") {
+      const cid = rawItem.tool_call_id ?? rawItem.call_id ?? active.item_id;
       const outputBlock = active.content?.find((c) => c.kind === "tool_output");
       const existing = findToolCall(entries, cid);
+      const hasOutput = Boolean(outputBlock?.text && outputBlock.text.length > 0);
       if (existing) {
-        if (existing.status === "pending" || existing.status === "running") {
-          existing.status = "running";
-          if (active.item.arguments) existing.arguments = active.item.arguments;
+        const unresolved =
+          existing.status === "pending" ||
+          existing.status === "running" ||
+          (existing.status === "completed" &&
+            !existing.resultStatus &&
+            existing.resultText === undefined &&
+            existing.details === undefined &&
+            existing.isError === undefined);
+        if (unresolved) {
+          existing.status = hasOutput || rawItem.status === "running" ? "running" : "pending";
+          if (rawItem.arguments) existing.arguments = rawItem.arguments;
           if (outputBlock) {
             existing.output = outputBlock.text ?? "";
             existing.outputByteOffset =
@@ -732,10 +782,10 @@ export function mergeActiveItemsIntoTimeline(
           tool: {
             type: "tool_call",
             toolCallId: cid,
-            name: active.item.name ?? "tool",
-            argumentsText: active.item.arguments ? JSON.stringify(active.item.arguments) : "",
-            arguments: active.item.arguments,
-            status: "running",
+            name: rawItem.name ?? "tool",
+            argumentsText: rawItem.arguments ? JSON.stringify(rawItem.arguments) : "",
+            arguments: rawItem.arguments,
+            status: hasOutput || rawItem.status === "running" ? "running" : rawItem.status === "pending" ? "pending" : "running",
             output,
             outputByteOffset:
               outputBlock?.offset ?? outputBlock?.byte_offset ?? utf8ByteLength(output),
@@ -1208,7 +1258,7 @@ interface FenceMarker {
 
 /** Match a markdown code fence opening line; optionally require a non-empty info string. */
 function matchFenceOpen(line: string, requireInfo: boolean): FenceMarker | null {
-  const m = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+  const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
   if (!m) {
     return null;
   }
@@ -1227,7 +1277,7 @@ function matchFenceOpen(line: string, requireInfo: boolean): FenceMarker | null 
 
 /** Match a bare markdown closing code fence line (` ``` ` or ` ~~~ `). */
 function matchFenceClose(line: string): FenceMarker | null {
-  const m = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+  const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
   if (!m) {
     return null;
   }
@@ -1235,51 +1285,121 @@ function matchFenceClose(line: string): FenceMarker | null {
   return { char: marker[0] as "`" | "~", len: marker.length };
 }
 
-/**
- * Count bare fence lines matching `char` and `>= minLen` ahead from `fromPos` outside
- * nested fenced code blocks (info-string or non-matching bare fences). An odd count means
- * a candidate bare fence opens a paired block rather than closing an outer fence.
- */
-function countRemainingBareFences(
-  text: string,
-  fromPos: number,
-  char: "`" | "~",
-  minLen: number,
-): number {
-  let pos = fromPos;
-  let count = 0;
-  let subFence: FenceMarker | null = null;
+interface FenceLineEvent {
+  lineStart: number;
+  kind: "bare" | "info";
+  char: "`" | "~";
+  len: number;
+}
 
-  while (pos < text.length) {
-    const nlIdx = text.indexOf("\n", pos);
-    const lineEnd = nlIdx === -1 ? text.length : nlIdx;
-    let line = text.slice(pos, lineEnd);
-    if (line.endsWith("\r")) {
-      line = line.slice(0, -1);
+class FenceIndex {
+  private readonly events: FenceLineEvent[];
+  private readonly bareDpCache = new Map<string, Int32Array>();
+
+  constructor(text: string) {
+    const events: FenceLineEvent[] = [];
+    let pos = 0;
+    while (pos < text.length) {
+      const nlIdx = text.indexOf("\n", pos);
+      const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+      const nextPos = nlIdx === -1 ? text.length : nlIdx + 1;
+      let end = lineEnd;
+      if (end > pos && text[end - 1] === "\r") {
+        end -= 1;
+      }
+      const line = text.slice(pos, end);
+      if (line.includes("```") || line.includes("~~~")) {
+        const bare = matchFenceClose(line);
+        if (bare) {
+          events.push({ lineStart: pos, kind: "bare", char: bare.char, len: bare.len });
+        } else {
+          const info = matchFenceOpen(line, true);
+          if (info) {
+            events.push({ lineStart: pos, kind: "info", char: info.char, len: info.len });
+          }
+        }
+      }
+      pos = nextPos;
     }
-
-    const close = matchFenceClose(line);
-    if (subFence) {
-      if (close && close.char === subFence.char && close.len >= subFence.len) {
-        subFence = null;
-      }
-    } else if (close) {
-      if (close.char === char && close.len >= minLen) {
-        count += 1;
-      } else {
-        subFence = close;
-      }
-    } else {
-      const infoFence = matchFenceOpen(line, true);
-      if (infoFence) {
-        subFence = infoFence;
-      }
-    }
-
-    pos = nlIdx === -1 ? text.length : nlIdx + 1;
+    this.events = events;
   }
 
-  return count;
+  private getDp(char: "`" | "~", minLen: number): Int32Array {
+    const key = `${char}:${minLen}`;
+    const cached = this.bareDpCache.get(key);
+    if (cached) return cached;
+
+    const events = this.events;
+    const n = events.length;
+    const dp = new Int32Array(n);
+    const bareStacks: Record<"`" | "~", Array<{ idx: number; len: number }>> = {
+      "`": [],
+      "~": [],
+    };
+
+    const findNextMatchingBare = (stack: Array<{ idx: number; len: number }>, targetLen: number): number => {
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k]!.len >= targetLen) {
+          return stack[k]!.idx;
+        }
+      }
+      return -1;
+    };
+
+    for (let i = n - 1; i >= 0; i--) {
+      const ev = events[i]!;
+      const nextDp = i + 1 < n ? dp[i + 1]! : 0;
+      if (ev.kind === "bare" && ev.char === char && ev.len >= minLen) {
+        dp[i] = 1 + nextDp;
+      } else {
+        const matchIdx = findNextMatchingBare(bareStacks[ev.char], ev.len);
+        dp[i] = matchIdx !== -1 && matchIdx + 1 < n ? dp[matchIdx + 1]! : 0;
+      }
+      if (ev.kind === "bare") {
+        const stack = bareStacks[ev.char];
+        while (stack.length > 0 && stack[stack.length - 1]!.len <= ev.len) {
+          stack.pop();
+        }
+        stack.push({ idx: i, len: ev.len });
+      }
+    }
+
+    this.bareDpCache.set(key, dp);
+    return dp;
+  }
+
+  /** O(log E) cached count of remaining bare fences matching `(char, >= minLen)` from `fromPos`. */
+  countRemainingBareFences(fromPos: number, char: "`" | "~", minLen: number): number {
+    const events = this.events;
+    let lo = 0;
+    let hi = events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (events[mid]!.lineStart < fromPos) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo >= events.length) return 0;
+    return this.getDp(char, minLen)[lo]!;
+  }
+}
+
+function isStandaloneLineRange(text: string, idx: number, len: number): boolean {
+  let i = idx - 1;
+  while (i >= 0 && text[i] !== "\n") {
+    const ch = text[i]!;
+    if (ch !== " " && ch !== "\t") return false;
+    i -= 1;
+  }
+  let j = idx + len;
+  while (j < text.length && text[j] !== "\n") {
+    const ch = text[j]!;
+    if (ch !== " " && ch !== "\t" && ch !== "\r") return false;
+    j += 1;
+  }
+  return true;
 }
 
 /**
@@ -1287,10 +1407,52 @@ function countRemainingBareFences(
  * inside an attachment body. If a fence inside the attachment was left unclosed, fall back
  * to the last matching closing tag seen before any subsequent attachment opening tag or EOF.
  */
-function findAttachmentCloseTag(text: string, startPos: number, closeTag: string): number {
-  if (!text.includes("```", startPos) && !text.includes("~~~", startPos)) {
-    return text.indexOf(closeTag, startPos);
+function findAttachmentCloseTag(
+  text: string,
+  startPos: number,
+  closeTag: string,
+  isMultiline: boolean,
+  fenceIndex: FenceIndex | null,
+): number {
+  if (!fenceIndex || (!text.includes("```", startPos) && !text.includes("~~~", startPos))) {
+    if (!isMultiline) {
+      return text.indexOf(closeTag, startPos);
+    }
+    const openPrefix = closeTag === "</attached_file>" ? "<attached_file" : "<file";
+    const standaloneOpenRe =
+      closeTag === "</attached_file>"
+        ? /^ {0,3}<attached_file\s+name="[^"]*"\s*>[ \t]*\r?$/
+        : /^ {0,3}<file\s+path="[^"]*"\s*>[ \t]*\r?$/;
+    let searchPos = startPos;
+    let openScanPos = startPos;
+    let depth = 0;
+    while (searchPos < text.length) {
+      const idx = text.indexOf(closeTag, searchPos);
+      if (idx === -1) return -1;
+      if (isStandaloneLineRange(text, idx, closeTag.length)) {
+        while (openScanPos < idx) {
+          const o = text.indexOf(openPrefix, openScanPos);
+          if (o === -1 || o >= idx) break;
+          const lineStart = text.lastIndexOf("\n", o - 1) + 1;
+          const nlIdx = text.indexOf("\n", o);
+          const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+          if (standaloneOpenRe.test(text.slice(lineStart, lineEnd))) {
+            depth += 1;
+          }
+          openScanPos = nlIdx === -1 ? text.length : nlIdx + 1;
+        }
+        if (depth > 0) {
+          depth -= 1;
+          searchPos = idx + closeTag.length;
+          continue;
+        }
+        return idx;
+      }
+      searchPos = idx + closeTag.length;
+    }
+    return -1;
   }
+  const anyLineOpenRe = /^ {0,3}(?:<attached_file\s+name="[^"]*"\s*>|<file\s+path="[^"]*"\s*>)/;
   const anyOpenRe = /<attached_file\s+name="[^"]*"\s*>|<file\s+path="[^"]*"\s*>/g;
   let pos = startPos;
   let openFence: FenceMarker | null = null;
@@ -1300,6 +1462,7 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
   let lastUnmatchedClose = -1;
   let frozenUnclosedFallback = -1;
   let lastAnyClose = -1;
+  let postFallbackOpeners = 0;
 
   while (pos < text.length) {
     const nlIdx = text.indexOf("\n", pos);
@@ -1318,7 +1481,8 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
           const candidate = closeMatch ?? matchFenceOpen(line, true);
           if (
             candidate &&
-            countRemainingBareFences(text, nextPos, candidate.char, candidate.len) % 2 === 1
+            (nestedDepth > 0 ||
+              fenceIndex.countRemainingBareFences(nextPos, candidate.char, candidate.len) % 2 === 1)
           ) {
             postFallbackFence = candidate;
             pos = nextPos;
@@ -1360,6 +1524,24 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
       }
     }
 
+    if (!openFence) {
+      if (isMultiline) {
+        if (atLineStart && anyLineOpenRe.test(line) && frozenUnclosedFallback !== -1) {
+          return frozenUnclosedFallback;
+        }
+        if (line.trim() === closeTag) {
+          return pos + line.indexOf(closeTag);
+        }
+      } else {
+        const closeIdx = line.indexOf(closeTag);
+        if (closeIdx !== -1) {
+          return pos + closeIdx;
+        }
+      }
+      pos = nextPos;
+      continue;
+    }
+
     let col = 0;
     while (col < line.length) {
       const closeIdx = line.indexOf(closeTag, col);
@@ -1373,26 +1555,27 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
 
       if (closeIdx !== -1 && (openIdx === -1 || closeIdx < openIdx)) {
         const absIdx = pos + closeIdx;
-        if (!openFence) {
-          return absIdx;
-        }
         lastAnyClose = absIdx;
         if (nestedDepth > 0) {
           nestedDepth -= 1;
-        } else {
+        } else if (!isMultiline || line.trim() === closeTag) {
           lastUnmatchedClose = absIdx;
         }
         col = closeIdx + closeTag.length;
       } else if (openMatch) {
-        if (!openFence) {
-          return frozenUnclosedFallback !== -1 ? frozenUnclosedFallback : lastUnmatchedClose;
-        }
         const isSameOpen =
           closeTag === "</attached_file>"
             ? openMatch[0].startsWith("<attached_file")
             : openMatch[0].startsWith("<file");
+        const isLineStartOpener = atLineStart && anyLineOpenRe.test(line);
         if (lastUnmatchedClose !== -1 && frozenUnclosedFallback === -1) {
           frozenUnclosedFallback = lastUnmatchedClose;
+          postFallbackOpeners = 1;
+        } else if (frozenUnclosedFallback !== -1 && isLineStartOpener) {
+          postFallbackOpeners += 1;
+          if (postFallbackOpeners >= 2) {
+            return frozenUnclosedFallback;
+          }
         }
         if (isSameOpen) {
           nestedDepth += 1;
@@ -1441,7 +1624,9 @@ export function parseUserAttachedFiles(text: string): {
   const files: UserAttachedFile[] = [];
   const seen = new Set<string>();
   const outParts: string[] = [];
-  const openTagRe = /<attached_file\s+name="([^"]*)"\s*>|<file\s+path="([^"]*)"\s*>/g;
+  const lineOpenTagRe = /^ {0,3}(?:<attached_file\s+name="([^"]*)"\s*>|<file\s+path="([^"]*)"\s*>)/;
+  const fenceIndex =
+    text.includes("```") || text.includes("~~~") ? new FenceIndex(text) : null;
 
   let pos = 0;
   while (pos < text.length) {
@@ -1455,51 +1640,54 @@ export function parseUserAttachedFiles(text: string): {
       if (line.endsWith("\r")) {
         line = line.slice(0, -1);
       }
-      const fence = matchFenceOpen(line, false);
-      if (fence) {
-        const closeEnd = findTopLevelFenceClose(text, nextPos, fence);
-        if (closeEnd !== null) {
-          outParts.push(text.slice(pos, closeEnd));
-          pos = closeEnd;
-        } else {
-          // Unclosed fence marker; keep line and continue scanning so trailing attachments still parse.
-          outParts.push(text.slice(pos, nextPos));
-          pos = nextPos;
+      if (fenceIndex) {
+        const fence = matchFenceOpen(line, false);
+        if (fence) {
+          const closeEnd = findTopLevelFenceClose(text, nextPos, fence);
+          if (closeEnd !== null) {
+            outParts.push(text.slice(pos, closeEnd));
+            pos = closeEnd;
+          } else {
+            // Unclosed fence marker; keep line and continue scanning so trailing attachments still parse.
+            outParts.push(text.slice(pos, nextPos));
+            pos = nextPos;
+          }
+          continue;
         }
-        continue;
+      }
+
+      const match = lineOpenTagRe.exec(line);
+      if (match) {
+        const matchStart = pos;
+        const matchEnd = pos + match[0].length;
+        const isAttachedFile = match[1] !== undefined;
+        const closeTag = isAttachedFile ? "</attached_file>" : "</file>";
+        const isMultiline = match[0].length === line.length;
+        const closeIdx = findAttachmentCloseTag(
+          text,
+          matchEnd,
+          closeTag,
+          isMultiline,
+          fenceIndex,
+        );
+        if (closeIdx !== -1) {
+          outParts.push(text.slice(pos, matchStart));
+          const rawLabel = ((isAttachedFile ? match[1] : match[2]) ?? "").replace(/&quot;/g, '"');
+          const label = rawLabel.trim();
+          const kind: UserAttachedFile["kind"] = isAttachedFile ? "attached_file" : "file";
+          const keyPrefix = isAttachedFile ? "a" : "f";
+          if (label && !seen.has(`${keyPrefix}:${label}`)) {
+            seen.add(`${keyPrefix}:${label}`);
+            files.push({ label, kind });
+          }
+          pos = closeIdx + closeTag.length;
+          continue;
+        }
       }
     }
 
-    const lineSlice = text.slice(pos, lineEnd);
-    openTagRe.lastIndex = 0;
-    const match = openTagRe.exec(lineSlice);
-    if (!match) {
-      outParts.push(text.slice(pos, nextPos));
-      pos = nextPos;
-      continue;
-    }
-
-    const matchStart = pos + match.index;
-    const matchEnd = pos + openTagRe.lastIndex;
-    const isAttachedFile = match[1] !== undefined;
-    const closeTag = isAttachedFile ? "</attached_file>" : "</file>";
-    const closeIdx = findAttachmentCloseTag(text, matchEnd, closeTag);
-    if (closeIdx === -1) {
-      outParts.push(text.slice(pos, matchEnd));
-      pos = matchEnd;
-      continue;
-    }
-
-    outParts.push(text.slice(pos, matchStart));
-    const rawLabel = (isAttachedFile ? match[1] : match[2]) ?? "";
-    const label = rawLabel.trim();
-    const kind: UserAttachedFile["kind"] = isAttachedFile ? "attached_file" : "file";
-    const keyPrefix = isAttachedFile ? "a" : "f";
-    if (label && !seen.has(`${keyPrefix}:${label}`)) {
-      seen.add(`${keyPrefix}:${label}`);
-      files.push({ label, kind });
-    }
-    pos = closeIdx + closeTag.length;
+    outParts.push(text.slice(pos, nextPos));
+    pos = nextPos;
   }
 
   if (files.length === 0) {

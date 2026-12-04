@@ -200,6 +200,14 @@ function nonEmptyStr(v: unknown): string | null {
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
+function escapeAttachedFileName(name: string): string {
+  return name.replace(/"/g, "&quot;");
+}
+
+function formatAttachedFileOpenTag(name: string): string {
+  return `<attached_file name="${escapeAttachedFileName(name)}">`;
+}
+
 function overlayMatchesTarget(
   active: UiOverlayParams | null,
   target: { session_id?: string | null; title?: string | null; opening_id?: string | null },
@@ -736,6 +744,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   let inflightCreateSession: Promise<void> | null = null;
   let tabLeaseTimer: ReturnType<typeof setInterval> | null = null;
   let unloadListenerBound = false;
+  let storageListenerBound = false;
   const visitedSessionIds = new Set<string>();
   const inflightSessionCloses = new Map<string, Promise<void>>();
   const locallyDismissedOverlays = new Map<string, string[]>();
@@ -872,6 +881,14 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     removeTabLease();
   };
 
+  const handleTabLeaseStorage = (ev: StorageEvent) => {
+    if (ev.key !== ACTIVE_TABS_STORAGE_KEY && ev.key !== null) return;
+    if (connectionState() !== "connected" || uiResponder()) return;
+    const sid = activeSession()?.session_id;
+    if (!sid || isSessionHeldByOtherTab(sid)) return;
+    void attachSessionUi(sid);
+  };
+
   function startTabLeaseHeartbeat(): void {
     if (!persistTabSession || typeof window === "undefined") return;
     syncTabLease(activeSession()?.session_id ?? null);
@@ -879,6 +896,10 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       window.addEventListener("pagehide", handlePageUnload);
       window.addEventListener("beforeunload", handlePageUnload);
       unloadListenerBound = true;
+    }
+    if (!storageListenerBound) {
+      window.addEventListener("storage", handleTabLeaseStorage);
+      storageListenerBound = true;
     }
     if (!tabLeaseTimer) {
       tabLeaseTimer = setInterval(() => {
@@ -896,6 +917,10 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       window.removeEventListener("pagehide", handlePageUnload);
       window.removeEventListener("beforeunload", handlePageUnload);
       unloadListenerBound = false;
+    }
+    if (storageListenerBound && typeof window !== "undefined") {
+      window.removeEventListener("storage", handleTabLeaseStorage);
+      storageListenerBound = false;
     }
     removeTabLease();
   }
@@ -988,7 +1013,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     return attachments.filter((att) => {
       if (att.kind === "image" || att.path) return true;
       if (att.textContent !== undefined) {
-        return !nextText.includes(`<attached_file name="${att.name}">`);
+        return !nextText.includes(formatAttachedFileOpenTag(att.name));
       }
       return true;
     });
@@ -1099,7 +1124,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       if (item.text !== entry.submittedText) return false;
     } else {
       for (const att of localInlineFiles) {
-        if (!item.text.includes(`<attached_file name="${att.name}">`)) {
+        if (!item.text.includes(formatAttachedFileOpenTag(att.name))) {
           return false;
         }
       }
@@ -1240,7 +1265,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           !prev &&
           localEntry?.pendingFirstEvent === true &&
           (localInlineFiles && localInlineFiles.length > 0
-            ? localInlineFiles.every((a) => item.text.includes(`<attached_file name="${a.name}">`))
+            ? localInlineFiles.every((a) => item.text.includes(formatAttachedFileOpenTag(a.name)))
             : item.text === localEntry.submittedText);
         if (localEntry) {
           localEntry.pendingFirstEvent = false;
@@ -1408,6 +1433,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       setAllowedMethods(new Set<string>());
       setHasMethodsList(false);
       setProtocolVersion(null);
+      setSyncState("idle");
       setUiResponder(false);
       setServerMethods([]);
       setPanelsSupported(false);
@@ -2177,7 +2203,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           return;
         }
         const fromItems = mergeActiveItemsIntoTimeline(
-          buildTimelineFromSessionItems(items),
+          buildTimelineFromSessionItems(items, { turnActive: retained.state === "running" }),
           activeItems,
         );
         commitHydratedTimeline(
@@ -2194,6 +2220,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       const nextEntries = buildTimelineFromBaseline(rawEntries, activeItems, {
         hasLeafEntryId: "leaf_entry_id" in retained,
         leafEntryId: typeof retained.leaf_entry_id === "string" ? retained.leaf_entry_id : null,
+        turnActive: retained.state === "running",
       });
       commitHydratedTimeline(
         nextEntries,
@@ -4043,7 +4070,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       if (
         atomicClose
           ? wasActive || Boolean(targetSummary?.loaded) || visitedSessionIds.has(sessionId)
-          : supportsSessionClose() && wasActive
+          : supportsSessionClose() &&
+            (wasActive || (visitedSessionIds.has(sessionId) && !isSessionHeldByOtherTab(sessionId)))
       ) {
         try {
           const closeParams: SessionCloseParams = {
@@ -4182,7 +4210,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       } else if (att.textContent !== undefined) {
         parts.push({
           type: "text",
-          text: `\n<attached_file name="${att.name}">\n${att.textContent}\n</attached_file>`,
+          text: `\n${formatAttachedFileOpenTag(att.name)}\n${att.textContent}\n</attached_file>`,
         });
       }
     }
@@ -4364,15 +4392,23 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           }
           const targetArg = (resumeMatch[1] ?? "").trim();
           if (targetArg && targetArg !== "all" && !targetArg.startsWith("search ")) {
+            const startGen = sessionTransitionGen;
+            const startSid = activeSession()?.session_id;
             const targetLower = targetArg.toLowerCase();
             let exactIdMatch = sessions().find((item) => item.session_id === targetArg);
             if (!exactIdMatch) {
               await refreshSessions();
+              if (sessionTransitionGen !== startGen || activeSession()?.session_id !== startSid || busy()) {
+                return;
+              }
               exactIdMatch = sessions().find((item) => item.session_id === targetArg);
               let pageCount = 0;
               while (!exactIdMatch && hasMoreSessions() && pageCount < 20) {
                 const prevCursor = sessionsCursor();
                 await loadMoreSessions();
+                if (sessionTransitionGen !== startGen || activeSession()?.session_id !== startSid || busy()) {
+                  return;
+                }
                 pageCount += 1;
                 exactIdMatch = sessions().find((item) => item.session_id === targetArg);
                 if (sessionsCursor() === prevCursor) break;
@@ -5361,6 +5397,12 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     selectPermissionPreset,
     answerApproval,
     invalidateUi,
+    reclaimUiResponder: async () => {
+      const sid = activeSession()?.session_id;
+      if (sid && connectionState() === "connected") {
+        await attachSessionUi(sid);
+      }
+    },
     setViewportAndInvalidate,
     fetchSelectPreview,
     closeOverlay,

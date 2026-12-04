@@ -965,6 +965,7 @@ export function App(props: AppProps) {
         class="app-layout"
         data-component="mare-app"
         data-connection-state={store.connectionState()}
+        data-sync-state={store.syncState()}
         data-busy={store.busy() ? "true" : "false"}
         data-host-state={hostStateAttr()}
         data-flags={activeFlagsAttr()}
@@ -1279,10 +1280,17 @@ export function App(props: AppProps) {
               <Show when={!store.uiResponder() && store.connectionState() === "connected"}>
                 <div class="auth-banner" role="status" data-component="readonly-banner">
                   <div>
-                    <strong>Read-only UI session.</strong> This connection does not hold the UI responder
-                    lease (interactive dialogs and approvals require local loopback or{" "}
-                    <code>remote_admin</code>).
+                    <strong>Read-only UI session.</strong> Interactive dialogs and approvals are currently
+                    inactive here — either another tab/client holds the UI responder lease or remote access
+                    is read-only (requires local loopback or <code>remote_admin</code>).
                   </div>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => void store.reclaimUiResponder()}
+                  >
+                    Take control
+                  </button>
                 </div>
               </Show>
 
