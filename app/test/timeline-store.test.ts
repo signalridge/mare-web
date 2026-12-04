@@ -6937,5 +6937,58 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     ]);
     expect(parsedTwo.displayText).toBe("question");
   });
+
+  test("Wave 12 #8: balanced attachment with inner same-tag example ignores backtick fences inside trailing tilde blocks", () => {
+    const bareTildeTrailing = [
+      '<attached_file name="README.md">',
+      "```xml",
+      "</attached_file>",
+      '<attached_file name="example">literal</attached_file>',
+      "```",
+      "</attached_file>",
+      "trailing",
+      "~~~",
+      "```",
+      "~~~",
+    ].join("\n");
+
+    const parsedBare = parseUserAttachedFiles(bareTildeTrailing);
+    expect(parsedBare.files).toEqual([{ label: "README.md", kind: "attached_file" }]);
+    expect(parsedBare.displayText).toBe(["trailing", "~~~", "```", "~~~"].join("\n"));
+
+    const infoTildeTrailing = [
+      '<attached_file name="README.md">',
+      "```xml",
+      "</attached_file>",
+      '<attached_file name="example">literal</attached_file>',
+      "```",
+      "</attached_file>",
+      "trailing",
+      "~~~txt",
+      "```",
+      "~~~",
+    ].join("\n");
+
+    const parsedInfo = parseUserAttachedFiles(infoTildeTrailing);
+    expect(parsedInfo.files).toEqual([{ label: "README.md", kind: "attached_file" }]);
+    expect(parsedInfo.displayText).toBe(["trailing", "~~~txt", "```", "~~~"].join("\n"));
+
+    const trailingBacktickInsideTildeOuter = [
+      '<attached_file name="README.md">',
+      "~~~xml",
+      "</attached_file>",
+      '<attached_file name="example">literal</attached_file>',
+      "~~~",
+      "</attached_file>",
+      "trailing",
+      "```",
+      "~~~",
+      "```",
+    ].join("\n");
+
+    const parsedTildeOuter = parseUserAttachedFiles(trailingBacktickInsideTildeOuter);
+    expect(parsedTildeOuter.files).toEqual([{ label: "README.md", kind: "attached_file" }]);
+    expect(parsedTildeOuter.displayText).toBe(["trailing", "```", "~~~", "```"].join("\n"));
+  });
 });
 

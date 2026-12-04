@@ -1237,8 +1237,8 @@ function matchFenceClose(line: string): FenceMarker | null {
 
 /**
  * Count bare fence lines matching `char` and `>= minLen` ahead from `fromPos` outside
- * info-string fenced code blocks. An odd count means a candidate bare fence opens a paired
- * block rather than closing an outer fence.
+ * nested fenced code blocks (info-string or non-matching bare fences). An odd count means
+ * a candidate bare fence opens a paired block rather than closing an outer fence.
  */
 function countRemainingBareFences(
   text: string,
@@ -1259,17 +1259,19 @@ function countRemainingBareFences(
     }
 
     const close = matchFenceClose(line);
-    if (close) {
-      if (subFence) {
-        if (close.char === subFence.char && close.len >= subFence.len) {
-          subFence = null;
-        }
-      } else if (close.char === char && close.len >= minLen) {
-        count += 1;
+    if (subFence) {
+      if (close && close.char === subFence.char && close.len >= subFence.len) {
+        subFence = null;
       }
-    } else if (!subFence) {
+    } else if (close) {
+      if (close.char === char && close.len >= minLen) {
+        count += 1;
+      } else {
+        subFence = close;
+      }
+    } else {
       const infoFence = matchFenceOpen(line, true);
-      if (infoFence && infoFence.char === char && infoFence.len >= minLen) {
+      if (infoFence) {
         subFence = infoFence;
       }
     }
