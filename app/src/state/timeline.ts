@@ -1410,6 +1410,26 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
   return lastUnmatchedClose !== -1 ? lastUnmatchedClose : lastAnyClose;
 }
 
+/** Find the line end offset after a matching closing code fence for a top-level fenced block, or null if unclosed. */
+function findTopLevelFenceClose(text: string, fromPos: number, fence: FenceMarker): number | null {
+  let pos = fromPos;
+  while (pos < text.length) {
+    const nlIdx = text.indexOf("\n", pos);
+    const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+    const nextPos = nlIdx === -1 ? text.length : nlIdx + 1;
+    let line = text.slice(pos, lineEnd);
+    if (line.endsWith("\r")) {
+      line = line.slice(0, -1);
+    }
+    const close = matchFenceClose(line);
+    if (close && close.char === fence.char && close.len >= fence.len) {
+      return nextPos;
+    }
+    pos = nextPos;
+  }
+  return null;
+}
+
 /** Extract `<attached_file name="...">` and `<file path="...">` blocks outside top-level fenced code blocks into compact attachment pills. */
 export function parseUserAttachedFiles(text: string): {
   displayText: string;
@@ -1421,38 +1441,47 @@ export function parseUserAttachedFiles(text: string): {
   const files: UserAttachedFile[] = [];
   const seen = new Set<string>();
   const outParts: string[] = [];
-  const topTokenRe = /(`{3,})|<attached_file\s+name="([^"]*)"\s*>|<file\s+path="([^"]*)"\s*>/g;
+  const openTagRe = /<attached_file\s+name="([^"]*)"\s*>|<file\s+path="([^"]*)"\s*>/g;
 
   let pos = 0;
   while (pos < text.length) {
-    topTokenRe.lastIndex = pos;
-    const match = topTokenRe.exec(text);
-    if (!match) {
-      outParts.push(text.slice(pos));
-      break;
+    const nlIdx = text.indexOf("\n", pos);
+    const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+    const nextPos = nlIdx === -1 ? text.length : nlIdx + 1;
+    const atLineStart = pos === 0 || text[pos - 1] === "\n";
+
+    if (atLineStart) {
+      let line = text.slice(pos, lineEnd);
+      if (line.endsWith("\r")) {
+        line = line.slice(0, -1);
+      }
+      const fence = matchFenceOpen(line, false);
+      if (fence) {
+        const closeEnd = findTopLevelFenceClose(text, nextPos, fence);
+        if (closeEnd !== null) {
+          outParts.push(text.slice(pos, closeEnd));
+          pos = closeEnd;
+        } else {
+          // Unclosed fence marker; keep line and continue scanning so trailing attachments still parse.
+          outParts.push(text.slice(pos, nextPos));
+          pos = nextPos;
+        }
+        continue;
+      }
     }
 
-    const matchStart = match.index;
-    const matchEnd = topTokenRe.lastIndex;
-
-    if (match[1] !== undefined) {
-      // Top-level fenced code block: preserve verbatim up to its matching closing fence.
-      const fenceLen = match[1].length;
-      const closeFenceRe = new RegExp("`{" + fenceLen + ",}", "g");
-      closeFenceRe.lastIndex = matchEnd;
-      const closeMatch = closeFenceRe.exec(text);
-      if (closeMatch) {
-        outParts.push(text.slice(pos, closeFenceRe.lastIndex));
-        pos = closeFenceRe.lastIndex;
-      } else {
-        // Unclosed fence marker; keep marker and continue scanning so trailing attachments still parse.
-        outParts.push(text.slice(pos, matchEnd));
-        pos = matchEnd;
-      }
+    const lineSlice = text.slice(pos, lineEnd);
+    openTagRe.lastIndex = 0;
+    const match = openTagRe.exec(lineSlice);
+    if (!match) {
+      outParts.push(text.slice(pos, nextPos));
+      pos = nextPos;
       continue;
     }
 
-    const isAttachedFile = match[2] !== undefined;
+    const matchStart = pos + match.index;
+    const matchEnd = pos + openTagRe.lastIndex;
+    const isAttachedFile = match[1] !== undefined;
     const closeTag = isAttachedFile ? "</attached_file>" : "</file>";
     const closeIdx = findAttachmentCloseTag(text, matchEnd, closeTag);
     if (closeIdx === -1) {
@@ -1462,7 +1491,7 @@ export function parseUserAttachedFiles(text: string): {
     }
 
     outParts.push(text.slice(pos, matchStart));
-    const rawLabel = (isAttachedFile ? match[2] : match[3]) ?? "";
+    const rawLabel = (isAttachedFile ? match[1] : match[2]) ?? "";
     const label = rawLabel.trim();
     const kind: UserAttachedFile["kind"] = isAttachedFile ? "attached_file" : "file";
     const keyPrefix = isAttachedFile ? "a" : "f";

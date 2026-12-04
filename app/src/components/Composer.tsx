@@ -43,6 +43,7 @@ export interface ComposerProps {
     focus: () => void;
     getDraft: () => string;
     setDraft: (value: string) => void;
+    isEmpty: () => boolean;
   }) => void;
 }
 
@@ -164,6 +165,8 @@ export function Composer(props: ComposerProps) {
         textareaRef?.focus();
         queueMicrotask(autoResize);
       },
+      isEmpty: () =>
+        untrack(() => text().length === 0 && attachments().length === 0 && editingQueueId() === null),
     });
   });
 

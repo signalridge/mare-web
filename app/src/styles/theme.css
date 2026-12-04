@@ -2547,6 +2547,7 @@
   padding: 14px 16px;
   border-bottom: 1px solid var(--border);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -2568,8 +2569,18 @@
   text-overflow: clip;
   overflow-wrap: anywhere;
   word-break: break-word;
+  flex-wrap: wrap;
   align-items: flex-start;
   line-height: 1.4;
+}
+
+.dialog-body .session-item-meta {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .dialog-body .sidebar-group-label {
@@ -2602,6 +2613,7 @@
 .dialog-body {
   padding: 14px 16px;
   overflow-y: auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2611,8 +2623,20 @@
   padding: 10px 16px;
   border-top: 1px solid var(--border);
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.dialog-footer .btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  flex-wrap: wrap;
+  text-align: center;
 }
 
 /* Command Palette */
@@ -3021,6 +3045,23 @@
   flex-direction: column;
   gap: 8px;
   padding: 8px 0;
+}
+
+.question-block-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.question-block-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .question-block + .question-block {
@@ -3987,6 +4028,12 @@
   }
   .session-title-btn {
     max-width: 96px;
+  }
+  .dialog-header,
+  .dialog-body,
+  .dialog-footer {
+    padding-left: 12px;
+    padding-right: 12px;
   }
 }
 }

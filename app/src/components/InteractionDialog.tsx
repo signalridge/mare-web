@@ -179,6 +179,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
   const [checkedIndices, setCheckedIndices] = createSignal<number[]>([]);
   const [questionAnswers, setQuestionAnswers] = createSignal<Record<string, QuestionDraft>>({});
   const [elicitValues, setElicitValues] = createSignal<Record<string, unknown>>({});
+  const [elicitTouched, setElicitTouched] = createSignal<Set<string>>(new Set());
   const [elicitError, setElicitError] = createSignal<string | null>(null);
   let lastDialogKey: string | null = null;
   let prevSelectParams: UiSelectParams | null = null;
@@ -190,6 +191,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
     if (!d) {
       lastDialogKey = null;
       prevSelectParams = null;
+      setElicitTouched(new Set<string>());
       setElicitError(null);
       return;
     }
@@ -319,6 +321,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
         }
       }
       setElicitValues(init);
+      setElicitTouched(new Set<string>());
       setElicitError(null);
     }
   });
@@ -587,6 +590,18 @@ export function InteractionDialog(props: InteractionDialogProps) {
         const chosen = Array.isArray(raw)
           ? raw.filter((v) => arrChoices.some((opt) => deepEqual(opt.value, v)))
           : [];
+        const isRequired = req.has(key);
+        const touched = elicitTouched().has(key);
+        const hasDefaultSelection = Array.isArray(prop.default) && prop.default.length > 0;
+        const shouldSubmit =
+          chosen.length > 0 ||
+          isRequired ||
+          (touched &&
+            hasDefaultSelection &&
+            (typeof prop.minItems !== "number" || prop.minItems === 0));
+        if (!shouldSubmit) {
+          continue;
+        }
         if (typeof prop.minItems === "number" && chosen.length < prop.minItems) {
           setElicitError(`"${label}" requires at least ${prop.minItems} item(s).`);
           return;
@@ -595,9 +610,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
           setElicitError(`"${label}" allows at most ${prop.maxItems} item(s).`);
           return;
         }
-        if (chosen.length > 0 || !req.has(key)) {
-          content[key] = chosen;
-        }
+        content[key] = chosen;
       } else if (prop.type === "array" || prop.type === "object") {
         const rawStr = typeof raw === "string" ? raw.trim() : "";
         if (rawStr !== "") {
@@ -1112,11 +1125,18 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       };
                       return (
                         <div class="question-block" data-question-id={key} role="group" aria-labelledby={qTitleId}>
-                          <div class="flex items-center justify-between gap-2">
-                            <strong id={qTitleId} class="text-[14px]">{q.question}</strong>
-                            <div class="flex items-center gap-2 shrink-0">
+                          <div class="question-block-header flex flex-wrap items-start justify-between gap-2">
+                            <strong id={qTitleId} class="text-[14px] min-w-0 flex-1 break-words">
+                              {q.question}
+                            </strong>
+                            <div class="question-block-meta flex flex-wrap items-center gap-2 max-w-full min-w-0">
                               <Show when={q.header}>
-                                <span class="text-[13px] text-muted-foreground font-medium">{q.header}</span>
+                                <span
+                                  data-component="question-header"
+                                  class="text-[13px] text-muted-foreground font-medium break-words min-w-0"
+                                >
+                                  {q.header}
+                                </span>
                               </Show>
                               <Show when={allowSkip}>
                                 <Button
@@ -1399,6 +1419,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                                             : cur.filter(
                                                                 (v) => !deepEqual(v, choice.value),
                                                               );
+                                                          setElicitTouched((prev) => {
+                                                            const nextSet = new Set(prev);
+                                                            nextSet.add(key);
+                                                            return nextSet;
+                                                          });
                                                           setElicitValues((prev) => ({
                                                             ...prev,
                                                             [key]: next,

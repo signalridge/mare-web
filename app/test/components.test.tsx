@@ -2540,7 +2540,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
             message: "Check schema",
             requested_schema: {
               type: "object",
-              required: ["name", "count"],
+              required: ["name", "count", "scopes"],
               properties: {
                 name: { type: "string", minLength: 1, maxLength: 5, pattern: "^(a+)+$" },
                 emoji: { type: "string", maxLength: 1 },
@@ -5977,7 +5977,7 @@ describe("Studio workbench shell & harness layout", () => {
   });
 });
 
-describe("Wave 5+6 UI, focus, theme, and visual fixes (#37, #39, #42, #43)", () => {
+describe("UI interaction, focus, theme, and layout behaviors", () => {
   test("#37: OverlaySurface routes X, Escape, and backdrop close through unified keymap-first close with opening_id target, and lets non-responders close locally", async () => {
     const closeTargets: any[] = [];
     const keymapCalls: any[] = [];
@@ -6355,7 +6355,7 @@ describe("Wave 5+6 UI, focus, theme, and visual fixes (#37, #39, #42, #43)", () 
     setDlg(undefined);
   });
 
-  test("Astra P2 #8: OverlaySurface delayed Esc fallback from session A never closes same-title overlay in session B", async () => {
+  test("OverlaySurface delayed Esc fallback from session A never closes same-title overlay in session B", async () => {
     const closeTargets: any[] = [];
     let resolveKeymap!: (handled: boolean) => void;
     const [activeSid, setActiveSid] = createSignal("s1");
@@ -6404,7 +6404,7 @@ describe("Wave 5+6 UI, focus, theme, and visual fixes (#37, #39, #42, #43)", () 
     setOv(null);
   });
 
-  test("Astra P2 #7 & Should-Fix #3: App prioritizes active-session dialogs/approvals, shows background provenance with Switch to session, preserves readonly on active thread, and reacts to ui.responder_changed", async () => {
+  test("App prioritizes active-session dialogs/approvals, shows background provenance with Switch to session, preserves readonly on active thread, and reacts to ui.responder_changed", async () => {
     const sent: any[] = [];
     let responderBySession: Record<string, boolean> = { s1: true, s2: false };
 
@@ -6582,5 +6582,332 @@ describe("Wave 5+6 UI, focus, theme, and visual fixes (#37, #39, #42, #43)", () 
     } finally {
       store.stop();
     }
+  });
+
+  test("idle Escape forwards interrupt keymap on empty composer while local overlays, busy turns, drawers, search, approvals, and drafts keep precedence", async () => {
+    const sent: any[] = [];
+    let responderMode = true;
+    class IdleEscWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        const reply = (result: unknown) =>
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.list",
+                "session.list_items",
+                "ui.attach",
+                "events.subscribe",
+                "agent.cancel",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-side", session_epoch: "ep-side", name: "Main", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: "s-side",
+            session_epoch: "ep-side",
+            responder: responderMode,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep-side", seq: 1 });
+        } else if (msg.method === "ui.call_keymap") {
+          reply({ handled: true });
+        } else if (msg.method === "agent.cancel") {
+          reply({ removed: [] });
+        } else {
+          reply({ data: [] });
+        }
+      }
+    }
+
+    const ws = new IdleEscWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    try {
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      const textarea = root.querySelector(".composer-textarea") as HTMLTextAreaElement;
+      expect(Boolean(textarea)).toBe(true);
+
+      const interruptCalls = () =>
+        sent.filter((m) => m.method === "ui.call_keymap" && m.params?.action === "interrupt");
+      const dispatchEsc = (target: EventTarget = window) => {
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      };
+
+      // 1. Idle + empty composer + responder + no overlays -> forwards action: "interrupt"
+      dispatchEsc(textarea);
+      await Bun.sleep(10);
+      expect(interruptCalls().length).toBe(1);
+      expect(interruptCalls()[0]?.params).toEqual({ session_id: "s-side", action: "interrupt" });
+
+      // 2. Non-empty composer draft -> does NOT forward idle interrupt
+      textarea.value = "unsent draft";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(5);
+      dispatchEsc(textarea);
+      await Bun.sleep(10);
+      expect(interruptCalls().length).toBe(1);
+      textarea.value = "";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(5);
+
+      // 3. Running turn (busy) -> cancels turn via agent.cancel without forwarding interrupt keymap
+      ws.emitMsg({ jsonrpc: "2.0", method: "event", params: { type: "turn/started", turn_id: "t-1", session_id: "s-side" } });
+      await Bun.sleep(10);
+      expect(store.busy()).toBe(true);
+      dispatchEsc(window);
+      await Bun.sleep(10);
+      expect(sent.some((m) => m.method === "agent.cancel")).toBe(true);
+      expect(interruptCalls().length).toBe(1);
+      ws.emitMsg({ jsonrpc: "2.0", method: "event", params: { type: "turn/completed", turn_id: "t-1", session_id: "s-side" } });
+      await Bun.sleep(10);
+      expect(store.busy()).toBe(false);
+
+      // 4. Local search bar consumes Escape before idle interrupt
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      await Bun.sleep(15);
+      expect(Boolean(root.querySelector('input[aria-label="Search transcript"]'))).toBe(true);
+      dispatchEsc(window);
+      await Bun.sleep(15);
+      expect(root.querySelector('input[aria-label="Search transcript"]')).toBeNull();
+      expect(interruptCalls().length).toBe(1);
+
+      // 5. Local modal overlay consumes Escape without calling idle interrupt
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s-side", title: "Side Modal", open: true, opening_id: "ov-side", node: { type: "text", text: "Hello" } },
+      });
+      await Bun.sleep(15);
+      expect(Boolean(document.body.querySelector('[data-component="overlay-surface"]'))).toBe(true);
+      dispatchEsc(window);
+      await Bun.sleep(15);
+      expect(interruptCalls().length).toBe(1);
+
+      // Dismiss overlay cleanly and close search -> non-composer text input (sidebar search) also blocks idle interrupt
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s-side", title: "Side Modal", open: false, opening_id: "ov-side" },
+      });
+      await Bun.sleep(10);
+      const sidebarSearch = root.querySelector(".sidebar-search") as HTMLInputElement | null;
+      if (sidebarSearch) {
+        dispatchEsc(sidebarSearch);
+        await Bun.sleep(10);
+        expect(interruptCalls().length).toBe(1);
+      }
+
+      // 6. Non-responder mode never forwards ui.call_keymap
+      ws.emitMsg({ jsonrpc: "2.0", method: "ui.responder_changed", params: { session_id: "s-side", responder: false } });
+      await Bun.sleep(10);
+      dispatchEsc(window);
+      await Bun.sleep(10);
+      expect(interruptCalls().length).toBe(1);
+
+      // Restoring responder allows idle Esc interrupt again
+      ws.emitMsg({ jsonrpc: "2.0", method: "ui.responder_changed", params: { session_id: "s-side", responder: true } });
+      await Bun.sleep(10);
+      dispatchEsc(window);
+      await Bun.sleep(10);
+      expect(interruptCalls().length).toBe(2);
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("MCP elicitation omits untouched optional arrays even with minItems >= 1, allows empty [] for required arrays when minItems permits 0, and sends [] when clearing defaults", async () => {
+    const resolvedPayloads: any[] = [];
+    const [dlg, setDlg] = createSignal<any>({
+      kind: "elicitation",
+      rpcId: "elicit-multi-1",
+      params: {
+        server: "docs-mcp",
+        mode: "form",
+        message: "Select filters",
+        requested_schema: {
+          type: "object",
+          required: ["req_zero_min"],
+          properties: {
+            opt_min_one: {
+              type: "array",
+              title: "Optional tags",
+              minItems: 1,
+              items: { type: "string", enum: ["a", "b"] },
+            },
+            opt_with_default: {
+              type: "array",
+              title: "Default tags",
+              default: ["x"],
+              items: { type: "string", enum: ["x", "y"] },
+            },
+            req_zero_min: {
+              type: "array",
+              title: "Required buckets",
+              items: { type: "string", enum: ["one", "two"] },
+            },
+          },
+        },
+      },
+      resolve: (res: unknown) => resolvedPayloads.push(res),
+      reject: () => {},
+    });
+
+    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(null)} />);
+    await Bun.sleep(20);
+
+    // Uncheck the pre-checked default "x" in opt_with_default so it becomes explicitly touched & empty
+    const defaultCheckbox = Array.from(document.body.querySelectorAll('#elicit-opt_with_default input[type="checkbox"]')).find(
+      (el) => (el as HTMLInputElement).checked,
+    ) as HTMLInputElement | undefined;
+    expect(defaultCheckbox).toBeDefined();
+    defaultCheckbox!.checked = false;
+    defaultCheckbox!.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(10);
+
+    const submitBtn = Array.from(document.body.querySelectorAll(".dialog-footer button")).find(
+      (b) => b.textContent?.trim() === "Accept",
+    ) as HTMLButtonElement | undefined;
+    expect(submitBtn).toBeDefined();
+    submitBtn!.click();
+    await Bun.sleep(15);
+
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+    expect(resolvedPayloads.length).toBe(1);
+    expect(resolvedPayloads[0]).toEqual({
+      action: "accept",
+      content: {
+        opt_with_default: [],
+        req_zero_min: [],
+      },
+    });
+    expect("opt_min_one" in resolvedPayloads[0].content).toBe(false);
+
+    // Required array with minItems: 1 still blocks empty submission
+    resolvedPayloads.length = 0;
+    setDlg({
+      kind: "elicitation",
+      rpcId: "elicit-multi-2",
+      params: {
+        server: "docs-mcp",
+        mode: "form",
+        message: "Require at least one",
+        requested_schema: {
+          type: "object",
+          required: ["must_pick"],
+          properties: {
+            must_pick: {
+              type: "array",
+              title: "Must pick",
+              minItems: 1,
+              items: { type: "string", enum: ["one", "two"] },
+            },
+          },
+        },
+      },
+      resolve: (res: unknown) => resolvedPayloads.push(res),
+      reject: () => {},
+    });
+    await Bun.sleep(20);
+    const submitBtn2 = Array.from(document.body.querySelectorAll(".dialog-footer button")).find(
+      (b) => b.textContent?.trim() === "Accept",
+    ) as HTMLButtonElement | undefined;
+    submitBtn2!.click();
+    await Bun.sleep(15);
+    expect(resolvedPayloads.length).toBe(0);
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+      "requires at least 1 item(s)",
+    );
+  });
+
+  test("model picker footer and question header wrap cleanly on narrow 390px viewports", async () => {
+    const [dlg, setDlg] = createSignal<any>({
+      kind: "select",
+      rpcId: "sel-model-narrow",
+      params: {
+        title: "Select model",
+        items: [{ label: "gpt-5", description: "Fast reasoning" }],
+        selected: 0,
+        keys: [
+          { key: "alt+p", label: "parameters" },
+          { key: "shift+enter", label: "this session only" },
+        ],
+      },
+      resolve: () => {},
+      reject: () => {},
+    });
+
+    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(null)} />);
+    await Bun.sleep(20);
+
+    const footerButtons = Array.from(document.body.querySelectorAll(".dialog-footer button")).map((b) =>
+      b.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(footerButtons.length).toBe(4);
+    expect(footerButtons[0]).toBe("Cancel");
+    expect(footerButtons[1]).toContain("parameters");
+    expect(footerButtons[2]).toContain("this session only");
+    expect(footerButtons[3]).toBe("Select");
+
+    setDlg({
+      kind: "questions",
+      rpcId: "q-narrow",
+      params: {
+        title: "Configure deployment",
+        questions: [
+          {
+            id: "env",
+            question: "Which environments should receive this release candidate?",
+            header: "Multi-select · Custom allowed",
+            multi_select: true,
+            allow_skip: true,
+            options: [{ label: "staging", description: "Pre-release validation cluster" }],
+          },
+        ],
+      },
+      resolve: () => {},
+      reject: () => {},
+    });
+    await Bun.sleep(20);
+
+    const headerRow = document.body.querySelector(".question-block-header");
+    const headerMeta = document.body.querySelector(".question-block-meta");
+    const headerHint = document.body.querySelector('[data-component="question-header"]');
+    expect(headerRow?.classList.contains("flex-wrap")).toBe(true);
+    expect(headerMeta?.classList.contains("shrink-0")).toBe(false);
+    expect(headerMeta?.classList.contains("flex-wrap")).toBe(true);
+    expect(headerHint?.classList.contains("break-words")).toBe(true);
+
+    const cssText = await Bun.file(new URL("../src/styles/theme.css", import.meta.url)).text();
+    expect(cssText).toMatch(/\.dialog-footer\s*\{[^}]*flex-wrap:\s*wrap/s);
+    expect(cssText).toMatch(/\.dialog-footer\s+\.btn\s*\{[^}]*white-space:\s*normal/s);
+    expect(cssText).toMatch(/\.question-block-header\s*\{[^}]*flex-wrap:\s*wrap/s);
   });
 });

@@ -174,7 +174,12 @@ export function App(props: AppProps) {
   let sidebarApi: { focusFirst: () => void } | undefined;
   let statusTriggers: { openModel: () => void; openPermission: () => void } | undefined;
   let composerApi:
-    | { focus: () => void; getDraft: () => string; setDraft: (value: string) => void }
+    | {
+        focus: () => void;
+        getDraft: () => string;
+        setDraft: (value: string) => void;
+        isEmpty?: () => boolean;
+      }
     | undefined;
   const [composerApiReady, setComposerApiReady] = createSignal(false);
   let lastSyncedEditorRev = -1;
@@ -779,6 +784,26 @@ export function App(props: AppProps) {
           if (store.busy()) {
             e.preventDefault();
             void store.cancelTurn();
+            return;
+          }
+          const composerEmpty = composerApi?.isEmpty
+            ? composerApi.isEmpty()
+            : !store.editorState()?.text;
+          if (
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            !e.shiftKey &&
+            !e.repeat &&
+            (!inTextInput || Boolean(target?.closest(".composer-textarea"))) &&
+            store.connectionState() === "connected" &&
+            Boolean(store.activeSession()) &&
+            !store.sessionLoading() &&
+            store.uiResponder() &&
+            composerEmpty
+          ) {
+            e.preventDefault();
+            void store.callKeymap({ action: "interrupt" });
           }
         }
       }

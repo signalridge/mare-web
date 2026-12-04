@@ -3668,7 +3668,7 @@ describe("createMareStore baseline + callbacks", () => {
     await dispose;
   });
 
-  test("P1-1 & P2-2: blocks editing bare Core queue/changed entries and path-only images, and reconciles safely with queueSyncGen", async () => {
+  test("blocks editing bare queue/changed entries and path-only images, and reconciles queue sync generations", async () => {
     const sent: any[] = [];
     let listQueueMode: "fail" | "empty_images" | "real_image" = "fail";
     let deferListQueue: (() => void) | null = null;
@@ -3880,7 +3880,7 @@ describe("createMareStore baseline + callbacks", () => {
       await pLocal;
       expect(store.canEditQueuedItem(store.queue()[0])).toBe(true);
 
-      // 4. P2-2: path-only image stub { mime, path } WITHOUT data is never reconstructable; retained bytes beat path-only stubs
+      // 4. Path-only image stub { mime, path } WITHOUT data is never reconstructable; retained bytes beat path-only stubs
       ws.emit({
         jsonrpc: "2.0",
         method: "event",
@@ -3949,7 +3949,7 @@ describe("createMareStore baseline + callbacks", () => {
     await dispose;
   });
 
-  test("P2-1, P2-3, P2-5, P3-1: deleteSession overlap/failure, synchronous hydration under deferred startViewTransition, coherent presentation LRU + failure recovery, and stream.failed budget", async () => {
+  test("handles deleteSession overlap/failure, synchronous hydration under deferred startViewTransition, coherent presentation LRU + failure recovery, and stream.failed budget", async () => {
     const sent: any[] = [];
     let releaseDelete: (() => void) | null = null;
     let rejectDelete = false;
@@ -4135,7 +4135,7 @@ describe("createMareStore baseline + callbacks", () => {
         await Bun.sleep(30);
         expect(store.timeline().some((e) => e.id === "a-init")).toBe(true);
 
-        // 1. P2-1 failure recovery: rejected delete preserves timeline and recovers active session A
+        // 1. Failure recovery: rejected delete preserves timeline and recovers active session A
         rejectDelete = true;
         const failedDel = store.deleteSession("s-a");
         await Bun.sleep(5);
@@ -4146,7 +4146,7 @@ describe("createMareStore baseline + callbacks", () => {
         expect(store.timeline().some((e) => e.id === "a-init")).toBe(true);
         expect(store.toasts().some((t) => /delete denied/i.test(t.text))).toBe(true);
 
-        // 2. P2-1 + P2-3: delete(s-a) overlaps switchSession(s-b) -> s-b wins, and baseline+buffered events commit SYNCHRONOUSLY even if startViewTransition never flushes
+        // 2. delete(s-a) overlaps switchSession(s-b) -> s-b wins, and baseline+buffered events commit SYNCHRONOUSLY even if startViewTransition never flushes
         rejectDelete = false;
         const overlapDel = store.deleteSession("s-a");
         await Bun.sleep(5);
@@ -4165,7 +4165,7 @@ describe("createMareStore baseline + callbacks", () => {
         expect(store.timeline().some((e) => e.kind === "user" && e.text === "Baseline B")).toBe(true);
         expect(deferredVtCallbacks.length).toBe(0);
 
-        // 3. P2-5 coherent LRU & failure retry:
+        // 3. Coherent LRU & failure retry:
         const src = "```mermaid\ngraph TD;\n```";
         // Failed request does NOT poison cache -> retry succeeds
         await store.requestMarkdownPresentation("doc-fail", src);
@@ -4193,7 +4193,7 @@ describe("createMareStore baseline + callbacks", () => {
         await store.requestMarkdownPresentation("doc-1", src);
         expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(afterEvictCount + 1);
 
-        // 4. P3-1: repeated stream.failed is bounded by MAX_RECOVERY_RETRIES (3)
+        // 4. Repeated stream.failed is bounded by MAX_RECOVERY_RETRIES (3)
         const subBeforeStreamFail = sent.filter((m) => m.method === "events.subscribe" && m.params?.session_id === "s-b").length;
         for (let i = 0; i < 4; i++) {
           ws.emit({ jsonrpc: "2.0", method: "stream.failed", params: { error: `drop-${i}` } });
@@ -4213,7 +4213,7 @@ describe("createMareStore baseline + callbacks", () => {
     }
   });
 
-  test("P1-1 Scenarios A & B: updateQueuedInput scopes trust to updated item only and bare queue/changed invalidates stale attachmentsKnown/localReceipts", async () => {
+  test("updateQueuedInput scopes trust to updated item only and bare queue/changed invalidates stale attachmentsKnown/localReceipts", async () => {
     const sent: any[] = [];
     const updatesSent: any[] = [];
     let listQueueMode:
@@ -4594,11 +4594,11 @@ describe("createMareStore baseline + callbacks", () => {
     await dispose;
   });
 
-  test("P1-1 delta2: targetIds short-circuits siblings with display prev.images across updateQueuedInput and recordLocalQueueReceipt, and update_queued authoritativeIds invalidates stale local receipts", async () => {
+  test("targetIds short-circuits siblings with display prev.images across updateQueuedInput and recordLocalQueueReceipt, and update_queued authoritativeIds invalidates stale local receipts", async () => {
     let failListQueue = false;
     let promptSeq = 0;
 
-    class Delta2Ws {
+    class QueueWs {
       static OPEN = 1;
       readyState = 1;
       private listeners: MockListenerMap = new Map();
@@ -4702,9 +4702,9 @@ describe("createMareStore baseline + callbacks", () => {
       }
     }
 
-    let ws!: Delta2Ws;
+    let ws!: QueueWs;
     const dispose = createRoot(async (cleanup) => {
-      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new Delta2Ws()) });
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new QueueWs()) });
       store.start();
       await Bun.sleep(0);
       ws.open();
@@ -5472,8 +5472,8 @@ describe("createMareStore baseline + callbacks", () => {
   });
 });
 
-describe("Wave 5+6 store fixes (#37-#42)", () => {
-  class WaveWs implements WebSocketLike {
+describe("session switching, close-if-unused, overlays, and queued-turn fixes (#37-#42)", () => {
+  class SessionMockWs implements WebSocketLike {
     readyState = 1;
     sent: any[] = [];
     private listeners: MockListenerMap = new Map();
@@ -5503,7 +5503,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
   }
 
   test("#37: closeOverlay sends ui.close_overlay with opening_id/title, filters stale open:false, and non-responder viewer dismisses locally", async () => {
-    const ws = new WaveWs();
+    const ws = new SessionMockWs();
     let responderMode = true;
     let snapshotOverlays: any[] = [];
     const store = createMareStore({
@@ -5651,7 +5651,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
   });
 
   test("#38: failed ui.attach on s2 scopes callback cleanup strictly to s2 and preserves s1 open approval & callbacks", async () => {
-    const ws = new WaveWs();
+    const ws = new SessionMockWs();
     const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
     let s1CustomAborted = false;
     let s2CustomAborted = false;
@@ -5751,7 +5751,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
   });
 
   test("#39, #40, #41, #42: coalesces createSession, blocks in-flight prompt/rename bleed, handles /new & /clear, closes idle sessions, deletes unsaved & sanitizes lock errors, suppresses duplicate slash JSON toasts, and persists per-tab sessionStorage", async () => {
-    const ws = new WaveWs();
+    const ws = new SessionMockWs();
     let releaseCreate: (() => void) | null = null;
     let createSeq = 0;
     let sessionDeleteMode: "ok" | "missing_unsaved" | "locked_path" = "ok";
@@ -5785,6 +5785,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
                 "commands.run",
                 "events.subscribe",
                 "ui.attach",
+                "ui.close_overlay",
               ],
               callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
             },
@@ -5955,7 +5956,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       // #42 / mare#782: Reload with persisted sessionStorage selects this tab's session over init.session
       sessionStorage.setItem("mare:web:tab-session-id", "s-other");
       store.stop();
-      const ws2 = new WaveWs();
+      const ws2 = new SessionMockWs();
       ws2.onSend = (msg, emit) => {
         if (!msg.method) return;
         const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
@@ -5996,8 +5997,8 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     }
   });
 
-  test("Astra P1 #4: closeSessionIfUnused & deleteSession use if_unused:true, skip unvisited loaded sessions, and abort on closed:false", async () => {
-    const ws = new WaveWs();
+  test("closeSessionIfUnused & deleteSession use atomic if_unused:true when ui.close_overlay is supported, close orphaned loaded sessions on delete, and abort on closed:false", async () => {
+    const ws = new SessionMockWs();
     const closeResponses = new Map<string, unknown>();
     let deleteErrFor: string | null = null;
     const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
@@ -6017,6 +6018,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
                 "session.list",
                 "events.subscribe",
                 "ui.attach",
+                "ui.close_overlay",
               ],
               callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
             },
@@ -6084,15 +6086,34 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       const closeVisitedReq = ws.sent.find((m) => m.method === "session.close" && m.params?.session_id === "s-visited");
       expect(closeVisitedReq?.params?.if_unused).toBe(true);
 
-      // 3. Delete s-foreign-loaded (targetSummary.loaded === true, never active/visited by this tab):
-      // NEVER calls session.close, calls session.delete directly, and surfaces busy/locked server error.
-      deleteErrFor = "s-foreign-loaded";
-      const closesBeforeForeign = ws.sent.filter((m) => m.method === "session.close").length;
+      // 3. Delete s-foreign-loaded (targetSummary.loaded === true, orphaned from another closed tab):
+      // when ui.close_overlay is supported, attempts session.close({ if_unused: true }) first;
+      // if in_use, aborts delete and surfaces human-readable reason; if closed: true, deletes cleanly.
+      closeResponses.set("s-foreign-loaded", { closed: false, reason: "in_use" });
       await store.deleteSession("s-foreign-loaded");
       await Bun.sleep(15);
-      expect(ws.sent.filter((m) => m.method === "session.close").length).toBe(closesBeforeForeign);
+      expect(
+        ws.sent.some(
+          (m) =>
+            m.method === "session.close" &&
+            m.params?.session_id === "s-foreign-loaded" &&
+            m.params?.if_unused === true,
+        ),
+      ).toBe(true);
+      expect(ws.sent.some((m) => m.method === "session.delete" && m.params?.session_id === "s-foreign-loaded")).toBe(false);
+      expect(
+        store
+          .toasts()
+          .some((t) => t.level === "error" && t.text === "Session is in use by another tab, client, or active task."),
+      ).toBe(true);
+
+      // Now simulate orphaned loaded session (not held by any active client): close succeeds and session.delete runs
+      closeResponses.set("s-foreign-loaded", { closed: true });
+      deleteErrFor = null;
+      await store.deleteSession("s-foreign-loaded");
+      await Bun.sleep(15);
       expect(ws.sent.some((m) => m.method === "session.delete" && m.params?.session_id === "s-foreign-loaded")).toBe(true);
-      expect(store.toasts().some((t) => t.level === "error" && /another tab or client/i.test(t.text))).toBe(true);
+      expect(store.sessions().some((s) => s.session_id === "s-foreign-loaded")).toBe(false);
 
       // 4. Delete active s-init while session.close returns { closed: false, reason: "background_jobs" }:
       // sends if_unused:true, aborts session.delete, keeps s-init active, and shows "Session is in use..." error toast.
@@ -6104,13 +6125,18 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       expect(store.toasts().some((t) => t.level === "error" && /^Session is in use/i.test(t.text))).toBe(true);
 
       // 5. Delete active s-init while session.close returns { closed: false, reason: "in_use" }:
-      // aborts session.delete and shows "Session is in use (in_use)." error toast.
+      // aborts session.delete and shows friendly in-use error toast (never raw "in_use").
       closeResponses.set("s-init", { closed: false, reason: "in_use" });
       await store.deleteSession("s-init");
       await Bun.sleep(20);
       expect(ws.sent.some((m) => m.method === "session.delete" && m.params?.session_id === "s-init")).toBe(false);
       expect(store.activeSession()?.session_id).toBe("s-init");
-      expect(store.toasts().some((t) => t.level === "error" && /Session is in use \(in_use\)/i.test(t.text))).toBe(true);
+      expect(
+        store
+          .toasts()
+          .some((t) => t.level === "error" && t.text === "Session is in use by another tab, client, or active task."),
+      ).toBe(true);
+      expect(store.toasts().some((t) => /\(in_use\)/i.test(t.text))).toBe(false);
 
       // 6. Delete visited s-visited while session.close returns { closed: false } without a reason
       // (already-unloaded saved thread): proceeds to session.delete and removes s-visited from sessions().
@@ -6124,8 +6150,8 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     }
   });
 
-  test("Astra P2 #7 & #8: handles ui.responder_changed, session-scoped overlayMatchesTarget, and ov-{incarnation}-{seq} dismissals", async () => {
-    const ws = new WaveWs();
+  test("handles ui.responder_changed, session-scoped overlayMatchesTarget, and per-incarnation overlay dismissals", async () => {
+    const ws = new SessionMockWs();
     let snapshotOverlays: any[] = [];
     const store = createMareStore({
       url: "ws://localhost/rpc",
@@ -6169,7 +6195,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       ws.open();
       await Bun.sleep(35);
 
-      // P2 #7: ui.responder_changed updates active session's uiResponder in real time and ignores other sessions
+      // ui.responder_changed updates active session's uiResponder in real time and ignores other sessions
       expect(store.uiResponder()).toBe(true);
       ws.emit({ jsonrpc: "2.0", method: "ui.responder_changed", params: { session_id: "s2", responder: false } });
       await Bun.sleep(5);
@@ -6178,7 +6204,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       await Bun.sleep(5);
       expect(store.uiResponder()).toBe(false);
 
-      // P2 #8: session-scoped closeOverlay never clears a same-title overlay in s2
+      // session-scoped closeOverlay never clears a same-title overlay in s2
       ws.emit({
         jsonrpc: "2.0",
         method: "ui.overlay",
@@ -6216,7 +6242,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       snapshotOverlays = [
         { session_id: "s1", title: "Help", open: true, opening_id: "ov-inc1-1", node: "Old inc" },
       ];
-      const wsReload = new WaveWs();
+      const wsReload = new SessionMockWs();
       wsReload.onSend = ws.onSend;
       const storeReload = createMareStore({
         url: "ws://localhost/rpc",
@@ -6260,8 +6286,8 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     }
   });
 
-  test("Astra Should-Fix #1 & #2: busy /new & /clear require observed turnId, verify agent.cancel ack, and abort on error/mismatch; fast switch-back awaits inflight session.close", async () => {
-    const ws = new WaveWs();
+  test("busy /new & /clear require observed turnId, verify agent.cancel ack, and abort on error/mismatch; fast switch-back awaits inflight session.close", async () => {
+    const ws = new SessionMockWs();
     let cancelMode: "reject" | "empty" | "unmatched" | "cancelled_false" | "wrong_turn" | "ack" = "reject";
     let releaseCloseS1: (() => void) | null = null;
     const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
@@ -6281,6 +6307,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
                 "agent.cancel",
                 "events.subscribe",
                 "ui.attach",
+                "ui.close_overlay",
               ],
               callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
             },
@@ -6394,7 +6421,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
       expect(ws.sent.filter((m) => m.method === "agent.cancel").length).toBe(6);
       expect(store.activeSession()?.session_id).toBe("s-fresh");
 
-      // Should-Fix #2: fast session switch-back awaits inflight session.close before dispatching session.load
+      // Fast session switch-back awaits inflight session.close before dispatching session.load
       await store.switchSession("s1");
       await Bun.sleep(20);
       // Now switch s1 -> s2 (idle), which starts inflight session.close for s1
@@ -6422,7 +6449,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     }
   });
 
-  test("Astra Should-Fix #8: parseUserAttachedFiles extracts attachments containing fenced code blocks while preserving standalone top-level fences", () => {
+  test("parseUserAttachedFiles extracts attachments containing fenced code blocks while preserving standalone top-level fences", () => {
     const input = [
       "Please inspect",
       '<attached_file name="README.md">',
@@ -6461,7 +6488,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsed.displayText).not.toContain('{"ok": true}');
   });
 
-  test("Astra Orig Should-Fix #8: parseUserAttachedFiles keeps fenced closing tags inside attached files inside a single chip", () => {
+  test("parseUserAttachedFiles keeps fenced closing tags inside attached files inside a single chip", () => {
     const input = [
       "Summarize this guide",
       '<attached_file name="attachment-guide.md">',
@@ -6504,8 +6531,8 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsed.displayText).not.toContain("</file>");
   });
 
-  test("Astra Orig Should-Fix #1: busy /new rejects { cancelled: true } without turn_id and aborts if switchSession occurs while agent.cancel is awaiting", async () => {
-    const ws = new WaveWs();
+  test("busy /new rejects { cancelled: true } without turn_id and aborts if switchSession occurs while agent.cancel is awaiting", async () => {
+    const ws = new SessionMockWs();
     let releaseCancel: ((result: unknown) => void) | null = null;
     let deferCancel = false;
     const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
@@ -6525,6 +6552,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
                 "agent.cancel",
                 "events.subscribe",
                 "ui.attach",
+                "ui.close_overlay",
               ],
               callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
             },
@@ -6601,7 +6629,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     }
   });
 
-  test("Astra Orig Should-Fix #8: unclosed fence with literal closing tag inside attachment 1 does not swallow attachment 2", () => {
+  test("unclosed fence with literal closing tag inside attachment 1 does not swallow attachment 2", () => {
     const input = [
       '<attached_file name="first.md">',
       "```markdown",
@@ -6647,7 +6675,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsedBalanced.displayText).toBe("question");
   });
 
-  test("Wave 10 #8a: unclosed fence in <attached_file> followed by <file> containing fenced </attached_file> emits two chips", () => {
+  test("unclosed fence in <attached_file> followed by <file> containing fenced </attached_file> emits two chips", () => {
     const input = [
       '<attached_file name="first.md">',
       "```markdown",
@@ -6674,7 +6702,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsed.displayText).not.toContain("Still inside first.md");
   });
 
-  test("Wave 10 #8b: balanced fence with unmatched </attached_file> followed by same-tag <attached_file name=\"example\"> stays a single chip", () => {
+  test("balanced fence with unmatched </attached_file> followed by same-tag <attached_file name=\"example\"> stays a single chip", () => {
     const input = [
       "question",
       '<attached_file name="README.md">',
@@ -6709,7 +6737,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsedNested.displayText).toBe("question");
   });
 
-  test("Wave 10 #8c: balanced fence with <file> tag after unmatched close tag preserves single outer attachment", () => {
+  test("balanced fence with <file> tag after unmatched close tag preserves single outer attachment", () => {
     const attachedWithInnerFile = [
       "summary",
       '<attached_file name="notes.md">',
@@ -6740,7 +6768,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsedFile.displayText).toBe("summary");
   });
 
-  test("Wave 10 #8d: unclosed fence in <attached_file> followed by same-tag <attached_file> with fenced XML emits two chips", () => {
+  test("unclosed fence in <attached_file> followed by same-tag <attached_file> with fenced XML emits two chips", () => {
     const input = [
       '<attached_file name="first.md">',
       "```markdown",
@@ -6772,7 +6800,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsed.displayText).not.toContain("Still inside first.md");
   });
 
-  test("Wave 11 #8: unclosed fence in <attached_file> followed by same-tag <attached_file> with bare opening fence emits two chips", () => {
+  test("unclosed fence in <attached_file> followed by same-tag <attached_file> with bare opening fence emits two chips", () => {
     const input = [
       '<attached_file name="first.md">',
       "```markdown",
@@ -6901,7 +6929,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsedTilde.displayText).not.toContain("</attached_file>");
   });
 
-  test("Wave 11 #8b: balanced fence with same-tag <attached_file name=\"example\"> still emits single chip even when followed by another attachment with unclosed info fence", () => {
+  test("balanced fence with same-tag <attached_file name=\"example\"> still emits single chip even when followed by another attachment with unclosed info fence", () => {
     const singleBalanced = [
       "question",
       '<attached_file name="README.md">',
@@ -6938,7 +6966,7 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsedTwo.displayText).toBe("question");
   });
 
-  test("Wave 12 #8: balanced attachment with inner same-tag example ignores backtick fences inside trailing tilde blocks", () => {
+  test("balanced attachment with inner same-tag example ignores backtick fences inside trailing tilde blocks", () => {
     const bareTildeTrailing = [
       '<attached_file name="README.md">',
       "```xml",
@@ -6989,6 +7017,468 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     const parsedTildeOuter = parseUserAttachedFiles(trailingBacktickInsideTildeOuter);
     expect(parsedTildeOuter.files).toEqual([{ label: "README.md", kind: "attached_file" }]);
     expect(parsedTildeOuter.displayText).toBe(["trailing", "```", "~~~", "```"].join("\n"));
+  });
+
+  test("parseUserAttachedFiles uses line-based top-level fence rules for tildes, inline triple backticks, and closing fences", () => {
+    // 1. Tilde fence at top level protects <file>/<attached_file> samples while extracting trailing real attachments
+    const tildeSample = [
+      "~~~xml",
+      '<file path="fake.ts">ignore</file>',
+      '<attached_file name="fake.md">ignore</attached_file>',
+      "~~~",
+      "",
+      '<attached_file name="real.txt">ok</attached_file>',
+      "actual request",
+    ].join("\n");
+    const parsedTilde = parseUserAttachedFiles(tildeSample);
+    expect(parsedTilde.files).toEqual([{ label: "real.txt", kind: "attached_file" }]);
+    expect(parsedTilde.displayText).toContain("~~~xml");
+    expect(parsedTilde.displayText).toContain('<file path="fake.ts">ignore</file>');
+    expect(parsedTilde.displayText).toContain("actual request");
+
+    // 2. Inline triple backticks mid-line do not start or close top-level fenced code blocks
+    const inlineAndNested = [
+      "Check ```inline``` then ```unclosed-inline and read:",
+      "```markdown",
+      "Inside block with inline ``` backticks mid-line",
+      '<file path="nested.ts">inside fence</file>',
+      "```",
+      '<file path="outside.ts">real file</file>',
+      "done",
+    ].join("\n");
+    const parsedInline = parseUserAttachedFiles(inlineAndNested);
+    expect(parsedInline.files).toEqual([{ label: "outside.ts", kind: "file" }]);
+    expect(parsedInline.displayText).toContain("Check ```inline```");
+    expect(parsedInline.displayText).toContain('<file path="nested.ts">inside fence</file>');
+    expect(parsedInline.displayText).toContain("done");
+  });
+
+  test("gates if_unused:true and foreign loaded close on ui.close_overlay capability", async () => {
+    const ws = new SessionMockWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    try {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.0.2" },
+            capabilities: {
+              // Older Core v1.0.x advertises session.close without ui.close_overlay
+              methods: [
+                "session.create",
+                "session.load",
+                "session.close",
+                "session.delete",
+                "session.list",
+                "events.subscribe",
+                "ui.attach",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-init", session_epoch: "ep-init", name: "Init", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [
+              { session_id: "s-init", name: "Init", cwd: "/repo", loaded: true, leaf_entry_id: "l1" },
+              { session_id: "s-other", name: "Other", cwd: "/repo", loaded: true, leaf_entry_id: "l2" },
+              { session_id: "s-next", name: "Next", cwd: "/repo", loaded: false, leaf_entry_id: "l3" },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.create") {
+          reply({ session_id: "s-new", session_epoch: "ep-new", cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.close") {
+          reply({ session_id: msg.params.session_id, closed: true });
+        } else if (msg.method === "session.delete") {
+          reply({ ok: true });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: `ep-${msg.params.session_id}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id ?? "init"}`, seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // Switching away without ui.close_overlay skips closeSessionIfUnused and never sends if_unused:true
+      await store.switchSession("s-next");
+      await Bun.sleep(20);
+      expect(ws.sent.some((m) => m.method === "session.close")).toBe(false);
+
+      // Deleting inactive loaded s-other without ui.close_overlay avoids cross-tab session.close
+      await store.deleteSession("s-other");
+      await Bun.sleep(20);
+      expect(ws.sent.some((m) => m.method === "session.close")).toBe(false);
+      expect(ws.sent.some((m) => m.method === "session.delete" && m.params?.session_id === "s-other")).toBe(true);
+
+      // Deleting currently active s-next calls session.close WITHOUT unsupported if_unused:true
+      await store.deleteSession("s-next");
+      await Bun.sleep(20);
+      const activeClose = ws.sent.find((m) => m.method === "session.close" && m.params?.session_id === "s-next");
+      expect(activeClose).toBeDefined();
+      expect(activeClose?.params?.if_unused).toBeUndefined();
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("switchSession, createSession, and forkSession detach ui.detach and reset subscription even when another tab holds the outgoing session", async () => {
+    const ws = new SessionMockWs();
+    let createSeq = 0;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+      persistTabSession: true,
+    });
+    try {
+      localStorage.setItem(
+        "mare:web:active-tabs",
+        JSON.stringify({ "other-tab": { sessionId: "s1", updatedAt: Date.now() } }),
+      );
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.create",
+                "session.load",
+                "session.fork",
+                "session.close",
+                "session.list",
+                "session.list_items",
+                "events.subscribe",
+                "ui.attach",
+                "ui.detach",
+                "ui.close_overlay",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep-s1", name: "Shared One", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.create") {
+          createSeq += 1;
+          const sid = `s-created-${createSeq}`;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.fork") {
+          reply({ session_id: "s-forked", session_epoch: "ep-forked", cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [
+              { session_id: "s1", name: "Shared One", cwd: "/repo", loaded: true },
+              { session_id: "s2", name: "Two", cwd: "/repo", loaded: false },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "session.list_items") {
+          const sid = msg.params.session_id;
+          reply({
+            data:
+              sid === "s-created-1"
+                ? [
+                    { item_id: "u1", entry_id: "u1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "first" }] } },
+                    { item_id: "a1", entry_id: "a1", type: "assistant_message", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] } },
+                    { item_id: "u2", entry_id: "u2", type: "user_message", message: { role: "user", content: [{ type: "text", text: "edit me" }] } },
+                  ]
+                : [],
+            has_more: false,
+          });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: `ep-${msg.params.session_id}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "ui.detach") {
+          reply({ ok: true });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id ?? "all"}`, seq: 1 });
+        } else if (msg.method === "session.close") {
+          reply({ closed: true });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // 1. Switch from s1 (held by another tab) -> s2: skips session.close on s1, STILL sends ui.detach + scope:"all" before subscribing to s2
+      await store.switchSession("s2");
+      await Bun.sleep(25);
+      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s1")).toBe(false);
+      const detachS1Idx = ws.sent.findIndex((m) => m.method === "ui.detach" && m.params?.session_id === "s1");
+      const resetSubIdx = ws.sent.findIndex(
+        (m, idx) => idx > detachS1Idx - 5 && m.method === "events.subscribe" && m.params?.scope === "all",
+      );
+      const attachS2Idx = ws.sent.findIndex((m) => m.method === "ui.attach" && m.params?.session_id === "s2");
+      expect(detachS1Idx).toBeGreaterThan(-1);
+      expect(resetSubIdx).toBeGreaterThan(-1);
+      expect(attachS2Idx).toBeGreaterThan(detachS1Idx);
+      expect(attachS2Idx).toBeGreaterThan(resetSubIdx);
+
+      // 2. createSession from s2 detaches s2 and resets subscription
+      localStorage.setItem(
+        "mare:web:active-tabs",
+        JSON.stringify({ "other-tab": { sessionId: "s2", updatedAt: Date.now() } }),
+      );
+      await store.createSession();
+      await Bun.sleep(25);
+      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s2")).toBe(false);
+      expect(ws.sent.some((m) => m.method === "ui.detach" && m.params?.session_id === "s2")).toBe(true);
+
+      // 3. forkSession from s-created-1 detaches s-created-1 even if held by another tab
+      localStorage.setItem(
+        "mare:web:active-tabs",
+        JSON.stringify({ "other-tab": { sessionId: "s-created-1", updatedAt: Date.now() } }),
+      );
+      await store.forkSession("s-created-1", "u2");
+      await Bun.sleep(25);
+      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s-created-1")).toBe(false);
+      expect(ws.sent.some((m) => m.method === "ui.detach" && m.params?.session_id === "s-created-1")).toBe(true);
+    } finally {
+      store.stop();
+      localStorage.clear();
+    }
+  });
+
+  test("/resume disambiguates exact IDs, paginates prefix/name matches, and warns on ambiguous matches", async () => {
+    const ws = new SessionMockWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    try {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: ["session.list", "session.load", "events.subscribe", "ui.attach"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-start", session_epoch: "ep-start", name: "Start", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          if (!msg.params?.cursor) {
+            reply({
+              data: [
+                { session_id: "s-start", name: "Start", cwd: "/repo", loaded: true },
+                { session_id: "feat-111", name: "Release Prep", cwd: "/repo", loaded: false },
+                { session_id: "s-dup-1", name: "Sprint Planning", cwd: "/repo", loaded: false },
+                { session_id: "alpha", name: "AlphaExact", cwd: "/repo", loaded: false },
+                { session_id: "alpha-sub", name: "AlphaSub", cwd: "/repo", loaded: false },
+              ],
+              next_cursor: "page-2",
+            });
+          } else {
+            reply({
+              data: [
+                { session_id: "s-dup-2", name: "sprint planning", cwd: "/repo", loaded: false },
+                { session_id: "s-unique-p2", name: "Paginated Target", cwd: "/repo", loaded: false },
+              ],
+              next_cursor: null,
+            });
+          }
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: `ep-${msg.params.session_id}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id ?? "start"}`, seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      // 1. Exact session_id match takes strict precedence over sibling prefix ("alpha" vs "alpha-sub")
+      await store.sendPrompt("/resume alpha");
+      await Bun.sleep(25);
+      expect(store.activeSession()?.session_id).toBe("alpha");
+
+      // 2. Ambiguous case-insensitive name across paginated pages warns instead of switching silently
+      await store.sendPrompt("/resume Sprint Planning");
+      await Bun.sleep(30);
+      expect(store.activeSession()?.session_id).toBe("alpha");
+      expect(store.toasts().some((t) => t.level === "warning" && /ambiguous session match/i.test(t.text))).toBe(true);
+
+      // 3. Ambiguous ID prefix warns without switching
+      await store.sendPrompt("/resume s-dup-");
+      await Bun.sleep(20);
+      expect(store.activeSession()?.session_id).toBe("alpha");
+
+      // 4. Unambiguous name match on page 2 resolves and switches cleanly
+      await store.sendPrompt("/resume paginated target");
+      await Bun.sleep(30);
+      expect(store.activeSession()?.session_id).toBe("s-unique-p2");
+
+      // 5. Unknown target warns cleanly
+      await store.sendPrompt("/resume nonexistent-session");
+      await Bun.sleep(20);
+      expect(store.toasts().some((t) => t.level === "warning" && /no session matches/i.test(t.text))).toBe(true);
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("/fork captures the forked user prompt without attachment markup and restores it into editorState, while /schedule list formats structured items cleanly", async () => {
+    const ws = new SessionMockWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    let activeSid = "s-main";
+    try {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.list",
+                "session.list_items",
+                "session.fork",
+                "commands.run",
+                "events.subscribe",
+                "ui.attach",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-main", session_epoch: "ep-main", name: "Main", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          reply({ data: [{ session_id: activeSid, name: "Main", cwd: "/repo", loaded: true }], next_cursor: null });
+        } else if (msg.method === "session.list_items") {
+          if (msg.params.session_id === "s-main") {
+            reply({
+              data: [
+                { item_id: "u1", entry_id: "u1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Hello" }] } },
+                { item_id: "a1", entry_id: "a1", type: "assistant_message", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Hi!" }] } },
+                {
+                  item_id: "u2",
+                  entry_id: "u2",
+                  type: "user_message",
+                  message: {
+                    role: "user",
+                    content: [
+                      {
+                        type: "text",
+                        text: '<attached_file name="notes.md">\nhello\n</attached_file>\nRefactor scheduler prompt cleanly',
+                      },
+                    ],
+                  },
+                },
+              ],
+              has_more: false,
+            });
+          } else {
+            reply({
+              data: [
+                { item_id: "u1", entry_id: "u1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Hello" }] } },
+                { item_id: "a1", entry_id: "a1", type: "assistant_message", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Hi!" }] } },
+              ],
+              has_more: false,
+            });
+          }
+        } else if (msg.method === "session.fork") {
+          activeSid = "s-forked";
+          reply({ session_id: "s-forked", session_epoch: "ep-forked", name: "Forked", cwd: "/repo", loaded: true });
+        } else if (msg.method === "commands.run") {
+          if (msg.params.line === "/schedule list") {
+            reply({
+              result: {
+                items: [
+                  { id: "sch-1", name: "Daily standup", cron: "0 9 * * *", enabled: true },
+                  { id: "sch-2", prompt: "Nightly check", schedule: "0 2 * * *", paused: true },
+                ],
+              },
+            });
+          } else {
+            reply({ result: { items: [] } });
+          }
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: `ep-${msg.params.session_id}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id ?? "main"}`, seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+
+      // 1. /schedule list formats structured items as human-readable text without raw JSON
+      await store.sendPrompt("/schedule list");
+      await Bun.sleep(15);
+      const schedToast = store.toasts().find((t) => t.text.includes("Daily standup"));
+      expect(schedToast).toBeDefined();
+      expect(schedToast?.text).toContain("0 9 * * *");
+      expect(schedToast?.text).toContain("Nightly check");
+      expect(schedToast?.text).toContain("paused");
+      expect(schedToast?.text).not.toContain('"items"');
+
+      // Empty structured list prints friendly "No items."
+      await store.sendPrompt("/schedule empty");
+      await Bun.sleep(15);
+      expect(store.toasts().some((t) => t.text === "No items.")).toBe(true);
+
+      // 2. /fork restores the editable prompt text (without <attached_file> block) into editorState
+      await store.sendPrompt("/fork");
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-forked");
+      expect(store.editorState()?.text).toBe("Refactor scheduler prompt cleanly");
+      expect((store.editorState()?.revision ?? 0) >= 1).toBe(true);
+    } finally {
+      store.stop();
+    }
   });
 });
 

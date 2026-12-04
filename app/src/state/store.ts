@@ -88,6 +88,7 @@ import {
   buildTimelineFromSessionItems,
   findLastForkableUserEntry,
   mergeActiveItemsIntoTimeline,
+  parseUserAttachedFiles,
   type TimelineEntry,
 } from "./timeline";
 
@@ -229,6 +230,8 @@ function formatSessionInUseReason(reason?: string | null): string {
     return "Session is in use by another tab, client, or active task.";
   }
   switch (cleaned) {
+    case "in_use":
+      return "Session is in use by another tab, client, or active task.";
     case "other_attachments":
     case "attached":
       return "Session is in use in another tab or client.";
@@ -263,6 +266,71 @@ function formatSessionDeleteError(err: unknown): string {
     .replace(/:\s*(?:\/|[A-Za-z]:[\\/])\S+/g, "");
 }
 
+function formatSlashCommandItem(item: unknown): string | null {
+  if (typeof item === "string") {
+    return nonEmptyStr(item);
+  }
+  if (typeof item === "number" || typeof item === "boolean") {
+    return String(item);
+  }
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    return null;
+  }
+  const rec = item as Record<string, unknown>;
+  const primary =
+    nonEmptyStr(rec.title) ??
+    nonEmptyStr(rec.name) ??
+    nonEmptyStr(rec.label) ??
+    nonEmptyStr(rec.prompt) ??
+    nonEmptyStr(rec.command) ??
+    nonEmptyStr(rec.description) ??
+    nonEmptyStr(rec.text) ??
+    nonEmptyStr(rec.message) ??
+    nonEmptyStr(rec.id) ??
+    nonEmptyStr(rec.key);
+  const scheduleExpr =
+    nonEmptyStr(rec.cron) ??
+    nonEmptyStr(rec.schedule) ??
+    nonEmptyStr(rec.rrule) ??
+    nonEmptyStr(rec.interval) ??
+    nonEmptyStr(rec.when) ??
+    nonEmptyStr(rec.at);
+  const stateTag =
+    rec.paused === true
+      ? "paused"
+      : rec.enabled === false || rec.active === false
+        ? "disabled"
+        : nonEmptyStr(rec.status);
+  const nextRun = nonEmptyStr(rec.next_run) ?? nonEmptyStr(rec.nextRun);
+  const meta: string[] = [];
+  if (scheduleExpr && scheduleExpr !== primary) meta.push(scheduleExpr);
+  if (stateTag && stateTag !== primary) meta.push(stateTag);
+  if (nextRun && nextRun !== primary) meta.push(`next: ${nextRun}`);
+  const idTag = nonEmptyStr(rec.id);
+  if (primary) {
+    const prefix = idTag && idTag !== primary ? `[${idTag}] ` : "";
+    return meta.length > 0 ? `${prefix}${primary} (${meta.join(", ")})` : `${prefix}${primary}`;
+  }
+  const pairs = Object.entries(rec)
+    .filter(
+      ([, val]) => typeof val === "string" || typeof val === "number" || typeof val === "boolean",
+    )
+    .map(([k, val]) => `${k}: ${String(val)}`);
+  return pairs.length > 0 ? pairs.join(", ") : null;
+}
+
+function formatSlashCommandList(items: unknown[], heading?: string | null): string | null {
+  if (items.length === 0) {
+    return heading ? `${heading}: None` : "No items.";
+  }
+  const lines = items
+    .map((entry) => formatSlashCommandItem(entry))
+    .filter((line): line is string => Boolean(line));
+  if (lines.length === 0) return heading ?? null;
+  const body = lines.map((line) => `• ${line}`).join("\n");
+  return heading ? `${heading}\n${body}` : body;
+}
+
 function extractSlashCommandMessage(
   result: unknown,
 ): { text: string; level: ToastNotice["level"] } | null {
@@ -270,23 +338,70 @@ function extractSlashCommandMessage(
     const trimmed = result.trim();
     return trimmed ? { text: trimmed, level: "info" } : null;
   }
-  if (!result || typeof result !== "object" || Array.isArray(result)) {
+  if (Array.isArray(result)) {
+    const formatted = formatSlashCommandList(result);
+    return formatted ? { text: formatted, level: "info" } : null;
+  }
+  if (!result || typeof result !== "object") {
     return null;
   }
   const obj = result as Record<string, unknown>;
-  const msg =
-    nonEmptyStr(obj.error) ??
-    nonEmptyStr(obj.message) ??
-    nonEmptyStr(obj.summary) ??
-    nonEmptyStr(obj.reason);
-  if (!msg) return null;
   const level: ToastNotice["level"] =
     obj.ok === false || obj.status === "error" || nonEmptyStr(obj.error)
       ? "error"
       : obj.status === "rejected" || obj.status === "skipped" || nonEmptyStr(obj.reason)
         ? "warning"
         : "info";
-  return { text: msg, level };
+  const directMsg =
+    nonEmptyStr(obj.error) ??
+    nonEmptyStr(obj.message) ??
+    nonEmptyStr(obj.summary) ??
+    nonEmptyStr(obj.reason);
+  const heading = directMsg ?? nonEmptyStr(obj.title) ?? nonEmptyStr(obj.label);
+  const listValue =
+    Array.isArray(obj.items)
+      ? obj.items
+      : Array.isArray(obj.schedules)
+        ? obj.schedules
+        : Array.isArray(obj.tasks)
+          ? obj.tasks
+          : Array.isArray(obj.jobs)
+            ? obj.jobs
+            : Array.isArray(obj.entries)
+              ? obj.entries
+              : Array.isArray(obj.data)
+                ? obj.data
+                : null;
+  if (listValue) {
+    if (listValue.length === 0 && directMsg) {
+      return { text: directMsg, level };
+    }
+    const formattedList = formatSlashCommandList(listValue, heading);
+    if (formattedList) {
+      return { text: formattedList, level };
+    }
+  }
+  if (directMsg) {
+    return { text: directMsg, level };
+  }
+  const hasDescriptiveKeys = Boolean(
+    nonEmptyStr(obj.title) ??
+      nonEmptyStr(obj.name) ??
+      nonEmptyStr(obj.label) ??
+      nonEmptyStr(obj.text) ??
+      nonEmptyStr(obj.description) ??
+      nonEmptyStr(obj.prompt) ??
+      nonEmptyStr(obj.command) ??
+      nonEmptyStr(obj.cron) ??
+      nonEmptyStr(obj.schedule),
+  );
+  if (hasDescriptiveKeys) {
+    const formattedItem = formatSlashCommandItem(obj);
+    if (formattedItem) {
+      return { text: formattedItem, level };
+    }
+  }
+  return null;
 }
 
 function safeStorageGet(kind: "session" | "local", key: string): string | null {
@@ -749,6 +864,14 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     );
   }
 
+  function supportsAtomicSessionClose(): boolean {
+    return (
+      supportsSessionClose() &&
+      ((hasMethodsList() && hasMethod("ui.close_overlay")) ||
+        serviceCatalogs.get(HOST_CATALOG_KEY)?.has("ui.close_overlay") === true)
+    );
+  }
+
   function resolveCallbackOwnerSessionId(params: unknown): string | null {
     if (params && typeof params === "object") {
       const sid = nonEmptyStr((params as { session_id?: unknown }).session_id);
@@ -777,7 +900,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   ): void {
     const sid = nonEmptyStr(prevSession?.session_id);
     if (!sid || activeSession()?.session_id === sid) return;
-    if (!supportsSessionClose()) return;
+    if (!supportsAtomicSessionClose()) return;
     if (wasBusy || hadPendingInteractive || hadRunningSubagents) return;
     if (isSessionHeldByOtherTab(sid)) return;
     if (inflightSessionCloses.has(sid)) return;
@@ -3640,14 +3763,45 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     return true;
   }
 
+  async function releaseSessionAttachment(
+    prevSessionId: string | null | undefined,
+  ): Promise<void> {
+    if (!prevSessionId) return;
+    const ops: Promise<unknown>[] = [
+      rpc
+        .call("events.subscribe", {
+          scope: "all",
+          include: ["theme/changed", "option/changed"],
+        })
+        .catch(() => undefined),
+    ];
+    if (hasMethod("ui.detach")) {
+      const detachPromise = rpc
+        .call("ui.detach", { session_id: prevSessionId })
+        .catch(() => undefined);
+      if (
+        (hasMethodsList() && allowedMethods().has("ui.detach")) ||
+        serviceCatalogs.get(HOST_CATALOG_KEY)?.has("ui.detach") === true
+      ) {
+        ops.push(detachPromise);
+      }
+    }
+    await Promise.all(ops);
+  }
+
   async function finishSessionTransition(
     gen: number,
     session: LiveSession,
     clearUi = true,
+    prevSessionId?: string | null,
   ): Promise<void> {
     if (gen !== sessionTransitionGen) return;
     switchingSession = false;
     if (clearUi) clearTransientSessionUi();
+    if (prevSessionId && prevSessionId !== session.session_id) {
+      await releaseSessionAttachment(prevSessionId);
+      if (gen !== sessionTransitionGen) return;
+    }
     await hydrateSessionState(session, true, gen);
     if (gen !== sessionTransitionGen) return;
     flushDeferredCatalogRefresh(activeSession());
@@ -3675,7 +3829,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         const s = await rpc.call<LiveSession>("session.create", opts ?? {});
         if (myTransGen !== sessionTransitionGen) return;
         pendingSwitchSessionId = s.session_id;
-        await finishSessionTransition(myTransGen, s, false);
+        await finishSessionTransition(myTransGen, s, false, prevActive?.session_id);
         if (myTransGen !== sessionTransitionGen) return;
         setSessionCreatedSeq((n) => n + 1);
         closeSessionIfUnused(prevActive, prevBusy, prevPending, prevRunningSubagents);
@@ -3716,7 +3870,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       if (myTransGen !== sessionTransitionGen) return;
       failedPromptRetry = null;
       pendingSwitchSessionId = s.session_id;
-      await finishSessionTransition(myTransGen, s, true);
+      await finishSessionTransition(myTransGen, s, true, prevActive?.session_id);
       if (myTransGen !== sessionTransitionGen) return;
       closeSessionIfUnused(prevActive, prevBusy, prevPending, prevRunningSubagents);
     } catch (err) {
@@ -3738,6 +3892,17 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     const prevBusy = busy();
     const prevPending = prevActive ? hasPendingInteractiveForSession(prevActive.session_id) : false;
     const prevRunningSubagents = subagents().some((sa) => sa.status === "running");
+    const forkTargetEntry =
+      beforeItemId && prevActive?.session_id === sessionId
+        ? timeline().find(
+            (entry): entry is Extract<TimelineEntry, { kind: "user" }> =>
+              entry.kind === "user" && (entry.entryId === beforeItemId || entry.id === beforeItemId),
+          )
+        : undefined;
+    const parsedForkDraft = forkTargetEntry
+      ? parseUserAttachedFiles(forkTargetEntry.text).displayText
+      : "";
+    const restoredForkDraft = parsedForkDraft.trim().length > 0 ? parsedForkDraft : "";
     const myTransGen = beginSessionTransition();
     pendingSwitchSessionId = "__forking__";
     failedPromptRetry = null;
@@ -3750,8 +3915,23 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       });
       if (myTransGen !== sessionTransitionGen) return;
       pendingSwitchSessionId = s.session_id;
-      await finishSessionTransition(myTransGen, s, false);
+      await finishSessionTransition(myTransGen, s, false, prevActive?.session_id);
       if (myTransGen !== sessionTransitionGen) return;
+      if (restoredForkDraft) {
+        setEditorState((prev) => {
+          if ((prev?.text ?? "").length > 0) return prev;
+          return {
+            session_id: s.session_id,
+            text: restoredForkDraft,
+            cursor: Array.from(restoredForkDraft).length,
+            shell_mode: prev?.shell_mode ?? false,
+            image_markers: prev?.image_markers ?? [],
+            attachments: prev?.attachments ?? [],
+            external_editor_running: prev?.external_editor_running ?? false,
+            revision: Math.max((prev?.revision ?? 0) + 1, 1),
+          };
+        });
+      }
       closeSessionIfUnused(prevActive, prevBusy, prevPending, prevRunningSubagents);
     } catch (err) {
       if (myTransGen === sessionTransitionGen) {
@@ -3816,9 +3996,11 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
     try {
       await awaitInflightSessionClose(sessionId);
+      const atomicClose = supportsAtomicSessionClose();
       if (
-        supportsSessionClose() &&
-        (wasActive || visitedSessionIds.has(sessionId))
+        atomicClose
+          ? wasActive || Boolean(targetSummary?.loaded) || visitedSessionIds.has(sessionId)
+          : supportsSessionClose() && wasActive
       ) {
         try {
           const closeParams: SessionCloseParams = {
@@ -3826,7 +4008,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
             ...(wasActive && prevActive?.session_epoch
               ? { expected_epoch: prevActive.session_epoch }
               : {}),
-            if_unused: true,
+            ...(atomicClose ? { if_unused: true } : {}),
           };
           const closeRes = await rpc.call<SessionCloseResult>("session.close", closeParams);
           if (closeRes?.closed === false && closeRes.reason) {
@@ -4138,16 +4320,45 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           }
           const targetArg = (resumeMatch[1] ?? "").trim();
           if (targetArg && targetArg !== "all" && !targetArg.startsWith("search ")) {
-            const exact = sessions().find(
-              (item) =>
-                item.session_id === targetArg ||
-                item.session_id.startsWith(targetArg) ||
-                (item.name && item.name.toLowerCase() === targetArg.toLowerCase()),
-            );
-            if (exact) {
-              await switchSession(exact.session_id);
+            const targetLower = targetArg.toLowerCase();
+            let exactIdMatch = sessions().find((item) => item.session_id === targetArg);
+            if (!exactIdMatch) {
+              await refreshSessions();
+              exactIdMatch = sessions().find((item) => item.session_id === targetArg);
+              let pageCount = 0;
+              while (!exactIdMatch && hasMoreSessions() && pageCount < 20) {
+                const prevCursor = sessionsCursor();
+                await loadMoreSessions();
+                pageCount += 1;
+                exactIdMatch = sessions().find((item) => item.session_id === targetArg);
+                if (sessionsCursor() === prevCursor) break;
+              }
+            }
+            if (exactIdMatch) {
+              await switchSession(exactIdMatch.session_id);
               return;
             }
+            const candidates = sessions().filter(
+              (item) =>
+                item.session_id.startsWith(targetArg) ||
+                Boolean(item.name && item.name.toLowerCase() === targetLower),
+            );
+            if (candidates.length === 1) {
+              await switchSession(candidates[0]!.session_id);
+              return;
+            }
+            if (candidates.length > 1) {
+              pushToast(
+                `Ambiguous session match for "${targetArg}" (${candidates.length} sessions match). Use the full session ID or the sidebar.`,
+                "warning",
+              );
+              return;
+            }
+            pushToast(
+              `No session matches "${targetArg}". Use the sidebar or Command Palette (Ctrl+K) to switch sessions.`,
+              "warning",
+            );
+            return;
           }
           pushToast("Use the sidebar or Command Palette (Ctrl+K) to switch sessions in Web.", "info");
           return;
@@ -4588,6 +4799,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     key?: string;
     action?: string;
   }): Promise<boolean> {
+    if (connectionState() !== "connected") return false;
     const sid = activeSession()?.session_id;
     if (!sid || !uiResponder()) return false;
     try {

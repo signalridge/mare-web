@@ -31,5 +31,5 @@ jobs:
           git add -f plugins/web-ui/dist plugins/web-ui/web-build.json
           git commit -m "release v$VERSION (built from $src)"
           git tag "v$VERSION"
-          git push --force origin release
           git push origin "refs/tags/v$VERSION"
+          git push --force origin release:release
