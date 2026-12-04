@@ -1225,6 +1225,61 @@ function matchFenceOpen(line: string, requireInfo: boolean): FenceMarker | null 
   return { char, len: marker.length };
 }
 
+/** Match a bare markdown closing code fence line (` ``` ` or ` ~~~ `). */
+function matchFenceClose(line: string): FenceMarker | null {
+  const m = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+  if (!m) {
+    return null;
+  }
+  const marker = m[1]!;
+  return { char: marker[0] as "`" | "~", len: marker.length };
+}
+
+/**
+ * Count bare fence lines matching `char` and `>= minLen` ahead from `fromPos` outside
+ * info-string fenced code blocks. An odd count means a candidate bare fence opens a paired
+ * block rather than closing an outer fence.
+ */
+function countRemainingBareFences(
+  text: string,
+  fromPos: number,
+  char: "`" | "~",
+  minLen: number,
+): number {
+  let pos = fromPos;
+  let count = 0;
+  let subFence: FenceMarker | null = null;
+
+  while (pos < text.length) {
+    const nlIdx = text.indexOf("\n", pos);
+    const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+    let line = text.slice(pos, lineEnd);
+    if (line.endsWith("\r")) {
+      line = line.slice(0, -1);
+    }
+
+    const close = matchFenceClose(line);
+    if (close) {
+      if (subFence) {
+        if (close.char === subFence.char && close.len >= subFence.len) {
+          subFence = null;
+        }
+      } else if (close.char === char && close.len >= minLen) {
+        count += 1;
+      }
+    } else if (!subFence) {
+      const infoFence = matchFenceOpen(line, true);
+      if (infoFence && infoFence.char === char && infoFence.len >= minLen) {
+        subFence = infoFence;
+      }
+    }
+
+    pos = nlIdx === -1 ? text.length : nlIdx + 1;
+  }
+
+  return count;
+}
+
 /**
  * Find the closing `</attached_file>` or `</file>` tag outside nested fenced code blocks
  * inside an attachment body. If a fence inside the attachment was left unclosed, fall back
@@ -1247,6 +1302,7 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
   while (pos < text.length) {
     const nlIdx = text.indexOf("\n", pos);
     const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+    const nextPos = nlIdx === -1 ? text.length : nlIdx + 1;
     const atLineStart = pos === 0 || text[pos - 1] === "\n";
     let line = text.slice(pos, lineEnd);
     if (line.endsWith("\r")) {
@@ -1255,35 +1311,39 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
 
     if (atLineStart) {
       if (openFence) {
-        const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+        const closeMatch = matchFenceClose(line);
+        if (frozenUnclosedFallback !== -1 && !postFallbackFence) {
+          const candidate = closeMatch ?? matchFenceOpen(line, true);
+          if (
+            candidate &&
+            countRemainingBareFences(text, nextPos, candidate.char, candidate.len) % 2 === 1
+          ) {
+            postFallbackFence = candidate;
+            pos = nextPos;
+            continue;
+          }
+        }
         if (closeMatch) {
-          const closeChar = closeMatch[1]![0] as "`" | "~";
-          const closeLen = closeMatch[1]!.length;
           const closesOuter =
-            closeChar === openFence.char &&
-            closeLen >= openFence.len &&
-            (!postFallbackFence || openFence.len > postFallbackFence.len);
+            closeMatch.char === openFence.char &&
+            closeMatch.len >= openFence.len &&
+            (!postFallbackFence ||
+              (postFallbackFence.char === openFence.char &&
+                openFence.len > postFallbackFence.len));
           if (closesOuter) {
             openFence = null;
             postFallbackFence = null;
             nestedDepth = 0;
-            pos = nlIdx === -1 ? text.length : nlIdx + 1;
+            pos = nextPos;
             continue;
           }
           if (
             postFallbackFence &&
-            closeChar === postFallbackFence.char &&
-            closeLen >= postFallbackFence.len
+            closeMatch.char === postFallbackFence.char &&
+            closeMatch.len >= postFallbackFence.len
           ) {
             postFallbackFence = null;
-            pos = nlIdx === -1 ? text.length : nlIdx + 1;
-            continue;
-          }
-        } else if (frozenUnclosedFallback !== -1 && !postFallbackFence) {
-          const nestedFence = matchFenceOpen(line, true);
-          if (nestedFence) {
-            postFallbackFence = nestedFence;
-            pos = nlIdx === -1 ? text.length : nlIdx + 1;
+            pos = nextPos;
             continue;
           }
         }
@@ -1292,7 +1352,7 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
         if (fence) {
           openFence = fence;
           nestedDepth = 0;
-          pos = nlIdx === -1 ? text.length : nlIdx + 1;
+          pos = nextPos;
           continue;
         }
       }

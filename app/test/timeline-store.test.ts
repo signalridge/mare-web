@@ -6771,5 +6771,171 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsed.displayText).not.toContain("</file>");
     expect(parsed.displayText).not.toContain("Still inside first.md");
   });
+
+  test("Wave 11 #8: unclosed fence in <attached_file> followed by same-tag <attached_file> with bare opening fence emits two chips", () => {
+    const input = [
+      '<attached_file name="first.md">',
+      "```markdown",
+      "Literal tag inside unclosed markdown:",
+      "</attached_file>",
+      "Still inside first.md",
+      "</attached_file>",
+      "compare with",
+      '<attached_file name="second.md">',
+      "```",
+      "</attached_file>",
+      "```",
+      "</attached_file>",
+    ].join("\n");
+
+    const parsed = parseUserAttachedFiles(input);
+    expect(parsed.files).toEqual([
+      { label: "first.md", kind: "attached_file" },
+      { label: "second.md", kind: "attached_file" },
+    ]);
+    expect(parsed.displayText).toBe("compare with");
+    expect(parsed.displayText).not.toContain("```");
+    expect(parsed.displayText).not.toContain("</attached_file>");
+    expect(parsed.displayText).not.toContain("Still inside first.md");
+
+    const bareWithFollowingBalancedFence = [
+      '<attached_file name="first.md">',
+      "```markdown",
+      "unclosed prose",
+      "</attached_file>",
+      "</attached_file>",
+      "compare with",
+      '<attached_file name="second.md">',
+      "```",
+      "</attached_file>",
+      "```",
+      "```ts",
+      "const y = 2;",
+      "```",
+      "</attached_file>",
+      "trailing",
+      "```",
+      '<attached_file name="ignored-in-fence.md"></attached_file>',
+      "```",
+    ].join("\n");
+
+    const parsedWithBalancedAfter = parseUserAttachedFiles(bareWithFollowingBalancedFence);
+    expect(parsedWithBalancedAfter.files).toEqual([
+      { label: "first.md", kind: "attached_file" },
+      { label: "second.md", kind: "attached_file" },
+    ]);
+    expect(parsedWithBalancedAfter.displayText).toBe(
+      [
+        "compare with",
+        "",
+        "trailing",
+        "```",
+        '<attached_file name="ignored-in-fence.md"></attached_file>',
+        "```",
+      ].join("\n"),
+    );
+
+    const singleCloseFirstThenBareSecond = [
+      '<attached_file name="first.md">',
+      "```markdown",
+      "unclosed prose",
+      "</attached_file>",
+      "compare with",
+      '<attached_file name="second.md">',
+      "```",
+      "inside second",
+      "</attached_file>",
+      "```",
+      "</attached_file>",
+    ].join("\n");
+
+    const parsedSingleFirst = parseUserAttachedFiles(singleCloseFirstThenBareSecond);
+    expect(parsedSingleFirst.files).toEqual([
+      { label: "first.md", kind: "attached_file" },
+      { label: "second.md", kind: "attached_file" },
+    ]);
+    expect(parsedSingleFirst.displayText).toBe("compare with");
+
+    const sameKindFileTagsBare = [
+      '<file path="a.md">',
+      "```markdown",
+      "</file>",
+      "</file>",
+      "compare with",
+      '<file path="b.md">',
+      "```",
+      "</file>",
+      "```",
+      "</file>",
+    ].join("\n");
+
+    const parsedFilePair = parseUserAttachedFiles(sameKindFileTagsBare);
+    expect(parsedFilePair.files).toEqual([
+      { label: "a.md", kind: "file" },
+      { label: "b.md", kind: "file" },
+    ]);
+    expect(parsedFilePair.displayText).toBe("compare with");
+
+    const bareTildeSecond = [
+      '<attached_file name="first.md">',
+      "```markdown",
+      "</attached_file>",
+      "</attached_file>",
+      "compare with",
+      '<attached_file name="second.md">',
+      "~~~",
+      "```",
+      "</attached_file>",
+      "```",
+      "~~~",
+      "</attached_file>",
+    ].join("\n");
+
+    const parsedTilde = parseUserAttachedFiles(bareTildeSecond);
+    expect(parsedTilde.files).toEqual([
+      { label: "first.md", kind: "attached_file" },
+      { label: "second.md", kind: "attached_file" },
+    ]);
+    expect(parsedTilde.displayText).toBe("compare with");
+    expect(parsedTilde.displayText).not.toContain("~~~");
+    expect(parsedTilde.displayText).not.toContain("</attached_file>");
+  });
+
+  test("Wave 11 #8b: balanced fence with same-tag <attached_file name=\"example\"> still emits single chip even when followed by another attachment with unclosed info fence", () => {
+    const singleBalanced = [
+      "question",
+      '<attached_file name="README.md">',
+      "```",
+      "</attached_file>",
+      '<attached_file name="example">hello</attached_file>',
+      "```",
+      "</attached_file>",
+    ].join("\n");
+
+    const parsedSingle = parseUserAttachedFiles(singleBalanced);
+    expect(parsedSingle.files).toEqual([{ label: "README.md", kind: "attached_file" }]);
+    expect(parsedSingle.displayText).toBe("question");
+
+    const balancedFollowedByUnclosed = [
+      "question",
+      '<attached_file name="README.md">',
+      "```xml",
+      "</attached_file>",
+      '<attached_file name="example">hello</attached_file>',
+      "```",
+      "</attached_file>",
+      '<attached_file name="second.md">',
+      "```markdown",
+      "unclosed in second",
+      "</attached_file>",
+    ].join("\n");
+
+    const parsedTwo = parseUserAttachedFiles(balancedFollowedByUnclosed);
+    expect(parsedTwo.files).toEqual([
+      { label: "README.md", kind: "attached_file" },
+      { label: "second.md", kind: "attached_file" },
+    ]);
+    expect(parsedTwo.displayText).toBe("question");
+  });
 });
 
