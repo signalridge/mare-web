@@ -3,23 +3,21 @@ import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from
 import type { ThemeSnapshot } from "@mare-web/node-renderer";
 import {
   createPanelHostBridge,
+  PanelSdkError,
+  validateExactParentOrigin,
+  type PanelBinding,
   type PanelCallContext,
   type PanelHostBridge,
   type PanelHostBridgeOptions,
   type PanelHostState,
-} from "@mare-web/panel-sdk/host";
-import {
-  PanelSdkError,
-  validateExactParentOrigin,
-  type PanelBinding,
-} from "@mare-web/panel-sdk/protocol";
-import type { PanelThemeSnapshotInput } from "@mare-web/panel-sdk/theme";
+  type PanelThemeSnapshotInput,
+} from "@mare-web/panel-sdk";
 import type { OpenPanelResult, PanelView } from "../rpc/types";
 import {
   computePanelCapabilitySignature,
-  deriveAllowedMethodsFromRequires,
   formatUnavailableReason,
   resolveMountGeneration,
+  resolvePanelAllowedMethods,
   validatePanelEntryUrl,
 } from "./panel-helpers";
 
@@ -182,7 +180,7 @@ export function PanelHost(props: PanelHostProps) {
             mount_generation: expectedMountGen,
             entry_url: panel.entry_url ?? "",
             dist_digest: panel.dist_digest,
-            methods: panel.methods ?? deriveAllowedMethodsFromRequires(panel.requires_services),
+            methods: resolvePanelAllowedMethods(panel),
           };
           openedInstanceId = opened.instance_id;
         }
@@ -323,7 +321,7 @@ export function PanelHost(props: PanelHostProps) {
             role="status"
           >
             <div class="panel-host-fallback-badge">
-              <AlertTriangle size={14} class="text-warning shrink-0" />
+              <AlertTriangle size={14} class="text-warning shrink-0" aria-hidden="true" />
               <span class="font-mono">{reason().code}</span>
             </div>
             <p class="m-0 text-[13px] text-muted-foreground">{reason().detail}</p>
@@ -340,7 +338,7 @@ export function PanelHost(props: PanelHostProps) {
             role="alert"
           >
             <div class="panel-host-fallback-badge">
-              <AlertTriangle size={14} class="text-destructive shrink-0" />
+              <AlertTriangle size={14} class="text-destructive shrink-0" aria-hidden="true" />
               <span class="font-mono">{err().code}</span>
             </div>
             <p class="m-0 text-[13px] text-muted-foreground">{err().message}</p>

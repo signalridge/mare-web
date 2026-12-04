@@ -5,9 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./clipboard": "./src/clipboard.ts",
+    "./clipboard": "./src/core/clipboard.ts",
     "./node-renderer.css": "./src/node-renderer.css",
-    "./utf8": "./src/utf8.ts"
+    "./utf8": "./src/core/utf8.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",

@@ -14,12 +14,12 @@ export interface WireStyleTable {
 export type WireStyle = string | WireStyleTable | null | undefined;
 
 export interface WireSpanNode {
-  type: "span";
+  type?: "span";
   text?: string;
   style?: WireStyle;
 }
 
-export type WireSpanInput = string | WireSpanNode;
+export type WireSpanInput = string | number | WireSpanNode;
 
 export interface WireLineNode {
   type: "line";
@@ -91,6 +91,13 @@ export interface WireSpinnerNode {
   label?: WireNode | WireSpanInput[];
 }
 
+export interface WireElapsedNode {
+  type: "elapsed";
+  ms?: number;
+  running?: boolean;
+  style?: WireStyle;
+}
+
 export interface WireFramesNode {
   type: "frames";
   frames?: WireNode[];
@@ -108,20 +115,21 @@ export interface WireClipNode {
   child?: WireNode;
   max?: number;
   tail?: boolean;
+  omitted?: number;
 }
 
 export interface WireBlockNode {
   type: "block";
   child?: WireNode;
   title?: string | WireSpanInput[];
-  footer?: string;
+  footer?: string | WireSpanInput | WireSpanInput[];
   border_style?: string;
   border?: string;
 }
 
 export interface WireListNode {
   type: "list";
-  items?: WireNode[];
+  items?: Array<WireNode | WireSpanInput[]>;
   selected?: number | null;
   focused?: boolean;
   height?: number;
@@ -171,6 +179,7 @@ export type WireNodeObject =
   | WireIndentNode
   | WireGapNode
   | WireSpinnerNode
+  | WireElapsedNode
   | WireFramesNode
   | WireRowNode
   | WireClipNode
@@ -180,7 +189,7 @@ export type WireNodeObject =
   | WireImageNode
   | WireUnknownNode;
 
-export type WireNode = string | null | undefined | WireNodeObject;
+export type WireNode = string | number | null | undefined | WireNodeObject | WireNode[];
 
 export interface ThemeStyleEntry {
   fg?: string;
@@ -209,7 +218,7 @@ export interface ThemeSnapshot {
 /** Returns true when a WireNode carries no visible text, items, or chrome. */
 export function isEmptyNode(node: unknown): boolean {
   if (node === null || node === undefined || node === "") return true;
-  if (typeof node === "string") return false;
+  if (typeof node === "string" || typeof node === "number") return false;
   if (Array.isArray(node)) return node.every((item) => isEmptyNode(item));
   if (typeof node !== "object") return false;
   const n = node as WireNodeObject;
@@ -231,14 +240,19 @@ export function isEmptyNode(node: unknown): boolean {
     case "checklist":
       return !Array.isArray(n.items) || n.items.length === 0;
     case "clip":
-      return isEmptyNode(n.child);
+      return isEmptyNode(n.child) && !n.omitted;
     case "indent":
       return isEmptyNode(n.child) && isEmptyNode(n.first) && isEmptyNode(n.rest);
     case "block":
       return isEmptyNode(n.child) && isEmptyNode(n.title as unknown) && isEmptyNode(n.footer as unknown);
     case "gap":
       return typeof n.n === "number" ? n.n <= 0 : true;
+    case "elapsed":
+      return false;
     default:
+      if (!("type" in n) && "text" in n) {
+        return !(n as { text?: unknown }).text;
+      }
       return false;
   }
 }

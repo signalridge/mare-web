@@ -168,7 +168,7 @@ try {
 
   // 5. Create a new session in sidebar and switch back
   console.log("[e2e] 5. creating new session...");
-  await page.getByRole("button", { name: "+ New" }).click();
+  await page.getByRole("button", { name: "New thread", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll(".session-item").length >= 2, null, {
     timeout: 10_000,
   });
@@ -212,6 +212,48 @@ try {
   });
   await page.locator('[data-entry-kind="print"]').waitFor({ state: "visible", timeout: 10_000 });
 
+  // #37: Open /help overlay, close via X (ui.close_overlay), switch sessions & return, reload page -> stays closed
+  console.log("[e2e] 6b. verifying /help overlay stays closed across session switch & reload (#37)...");
+  await textarea.fill("/help");
+  await textarea.press("Enter");
+  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator('[data-component="overlay-surface"] button[aria-label="Close overlay"]').click();
+  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
+  await page.getByRole("button", { name: "New thread", exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".session-item").length >= 2, null, {
+    timeout: 10_000,
+  });
+  await page.locator(".session-item:not(.active) button.session-item-select").first().click();
+  await page.waitForFunction(() => document.body.innerText.includes("Done! Created"), null, {
+    timeout: 10_000,
+  });
+  await page.waitForTimeout(250);
+  if ((await page.locator('[data-component="overlay-surface"]').count()) !== 0) {
+    throw new Error("Expected dismissed /help overlay to remain closed after switching back to session");
+  }
+  await page.reload();
+  await page.locator("textarea.composer-textarea").waitFor({ state: "visible", timeout: 10_000 });
+  await page.waitForTimeout(300);
+  if ((await page.locator('[data-component="overlay-surface"]').count()) !== 0) {
+    throw new Error("Expected dismissed /help overlay to remain closed across session switch and reload");
+  }
+
+  // #40 & #42: Typing /new switches to a fresh session and autofocuses composer
+  await textarea.fill("/new");
+  await textarea.press("Enter");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".session-item").length >= 2 &&
+      !document.body.innerText.includes("Done! Created"),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.waitForFunction(
+    () => document.activeElement?.classList?.contains("composer-textarea") === true,
+    null,
+    { timeout: 5_000 },
+  );
+
   await page.getByTitle("Switch permission preset").click();
   await page.locator(".dialog-content").waitFor({ state: "visible", timeout: 5_000 });
   await page.locator(".dialog-content button", { hasText: "AUTO · auto" }).click();
@@ -231,7 +273,7 @@ try {
     throw new Error(`mare token rotate failed: ${rotateRes.stderr.toString()}`);
   }
   // Trigger a live WS frame so the server's WS pump detects token rotation immediately instead of waiting for ping interval
-  await page.getByRole("button", { name: "+ New" }).click();
+  await page.getByRole("button", { name: "New thread", exact: true }).click();
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Login required") &&

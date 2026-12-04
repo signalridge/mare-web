@@ -245,6 +245,23 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
   return `:where(:root[data-mare-appearance="${appearance}"]) {\n${vars.join("\n")}\n${appTokens.join("\n")}\n}\n${rules.join("\n")}\n`;
 }
 
+function suppressTransitionsForThemeSwitch(doc: Document, apply: () => void): void {
+  const style = doc.createElement("style");
+  style.append(doc.createTextNode("*,*::before,*::after{transition:none !important}"));
+  doc.head?.appendChild(style);
+  try {
+    apply();
+    void doc.body?.offsetHeight;
+  } finally {
+    const cleanup = () => style.remove();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(cleanup));
+    } else {
+      setTimeout(cleanup, 0);
+    }
+  }
+}
+
 /**
  * Apply a `ThemeSnapshot` dynamically to the document `<style id="mare-theme-styles">` tag,
  * updating all rendered `.hl-*` nodes, `oklch` design tokens, and `--mare-*` properties in place.
@@ -257,19 +274,37 @@ export function applyThemeToDocument(
   if (!doc || !theme) return;
   const themeAppearance = resolveThemeAppearance(theme);
   const effectiveAppearance = appearanceOverride ?? themeAppearance;
-  doc.documentElement.dataset.mareAppearance = effectiveAppearance;
-  doc.documentElement.style.colorScheme = effectiveAppearance;
 
   let tag = doc.getElementById(STYLE_TAG_ID) as HTMLStyleElement | null;
+  const hadPreviousTheme = Boolean(tag?.dataset.themeKey);
   if (!tag) {
     tag = doc.createElement("style");
     tag.id = STYLE_TAG_ID;
     doc.head?.appendChild(tag);
   }
   const key = `${theme.revision}:${themeAppearance}:${theme.active ?? ""}`;
-  if (tag.dataset.themeKey === key && tag.textContent) return;
-  tag.dataset.themeKey = key;
-  tag.textContent = buildThemeStylesheet(theme);
+  if (tag.dataset.themeKey === key && tag.textContent) {
+    if (doc.documentElement.dataset.mareAppearance !== effectiveAppearance) {
+      suppressTransitionsForThemeSwitch(doc, () => {
+        doc.documentElement.dataset.mareAppearance = effectiveAppearance;
+        doc.documentElement.style.colorScheme = effectiveAppearance;
+      });
+    }
+    return;
+  }
+
+  const commit = () => {
+    doc.documentElement.dataset.mareAppearance = effectiveAppearance;
+    doc.documentElement.style.colorScheme = effectiveAppearance;
+    tag!.dataset.themeKey = key;
+    tag!.textContent = buildThemeStylesheet(theme);
+  };
+
+  if (hadPreviousTheme) {
+    suppressTransitionsForThemeSwitch(doc, commit);
+  } else {
+    commit();
+  }
 }
 
 const defaultAppearance: Accessor<ThemeAppearance> = () => "dark";

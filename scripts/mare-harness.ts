@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 
 export const REPO_ROOT = resolve(import.meta.dir, "..");
 export const DIST_INDEX = join(REPO_ROOT, "plugins/web-ui/dist/index.html");
+export const MANIFEST_PATH = join(REPO_ROOT, "plugins/web-ui/web-build.json");
 
 export interface MareTestHarness {
   workDir: string;
@@ -44,6 +45,9 @@ export async function startMareWebHarness(opts?: {
   const mareBin = process.env.MARE_BIN || "mare";
   if (!existsSync(DIST_INDEX)) {
     throw new Error(`Missing built UI at ${DIST_INDEX}; run 'bun run build' first.`);
+  }
+  if (!existsSync(MANIFEST_PATH)) {
+    throw new Error(`Missing build manifest at ${MANIFEST_PATH}; run 'bun run build:manifest' first.`);
   }
 
   const tmpBase = process.env.TMPDIR || tmpdir();

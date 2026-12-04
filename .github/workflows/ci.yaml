@@ -8,10 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       mare_version:
-        description: "Optional signalridge/mare release tag to download for browser E2E (e.g. v1.0.0)"
+        description: "Optional signalridge/mare git ref to build with --features faux for browser E2E (e.g. main or v1.0.0)"
         required: false
       mare_download_url:
-        description: "Optional direct tarball or binary URL for mare (overrides mare_version)"
+        description: "Optional direct archive or binary URL for a faux-enabled mare binary (overrides mare_version)"
         required: false
 
 jobs:
@@ -56,37 +56,50 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - name: Install mare binary
+      - run: bun run build:manifest
+      - run: bun run verify:manifest
+      - name: Checkout mare source (when building faux binary)
+        if: inputs.mare_download_url == ''
+        uses: actions/checkout@v4
+        with:
+          repository: signalridge/mare
+          ref: ${{ inputs.mare_version || 'main' }}
+          path: .mare-src
+      - name: Setup Rust toolchain (when building faux binary)
+        if: inputs.mare_download_url == ''
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache mare Rust build
+        if: inputs.mare_download_url == ''
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .mare-src
+      - name: Build or download faux-enabled mare binary
         env:
-          MARE_VERSION: ${{ inputs.mare_version }}
           MARE_DOWNLOAD_URL: ${{ inputs.mare_download_url }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/dl"
           if [ -n "$MARE_DOWNLOAD_URL" ]; then
-            curl -fsSL "$MARE_DOWNLOAD_URL" -o "$RUNNER_TEMP/dl/mare-asset"
-            archive="$RUNNER_TEMP/dl/mare-asset"
-          elif [ -n "$MARE_VERSION" ]; then
-            gh release download "$MARE_VERSION" \
-              --repo signalridge/mare \
-              --pattern "*linux*" \
-              --dir "$RUNNER_TEMP/dl"
-            archive="$(find "$RUNNER_TEMP/dl" -type f | head -n 1)"
+            clean_url="${MARE_DOWNLOAD_URL%%\?*}"
+            clean_url="${clean_url%%#*}"
+            dl_name="$(basename "$clean_url")"
+            [ -n "$dl_name" ] || dl_name="mare-asset"
+            archive="$RUNNER_TEMP/dl/$dl_name"
+            curl -fsSL "$MARE_DOWNLOAD_URL" -o "$archive"
+            case "$archive" in
+              *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2) tar -xf "$archive" -C "$RUNNER_TEMP/bin" ;;
+              *.zip) unzip -q "$archive" -d "$RUNNER_TEMP/bin" ;;
+              *) install -m 0755 "$archive" "$RUNNER_TEMP/bin/mare" ;;
+            esac
+            mare_bin="$(find "$RUNNER_TEMP/bin" -type f -name mare | head -n 1)"
+            if [ -z "$mare_bin" ]; then
+              echo "Downloaded archive did not contain a mare binary" >&2
+              exit 1
+            fi
+            chmod +x "$mare_bin"
           else
-            echo "Set mare_version or mare_download_url when triggering workflow_dispatch E2E." >&2
-            exit 1
+            cargo build --manifest-path .mare-src/Cargo.toml --locked --release --features faux -p mare-cli --bin mare
+            mare_bin="$GITHUB_WORKSPACE/.mare-src/target/release/mare"
           fi
-          case "$archive" in
-            *.tar.gz|*.tgz|*.tar.xz) tar -xf "$archive" -C "$RUNNER_TEMP/bin" ;;
-            *.zip) unzip -q "$archive" -d "$RUNNER_TEMP/bin" ;;
-            *) install -m 0755 "$archive" "$RUNNER_TEMP/bin/mare" ;;
-          esac
-          mare_bin="$(find "$RUNNER_TEMP/bin" -type f -name mare | head -n 1)"
-          if [ -z "$mare_bin" ]; then
-            echo "Downloaded archive did not contain a mare binary" >&2
-            exit 1
-          fi
-          chmod +x "$mare_bin"
           echo "MARE_BIN=$mare_bin" >> "$GITHUB_ENV"
       - name: Install Playwright Chromium
         run: bunx playwright install --with-deps chromium

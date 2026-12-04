@@ -64,6 +64,18 @@ export interface LiveSession extends SessionSummary {
   session_epoch: string;
 }
 
+export interface SessionCloseParams {
+  session_id: string;
+  expected_epoch?: string;
+  if_unused?: boolean;
+}
+
+export interface SessionCloseResult {
+  session_id?: string;
+  closed?: boolean;
+  reason?: string;
+}
+
 export interface ServerInfo {
   name: string;
   version: string;
@@ -219,6 +231,7 @@ export interface SnapshotNotification {
   baseline_id?: string | null;
   retained: {
     state?: string;
+    leaf_entry_id?: string | null;
     queue?: { steer?: QueuedInput[]; follow_up?: QueuedInput[] };
     active_turn?: { turn_id?: string } | null;
     active_items?: BaselineActiveItem[];
@@ -348,7 +361,21 @@ export interface PermissionProfile {
   network?: boolean | string[] | null;
 }
 
+export interface ApprovalOrigin {
+  subagent_id?: string | null;
+  agent_id?: string | null;
+  name?: string | null;
+  label?: string | null;
+  task?: string | null;
+  run_id?: string | null;
+  phase?: string | null;
+  parent_session_id?: string | null;
+  parent_session_epoch?: string | null;
+}
+
 export interface ApprovalRequestParams {
+  session_id?: string | null;
+  turn_id?: string | null;
   kind: "tool" | "network" | string;
   approval_id?: string | null;
   call_id?: string | null;
@@ -356,6 +383,7 @@ export interface ApprovalRequestParams {
   tool?: string | null;
   arguments?: unknown;
   command?: string | null;
+  command_argv?: string[] | null;
   diff?: string | null;
   host?: string | null;
   cwd: string;
@@ -365,6 +393,7 @@ export interface ApprovalRequestParams {
   proposed_amendment?: unknown;
   requested_permissions?: PermissionProfile | null;
   scope?: "turn" | "session" | null;
+  origin?: ApprovalOrigin | null;
 }
 
 export interface ApprovalRequestResult {
@@ -485,6 +514,20 @@ export interface UiOverlayParams {
   node?: unknown;
   open: boolean;
   context?: string | null;
+  opening_id?: string | null;
+}
+
+export interface UiCloseOverlayParams {
+  session_id: string;
+  title?: string;
+  opening_id?: string;
+}
+
+export interface UiCloseOverlayResult {
+  session_id: string;
+  closed: boolean;
+  title?: string | null;
+  opening_id?: string | null;
 }
 
 export interface UiComponentUpdateParams {
@@ -563,6 +606,12 @@ export interface UiAttachResult {
   responder: boolean;
   takeover: string[];
   snapshot: UiShellSnapshot;
+}
+
+export interface UiResponderChangedParams {
+  session_id?: string | null;
+  responder?: boolean;
+  reason?: string | null;
 }
 
 export interface KeymapActionInfo {
@@ -882,6 +931,7 @@ export type PanelTarget =
 export interface PanelServiceRequirement {
   service: string;
   methods?: string[];
+  optional_methods?: string[];
   capabilities?: string[];
 }
 

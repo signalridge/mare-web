@@ -43,10 +43,13 @@ export interface ComposerProps {
     focus: () => void;
     getDraft: () => string;
     setDraft: (value: string) => void;
+    isEmpty: () => boolean;
   }) => void;
 }
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+export const MAX_ATTACHMENT_COUNT = 16;
+export const MAX_TOTAL_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -128,6 +131,8 @@ export function Composer(props: ComposerProps) {
   const fetchedDirs = new Map<string, string[]>();
   let prevSessionId: string | undefined;
   let sessionGeneration = 0;
+  let reservedAttachmentCount = 0;
+  let reservedAttachmentBytes = 0;
 
   createEffect(() => {
     const nextSid = props.sessionId;
@@ -135,6 +140,8 @@ export function Composer(props: ComposerProps) {
     setRemoteFiles([]);
     if (prevSessionId && nextSid && prevSessionId !== nextSid) {
       sessionGeneration += 1;
+      reservedAttachmentCount = 0;
+      reservedAttachmentBytes = 0;
       setSending(false);
       setHistory([]);
       setText("");
@@ -164,6 +171,8 @@ export function Composer(props: ComposerProps) {
         textareaRef?.focus();
         queueMicrotask(autoResize);
       },
+      isEmpty: () =>
+        untrack(() => text().length === 0 && attachments().length === 0 && editingQueueId() === null),
     });
   });
 
@@ -233,6 +242,15 @@ export function Composer(props: ComposerProps) {
     if (mentionIndex() >= len) setMentionIndex(0);
   });
 
+  createEffect(() => {
+    const cmds = matchingCommands();
+    if (cmds.length === 0) return;
+    const idx = slashIndex();
+    queueMicrotask(() => {
+      document.getElementById(`slash-cmd-${idx}`)?.scrollIntoView?.({ block: "nearest" });
+    });
+  });
+
   const autoResize = () => {
     if (!textareaRef) return;
     textareaRef.style.height = "auto";
@@ -278,55 +296,88 @@ export function Composer(props: ComposerProps) {
     const gen = sessionGeneration;
     const added: ComposerAttachment[] = [];
     const rejected: string[] = [];
-    for (const file of files) {
+    let callReservedCount = 0;
+    let callReservedBytes = 0;
+    const releaseReservation = (count: number, bytes: number) => {
       if (gen !== sessionGeneration) return;
-      const label = file.name || "file";
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        rejected.push(`${label} exceeds 8 MB limit`);
-        continue;
-      }
-      const id = `att-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-      const mime = file.type || "application/octet-stream";
-      if (mime.startsWith("image/")) {
-        try {
-          const data = await readFileAsBase64(file);
-          if (gen !== sessionGeneration) return;
-          added.push({ id, kind: "image", name: file.name || "image.png", mime, size: file.size, data });
-        } catch {
-          if (gen !== sessionGeneration) return;
-          rejected.push(`Could not read image ${label}`);
+      reservedAttachmentCount = Math.max(0, reservedAttachmentCount - count);
+      reservedAttachmentBytes = Math.max(0, reservedAttachmentBytes - bytes);
+    };
+    try {
+      for (const file of files) {
+        if (gen !== sessionGeneration) return;
+        const label = file.name || "file";
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          rejected.push(`${label} exceeds 8 MB limit`);
+          continue;
         }
-      } else {
-        try {
-          const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
-          if (gen !== sessionGeneration) return;
-          if (head.includes(0)) {
-            rejected.push(`${label} looks like a binary file (only images and text files are supported)`);
-            continue;
+        const cur = attachments();
+        const curBytes = cur.reduce((sum, a) => sum + a.size, 0);
+        if (cur.length + reservedAttachmentCount + 1 > MAX_ATTACHMENT_COUNT) {
+          rejected.push(`${label} exceeds ${MAX_ATTACHMENT_COUNT} attachment limit`);
+          continue;
+        }
+        if (curBytes + reservedAttachmentBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+          rejected.push(`${label} exceeds 32 MB total attachment limit`);
+          continue;
+        }
+        reservedAttachmentCount += 1;
+        reservedAttachmentBytes += file.size;
+        callReservedCount += 1;
+        callReservedBytes += file.size;
+        const releaseSingle = () => {
+          callReservedCount -= 1;
+          callReservedBytes -= file.size;
+          releaseReservation(1, file.size);
+        };
+        const id = `att-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+        const mime = file.type || "application/octet-stream";
+        if (mime.startsWith("image/")) {
+          try {
+            const data = await readFileAsBase64(file);
+            if (gen !== sessionGeneration) return;
+            added.push({ id, kind: "image", name: file.name || "image.png", mime, size: file.size, data });
+          } catch {
+            releaseSingle();
+            if (gen !== sessionGeneration) return;
+            rejected.push(`Could not read image ${label}`);
           }
-          const textContent = await readFileAsText(file);
-          if (gen !== sessionGeneration) return;
-          added.push({
-            id,
-            kind: "file",
-            name: file.name || "file.txt",
-            mime,
-            size: file.size,
-            textContent,
-          });
-        } catch {
-          if (gen !== sessionGeneration) return;
-          rejected.push(`Could not read ${label}`);
+        } else {
+          try {
+            const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+            if (gen !== sessionGeneration) return;
+            if (head.includes(0)) {
+              releaseSingle();
+              rejected.push(`${label} looks like a binary file (only images and text files are supported)`);
+              continue;
+            }
+            const textContent = await readFileAsText(file);
+            if (gen !== sessionGeneration) return;
+            added.push({
+              id,
+              kind: "file",
+              name: file.name || "file.txt",
+              mime,
+              size: file.size,
+              textContent,
+            });
+          } catch {
+            releaseSingle();
+            if (gen !== sessionGeneration) return;
+            rejected.push(`Could not read ${label}`);
+          }
         }
       }
-    }
-    if (gen !== sessionGeneration) return;
-    if (added.length > 0) {
-      props.onInvalidatePromptRetry?.();
-      setAttachments((prev) => [...prev, ...added]);
-    }
-    if (rejected.length > 0) {
-      props.onValidationError?.(rejected.join("; "));
+      if (gen !== sessionGeneration) return;
+      if (added.length > 0) {
+        props.onInvalidatePromptRetry?.();
+        setAttachments((prev) => [...prev, ...added]);
+      }
+      if (rejected.length > 0) {
+        props.onValidationError?.(rejected.join("; "));
+      }
+    } finally {
+      releaseReservation(callReservedCount, callReservedBytes);
     }
   };
 
@@ -577,7 +628,7 @@ export function Composer(props: ComposerProps) {
       aria-label="Attach image or file"
       onClick={() => fileInputRef?.click()}
     >
-      <Paperclip size={15} />
+      <Paperclip size={15} aria-hidden="true" />
     </button>
   );
 
@@ -593,7 +644,7 @@ export function Composer(props: ComposerProps) {
           title="Send (Enter)"
           onClick={() => void submit("prompt")}
         >
-          <ArrowUp size={16} />
+          <ArrowUp size={16} aria-hidden="true" />
         </button>
       }
     >
@@ -604,7 +655,7 @@ export function Composer(props: ComposerProps) {
           title="Steer running turn (Ctrl+S)"
           onClick={() => void submit("steer")}
         >
-          <CornerDownRight size={13} />
+          <CornerDownRight size={13} aria-hidden="true" />
           <span>Steer</span>
         </button>
       </Show>
@@ -615,7 +666,7 @@ export function Composer(props: ComposerProps) {
         title="Stop (Esc)"
         onClick={props.onCancel}
       >
-        <Square size={12} fill="currentColor" />
+        <Square size={12} fill="currentColor" aria-hidden="true" />
       </button>
     </Show>
   );
@@ -684,22 +735,20 @@ export function Composer(props: ComposerProps) {
                       <Show when={props.onUpdateQueued && item.lane === "follow_up"}>
                         <button
                           type="button"
-                          class="btn btn-ghost btn-sm"
-                          style={{ padding: "0 4px" }}
+                          class="btn btn-ghost btn-sm btn-icon-sm"
                           onClick={() =>
                             void props.onUpdateQueued?.(queueId(), { lane: "steer" }).catch(() => {})
                           }
                           title="Promote to steer"
                           aria-label="Promote queued input to steer"
                         >
-                          <CornerDownRight size={13} />
+                          <CornerDownRight size={13} aria-hidden="true" />
                         </button>
                       </Show>
                       <Show when={props.onUpdateQueued}>
                         <button
                           type="button"
-                          class="btn btn-ghost btn-sm"
-                          style={{ padding: "0 4px" }}
+                          class="btn btn-ghost btn-sm btn-icon-sm"
                           disabled={!editable()}
                           onClick={() => {
                             if (!editable()) return;
@@ -715,31 +764,29 @@ export function Composer(props: ComposerProps) {
                           }
                           aria-label="Edit queued input"
                         >
-                          <Pencil size={12} />
+                          <Pencil size={12} aria-hidden="true" />
                         </button>
                       </Show>
                     </>
                   }>
                     <button
                       type="button"
-                      class="btn btn-ghost btn-sm"
-                      style={{ padding: "0 4px" }}
+                      class="btn btn-ghost btn-sm btn-icon-sm"
                       onClick={() => void commitQueueEdit(queueId())}
                       title="Save queued edit"
                       aria-label="Save queued edit"
                     >
-                      <Check size={13} />
+                      <Check size={13} aria-hidden="true" />
                     </button>
                   </Show>
                   <button
                     type="button"
-                    class="btn btn-ghost btn-sm"
-                    style={{ padding: "0 4px" }}
+                    class="btn btn-ghost btn-sm btn-icon-sm"
                     onClick={() => props.onDeleteQueued(queueId())}
                     title="Remove queued input"
-                    aria-label="Remove queued input"
+                    aria-label={item.text ? `Remove queued input: ${item.text}` : "Remove queued input"}
                   >
-                    <X size={13} />
+                    <X size={13} aria-hidden="true" />
                   </button>
                 </div>
               );
@@ -749,7 +796,7 @@ export function Composer(props: ComposerProps) {
       </Show>
 
       <Show when={matchingCommands().length > 0}>
-        <div class="slash-popup" role="listbox" aria-label="Slash commands">
+        <div id="composer-slash-listbox" class="slash-popup" role="listbox" aria-label="Slash commands">
           <For each={matchingCommands()}>
             {(cmd, idx) => (
               <button
@@ -809,10 +856,10 @@ export function Composer(props: ComposerProps) {
         <Show when={isShellMode()}>
           <div class="composer-shell-bar" data-component="shell-mode-indicator">
             <span class="inline-flex items-center gap-1.5 font-medium">
-              <Terminal size={13} />
-              <span>Shell command mode</span>
+              <Terminal size={13} aria-hidden="true" />
+              <span>Shell prefix (! / !!)</span>
             </span>
-            <span class="text-muted-foreground">Runs in workspace shell</span>
+            <span class="text-muted-foreground">Not supported in web client (blocked from model)</span>
           </div>
         </Show>
 
@@ -851,8 +898,10 @@ export function Composer(props: ComposerProps) {
         <textarea
           ref={textareaRef}
           class="composer-textarea"
+          role="combobox"
           aria-label="Message input"
           aria-autocomplete="list"
+          aria-controls="composer-slash-listbox"
           aria-expanded={matchingCommands().length > 0 || mentionCandidates().length > 0}
           aria-activedescendant={
             matchingCommands().length > 0

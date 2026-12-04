@@ -1,24 +1,101 @@
-import { createEffect, createSignal, Show } from "solid-js";
-import type { ApprovalDecision } from "../rpc/types";
+import { createEffect, createMemo, createSignal, createUniqueId, Show } from "solid-js";
+import type { ApprovalDecision, ApprovalRequestParams, SessionSummary } from "../rpc/types";
 import type { PendingApproval } from "../state/store";
 import { DiffView } from "./DiffView";
 
 export interface ApprovalCardProps {
   approval: PendingApproval;
   queueCount?: number;
+  sessions?: SessionSummary[];
+  activeSessionId?: string | null;
+  onSwitchSession?: (sessionId: string) => void;
   onAnswer: (decision: ApprovalDecision, amendment?: unknown, reason?: string) => void;
+}
+
+interface DescribedAmendment {
+  ruleText: string;
+  lifetimeLabel: string;
+  scopeLabel: string | null;
+  broaderNote: string | null;
+}
+
+function describeProposedAmendment(
+  amendment: unknown,
+  params: ApprovalRequestParams,
+): DescribedAmendment | null {
+  if (!amendment) return null;
+  if (typeof amendment === "string") {
+    return {
+      ruleText: amendment,
+      lifetimeLabel: "Persistent rule (saved across sessions)",
+      scopeLabel: params.scope ?? null,
+      broaderNote: null,
+    };
+  }
+  if (typeof amendment !== "object" || Array.isArray(amendment)) {
+    return {
+      ruleText: JSON.stringify(amendment),
+      lifetimeLabel: "Persistent rule (saved across sessions)",
+      scopeLabel: params.scope ?? null,
+      broaderNote: null,
+    };
+  }
+  const rec = amendment as Record<string, unknown>;
+  const argv = Array.isArray(rec.argv)
+    ? rec.argv.filter((x): x is string => typeof x === "string")
+    : null;
+  const toolName = typeof rec.tool === "string" && rec.tool ? rec.tool : null;
+  const description = typeof rec.description === "string" && rec.description ? rec.description : null;
+  const expires = typeof rec.expires === "string" ? rec.expires : null;
+  const ruleScope =
+    typeof rec.scope === "string" && rec.scope
+      ? rec.scope
+      : params.scope ?? (params.unconfined ? "unconfined" : null);
+  const ruleCwd = typeof rec.cwd === "string" && rec.cwd ? rec.cwd : null;
+
+  const ruleText =
+    description ??
+    (argv && argv.length > 0
+      ? `command prefix: ${argv.join(" ")}`
+      : toolName
+        ? `tool: ${toolName}`
+        : JSON.stringify(amendment));
+
+  const lifetimeLabel =
+    expires === "session"
+      ? "This session only"
+      : expires && expires !== "never"
+        ? `Expires: ${expires}`
+        : "Persistent rule (saved across sessions)";
+
+  const scopeParts = [ruleScope ? `scope: ${ruleScope}` : null, ruleCwd ? `cwd: ${ruleCwd}` : null].filter(
+    Boolean,
+  );
+  const scopeLabel = scopeParts.length > 0 ? scopeParts.join(" · ") : null;
+
+  let broaderNote: string | null = null;
+  if (argv && argv.length > 0 && params.command && argv.join(" ").trim() !== params.command.trim()) {
+    broaderNote = `Covers all future commands starting with \`${argv.join(" ")}\` (broader than this single command).`;
+  } else if (!argv && toolName && expires !== "session") {
+    broaderNote = `Applies persistently to all \`${toolName}\` invocations matching this policy.`;
+  }
+
+  return { ruleText, lifetimeLabel, scopeLabel, broaderNote };
 }
 
 /**
  * Interactive approval prompt matching mare TUI/RPC decisions (`allow`, `allow_session`,
- * `allow_amend`, `deny`, `abort`) with diff-review gating, optional denial reason,
- * and IME-guarded keyboard shortcuts.
+ * `allow_amend`, `deny`, `abort`) with provenance, rule-scope transparency, diff-review gating,
+ * optional denial reason, and IME-guarded keyboard shortcuts.
  */
 export function ApprovalCard(props: ApprovalCardProps) {
   const [answered, setAnswered] = createSignal(false);
   const [reason, setReason] = createSignal("");
   const [diffReviewed, setDiffReviewed] = createSignal(false);
   let cardRef: HTMLDivElement | undefined;
+  const headingId = createUniqueId();
+  const blockNoticeId = createUniqueId();
+  const ruleNoticeId = createUniqueId();
   let composing = false;
   let compositionEnded = false;
 
@@ -62,12 +139,57 @@ export function ApprovalCard(props: ApprovalCardProps) {
   };
 
   const p = () => props.approval.params;
+  const provenance = createMemo(() => {
+    const params = p();
+    const sid = params.session_id ?? undefined;
+    const origin = params.origin ?? undefined;
+    const matchedSession = sid ? props.sessions?.find((s) => s.session_id === sid) : undefined;
+    const sessionLabel = sid
+      ? matchedSession?.name
+        ? `${matchedSession.name} (${sid})`
+        : sid
+      : null;
+    const isOtherSession = Boolean(sid && props.activeSessionId && sid !== props.activeSessionId);
+    const subagentTitle = origin
+      ? origin.label || origin.name || origin.agent_id || origin.subagent_id || null
+      : null;
+    const subagentId = origin?.subagent_id && origin.subagent_id !== subagentTitle ? origin.subagent_id : null;
+    const hasOriginDetails = Boolean(
+      subagentTitle || origin?.task || origin?.phase || origin?.parent_session_id,
+    );
+    return {
+      sid,
+      sessionLabel,
+      isOtherSession,
+      origin,
+      subagentTitle,
+      subagentId,
+      hasOriginDetails,
+    };
+  });
+
+  const amendmentRule = createMemo(() => describeProposedAmendment(p().proposed_amendment, p()));
+
+  const allowBtnDescribedBy = () => {
+    const ids: string[] = [];
+    if (approvalBlocked()) ids.push(blockNoticeId);
+    return ids.length > 0 ? ids.join(" ") : undefined;
+  };
+
+  const amendBtnDescribedBy = () => {
+    const ids: string[] = [];
+    if (approvalBlocked()) ids.push(blockNoticeId);
+    if (amendmentRule()) ids.push(ruleNoticeId);
+    return ids.length > 0 ? ids.join(" ") : undefined;
+  };
 
   return (
     <div
       ref={cardRef}
       class="approval-dock"
       data-component="approval-card"
+      role="region"
+      aria-labelledby={headingId}
       aria-busy={answered()}
       tabIndex={-1}
       on:keydown={onKeyDown}
@@ -83,8 +205,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
       }}
     >
       <div class="approval-strip">
-        <span>
-          <span class="status-dot dot-running" style={{ "margin-right": "8px" }} />
+        <span id={headingId}>
+          <span class="status-dot dot-running" aria-hidden="true" style={{ "margin-right": "8px" }} />
           Approval required · {p().kind === "network" ? `Network (${p().host ?? "unknown"})` : p().tool ?? "tool"}
         </span>
         <span class="inline-flex items-center gap-2" style={{ color: "var(--text-muted)", "font-weight": 400 }}>
@@ -101,6 +223,53 @@ export function ApprovalCard(props: ApprovalCardProps) {
       </div>
 
       <div class="approval-body">
+        <Show when={provenance().sessionLabel || provenance().hasOriginDetails}>
+          <div
+            class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground"
+            data-component="approval-provenance"
+          >
+            <Show when={provenance().sessionLabel}>
+              <span class="inline-flex flex-wrap items-center gap-1.5">
+                <span>
+                  session: <code>{provenance().sessionLabel}</code>
+                </span>
+                <Show when={provenance().isOtherSession}>
+                  <span class="rich-chip">Background session</span>
+                  <Show when={provenance().sid && props.onSwitchSession}>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-action="switch-approval-session"
+                      onClick={() => props.onSwitchSession?.(provenance().sid!)}
+                    >
+                      Switch to session
+                    </button>
+                  </Show>
+                </Show>
+              </span>
+            </Show>
+            <Show when={provenance().subagentTitle}>
+              <span>
+                subagent: <strong>{provenance().subagentTitle}</strong>
+                <Show when={provenance().subagentId}>
+                  <span> ({provenance().subagentId})</span>
+                </Show>
+                <Show when={provenance().origin?.phase}>
+                  <span> · {provenance().origin?.phase}</span>
+                </Show>
+              </span>
+            </Show>
+            <Show when={provenance().origin?.parent_session_id}>
+              <span>
+                parent session: <code>{provenance().origin?.parent_session_id}</code>
+              </span>
+            </Show>
+            <Show when={provenance().origin?.task}>
+              <span>task: {provenance().origin?.task}</span>
+            </Show>
+          </div>
+        </Show>
+
         <Show when={p().reason}>
           <div>{p().reason}</div>
         </Show>
@@ -123,10 +292,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
             onFullDiffViewed={() => setDiffReviewed(true)}
           />
           <Show when={approvalBlocked()}>
-            <div style={{ "font-size": "13px", color: "var(--warning)" }}>
+            <div id={blockNoticeId} style={{ "font-size": "13px", color: "var(--warning)" }}>
               Review the full diff (scroll to end or click “Mark reviewed”) before approving.
             </div>
           </Show>
+          <span class="sr-only" role="status" aria-live="polite">
+            {diffReviewed() ? "Diff reviewed, approval controls enabled" : ""}
+          </span>
         </Show>
 
         <Show when={!p().command && !p().diff && p().arguments}>
@@ -144,6 +316,34 @@ export function ApprovalCard(props: ApprovalCardProps) {
             <pre class="tool-pre">{JSON.stringify(p().requested_permissions, null, 2)}</pre>
           </div>
         </Show>
+
+        <div
+          id={ruleNoticeId}
+          class="text-[12.5px] text-muted-foreground flex flex-col gap-0.5"
+          data-component="approval-rule-scope"
+        >
+          <div>
+            <span>
+              <strong>Allow session:</strong> This session only (reused until session or permissions change)
+            </span>
+          </div>
+          <Show when={amendmentRule()}>
+            {(rule) => (
+              <>
+                <div>
+                  <strong>Always allow:</strong> {rule().ruleText} ·{" "}
+                  <span>lifetime: {rule().lifetimeLabel}</span>
+                  <Show when={rule().scopeLabel}>
+                    <span> · {rule().scopeLabel}</span>
+                  </Show>
+                </div>
+                <Show when={rule().broaderNote}>
+                  <div style={{ color: "var(--warning)" }}>{rule().broaderNote}</div>
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
 
         <input
           type="text"
@@ -177,6 +377,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           type="button"
           class="btn"
           disabled={answered() || approvalBlocked()}
+          aria-describedby={allowBtnDescribedBy()}
           onClick={() => submit("allow_session")}
         >
           Allow session
@@ -186,6 +387,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             type="button"
             class="btn"
             disabled={answered() || approvalBlocked()}
+            aria-describedby={amendBtnDescribedBy()}
             onClick={() => submit("allow_amend", p().proposed_amendment)}
           >
             Always allow
@@ -195,6 +397,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           type="button"
           class="btn btn-primary"
           disabled={answered() || approvalBlocked()}
+          aria-describedby={allowBtnDescribedBy()}
           onClick={() => submit("allow")}
         >
           Allow once

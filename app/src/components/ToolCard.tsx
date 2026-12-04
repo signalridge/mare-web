@@ -1,7 +1,6 @@
 import {
   Bot,
   Braces,
-  ChevronDown,
   ChevronRight,
   Clock,
   Code2,
@@ -26,22 +25,22 @@ const OUTPUT_PREVIEW_CHARS = 16_000;
 function ToolTypeIcon(props: { name: string }) {
   const n = props.name;
   if (n === "read" || n === "write" || n === "edit" || n === "apply_patch") {
-    return <FileCode2 size={13} class="text-muted-foreground shrink-0" />;
+    return <FileCode2 size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
   }
   if (n === "bash" || n === "powershell" || n.startsWith("terminal_") || n.startsWith("job_")) {
-    return <Terminal size={13} class="text-muted-foreground shrink-0" />;
+    return <Terminal size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
   }
-  if (n.startsWith("subagent")) return <Bot size={13} class="text-muted-foreground shrink-0" />;
-  if (n.startsWith("web_")) return <Globe size={13} class="text-muted-foreground shrink-0" />;
-  if (n === "todo_write") return <ListTodo size={13} class="text-muted-foreground shrink-0" />;
-  if (n === "mermaid") return <Workflow size={13} class="text-muted-foreground shrink-0" />;
-  if (n.startsWith("codemode")) return <Code2 size={13} class="text-muted-foreground shrink-0" />;
-  if (n.startsWith("worktree_")) return <GitBranch size={13} class="text-muted-foreground shrink-0" />;
-  if (n.startsWith("schedule_")) return <Clock size={13} class="text-muted-foreground shrink-0" />;
+  if (n.startsWith("subagent")) return <Bot size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
+  if (n.startsWith("web_")) return <Globe size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
+  if (n === "todo_write") return <ListTodo size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
+  if (n === "mermaid") return <Workflow size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
+  if (n.startsWith("codemode")) return <Code2 size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
+  if (n.startsWith("worktree_")) return <GitBranch size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
+  if (n.startsWith("schedule_")) return <Clock size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
   if (n === "grep" || n === "glob" || n.startsWith("session_")) {
-    return <Search size={13} class="text-muted-foreground shrink-0" />;
+    return <Search size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
   }
-  return <Wrench size={13} class="text-dim-foreground shrink-0" />;
+  return <Wrench size={13} class="text-dim-foreground shrink-0" aria-hidden="true" />;
 }
 
 export function ToolCard(props: {
@@ -106,13 +105,12 @@ export function ToolCard(props: {
     <AppCollapsible
       open={open()}
       onOpenChange={setOpen}
-      useViewTransition={true}
       variant="tool"
       dataComponent="tool-card"
     >
       <AppCollapsibleTrigger class="collapsible-trigger" aria-expanded={open()}>
         <span class="collapsible-trigger-left">
-          <span class={`status-dot dot-${props.tool.status}`} />
+          <span class={`status-dot dot-${props.tool.status}`} aria-hidden="true" />
           <ToolTypeIcon name={props.tool.name} />
           <span class="collapsible-title">{presenter().summarize(props.tool)}</span>
         </span>
@@ -122,15 +120,20 @@ export function ToolCard(props: {
               ? "persist failed"
               : props.tool.status}
           </span>
-          {open() ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <ChevronRight size={14} class="collapsible-chevron" aria-hidden="true" />
         </span>
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="collapsible-body">
         <Show when={open()}>
           <Show when={presenter().renderBody}>
             <div class="flex justify-end">
-              <Button size="sm" variant="ghost" onClick={() => setShowRaw((v) => !v)}>
-                <Braces size={12} />
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-pressed={showRaw()}
+                onClick={() => setShowRaw((v) => !v)}
+              >
+                <Braces size={12} aria-hidden="true" />
                 <span>{showRaw() ? "Rich view" : "Raw payload"}</span>
               </Button>
             </div>

@@ -4,7 +4,7 @@ import { render } from "solid-js/web";
 import { App } from "../src/App";
 import { ApprovalCard } from "../src/components/ApprovalCard";
 import { AppDialog, AppDialogBody, AppDialogFooter, AppDialogHeader, AppDialogTitle } from "../src/components/ui/dialog";
-import { Composer } from "../src/components/Composer";
+import { Composer, MAX_ATTACHMENT_COUNT, MAX_TOTAL_ATTACHMENT_BYTES } from "../src/components/Composer";
 import { DiffView } from "../src/components/DiffView";
 import { InspectorPane, type InspectorTab } from "../src/components/InspectorPane";
 import { InteractionDialog } from "../src/components/InteractionDialog";
@@ -169,6 +169,89 @@ describe("ApprovalCard", () => {
     expect(allowBtn.disabled).toBe(false);
     allowBtn.click();
     expect(calls).toEqual(["allow"]);
+  });
+
+  test("#28: ApprovalCard displays originating session/subagent provenance and rule lifetime/scope", () => {
+    const root = mount(() => (
+      <ApprovalCard
+        sessions={[
+          {
+            session_id: "sess-worker",
+            name: "Worker Session",
+            cwd: "/repo/worker",
+            loaded: true,
+            created_at: 1,
+            updated_at: 2,
+          },
+        ]}
+        activeSessionId="sess-main"
+        approval={{
+          rpcId: 9,
+          params: {
+            kind: "tool",
+            session_id: "sess-worker",
+            tool: "bash",
+            command: "git status --short",
+            cwd: "/repo/worker",
+            scope: "session",
+            origin: {
+              subagent_id: "sub-42",
+              label: "reviewer",
+              phase: "executing",
+              task: "Audit diff",
+              parent_session_id: "sess-main",
+            },
+            proposed_amendment: {
+              argv: ["git"],
+              scope: "workspace",
+              cwd: "/repo/worker",
+              expires: "never",
+              description: "always allow `git` (workspace)",
+            },
+          },
+          resolve: () => {},
+        }}
+        onAnswer={() => {}}
+      />
+    ));
+
+    const prov = root.querySelector('[data-component="approval-provenance"]')?.textContent ?? "";
+    expect(prov).toContain("Worker Session (sess-worker)");
+    expect(prov).toContain("Background session");
+    expect(prov).toContain("reviewer");
+    expect(prov).toContain("sub-42");
+    expect(prov).toContain("Audit diff");
+    expect(prov).toContain("sess-main");
+
+    const rule = root.querySelector('[data-component="approval-rule-scope"]')?.textContent ?? "";
+    expect(rule).toContain("always allow `git` (workspace)");
+    expect(rule).toContain("Persistent rule (saved across sessions)");
+    expect(rule).toContain("scope: workspace");
+    expect(rule).toContain("broader than this single command");
+
+    const sessionOnlyRoot = mount(() => (
+      <ApprovalCard
+        approval={{
+          rpcId: 10,
+          params: {
+            kind: "tool",
+            session_id: "sess-main",
+            tool: "edit",
+            cwd: "/repo",
+            proposed_amendment: {
+              tool: "edit",
+              expires: "session",
+              description: "allow all edit calls this session",
+            },
+          },
+          resolve: () => {},
+        }}
+        onAnswer={() => {}}
+      />
+    ));
+    const sessRule = sessionOnlyRoot.querySelector('[data-component="approval-rule-scope"]')?.textContent ?? "";
+    expect(sessRule).toContain("allow all edit calls this session");
+    expect(sessRule).toContain("This session only");
   });
 });
 
@@ -1440,6 +1523,95 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
     expect(runtimeRoot.textContent).not.toContain("300m window");
   });
 
+  test("#32: InspectorPane Changes memo preserves row and expanded DiffView DOM identity across unrelated text deltas", async () => {
+    let entries: TimelineEntry[] = [
+      {
+        kind: "tool_call",
+        entryId: "e-tool",
+        tool: {
+          type: "tool_call",
+          toolCallId: "t1",
+          name: "edit",
+          argumentsText: "{}",
+          arguments: { path: "src/keep.ts", old_string: "a", new_string: "b" },
+          status: "completed",
+        },
+      },
+    ];
+    const [entriesSig, setEntriesSig] = createSignal<TimelineEntry[]>(entries);
+
+    const root = mount(() => (
+      <InspectorPane
+        open={true}
+        activeTab="changes"
+        onTabChange={() => {}}
+        onClose={() => {}}
+        entries={entriesSig()}
+        subagents={[]}
+        pendingApprovalsCount={0}
+        usage={null}
+        model={null}
+        effort={null}
+        modelScope="global"
+        effortScope="global"
+        permission={null}
+        uiResponder={true}
+        session={null}
+        hostStatus={null}
+        serverInfo={null}
+        protocolVersion="3.0"
+      />
+    ));
+
+    const rowBefore = root.querySelector(".inspector-row") as HTMLElement | null;
+    expect(rowBefore).not.toBeNull();
+    (rowBefore!.querySelector("button.collapsible-trigger") as HTMLButtonElement).click();
+    await Bun.sleep(5);
+    const diffBefore = root.querySelector('[data-component="diff-view"]') as HTMLElement | null;
+    expect(diffBefore).not.toBeNull();
+
+    // Stream an unrelated text chunk on another item
+    entries = applyTimelineEventImmutable(entries, {
+      type: "item/delta",
+      seq: 10,
+      session_epoch: "ep1",
+      data: { item_id: "b", kind: "text", offset: 0, delta: "hello" },
+    }).next;
+    setEntriesSig(entries);
+    entries = applyTimelineEventImmutable(entries, {
+      type: "item/delta",
+      seq: 11,
+      session_epoch: "ep1",
+      data: { item_id: "b", kind: "text", offset: 5, delta: " world" },
+    }).next;
+    setEntriesSig(entries);
+    await Bun.sleep(5);
+
+    expect(root.querySelector(".inspector-row")).toBe(rowBefore);
+    expect(root.querySelector('[data-component="diff-view"]')).toBe(diffBefore);
+
+    // Real new diff updates immediately while existing file DOM stays intact
+    setEntriesSig([
+      ...entries,
+      {
+        kind: "tool_call",
+        entryId: "e-tool-2",
+        tool: {
+          type: "tool_call",
+          toolCallId: "t2",
+          name: "write",
+          argumentsText: "{}",
+          arguments: { path: "src/new.ts", content: "export const n = 1;" },
+          status: "completed",
+        },
+      },
+    ]);
+    await Bun.sleep(5);
+    expect(root.querySelectorAll(".inspector-row").length).toBe(2);
+    expect(root.querySelector(".inspector-row")).toBe(rowBefore);
+    expect(root.querySelector('[data-component="diff-view"]')).toBe(diffBefore);
+  });
+
   test("StatusBar chooses highest-utilization rate window and supports radiogroup arrow switching", async () => {
     const scopes: string[] = [];
     let openModel!: () => void;
@@ -2324,7 +2496,38 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
 
     for (const fn of cleanupFns.splice(0)) fn();
 
-    // 3. mcp.elicitation: blocks javascript: URL XSS, validates array/object, typed number enum, whitespace, const, minLength, min/max, pattern
+    // 3. mcp.elicitation: URL mode disables Accept on unsafe URL; form mode validates UTF-8 code points, array item choices, and drops remote regex
+    let unsafeUrlOut: unknown = null;
+    const unsafeCleanup = mount(() => (
+      <InteractionDialog
+        dialog={{
+          kind: "elicitation",
+          rpcId: 302,
+          params: {
+            server: "evil-mcp",
+            mode: "url",
+            url: "javascript:alert(1)",
+            message: "Authenticate",
+          },
+          resolve: (res) => {
+            unsafeUrlOut = res;
+          },
+        }}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(document.body.querySelector('[data-component="unsafe-url-warning"]')).not.toBeNull();
+    expect(document.body.querySelector("a")).toBeNull();
+    const unsafeAccept = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Accept",
+    ) as HTMLButtonElement;
+    expect(unsafeAccept.disabled).toBe(true);
+    unsafeAccept.click();
+    expect(unsafeUrlOut).toBeNull();
+    unsafeCleanup.remove();
+    document.body.innerHTML = "";
+    for (const fn of cleanupFns.splice(0)) fn();
+
     let elicitOut: unknown = null;
     mount(() => (
       <InteractionDialog
@@ -2332,16 +2535,21 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
           kind: "elicitation",
           rpcId: 303,
           params: {
-            server: "evil-mcp",
-            mode: "url",
-            url: "javascript:alert(1)",
+            server: "good-mcp",
+            mode: "form",
             message: "Check schema",
             requested_schema: {
               type: "object",
-              required: ["name", "count"],
+              required: ["name", "count", "scopes"],
               properties: {
-                name: { type: "string", minLength: 3, pattern: "^[a-z]+$" },
+                name: { type: "string", minLength: 1, maxLength: 5, pattern: "^(a+)+$" },
+                emoji: { type: "string", maxLength: 1 },
                 count: { type: "integer", minimum: 1, maximum: 10 },
+                scopes: {
+                  type: "array",
+                  items: { type: "string", enum: ["read", "write", "admin"] },
+                  minItems: 1,
+                },
                 tier: { type: "number", enum: [1, 2, 3], default: 1 },
                 tags: { type: "array", default: ["a"] },
                 meta: { type: "object", default: { ok: true } },
@@ -2357,15 +2565,11 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     ));
     await Bun.sleep(15);
 
-    // Blocked javascript: URL renders warning and zero <a href>
-    expect(document.body.querySelector('[data-component="unsafe-url-warning"]')).not.toBeNull();
-    expect(document.body.querySelector('a[href^="javascript:"]')).toBeNull();
-    expect(document.body.querySelector("a")).toBeNull();
-
     const accept = Array.from(document.body.querySelectorAll("button")).find(
       (b) => b.textContent?.trim() === "Accept",
     ) as HTMLButtonElement;
     const nameIn = document.body.querySelector("#elicit-name") as HTMLInputElement;
+    const emojiIn = document.body.querySelector("#elicit-emoji") as HTMLInputElement;
     const countIn = document.body.querySelector("#elicit-count") as HTMLInputElement;
 
     // Whitespace-only on required string and number fails
@@ -2378,16 +2582,32 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(elicitOut).toBeNull();
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("name");
 
-    nameIn.value = "alpha";
+    // Non-matching pattern string ("!x!") still succeeds because untrusted regex execution is dropped (#34 C-22),
+    // and single astral emoji "🙂" has code-point length 1 so maxLength: 1 passes.
+    nameIn.value = "!x!";
     nameIn.dispatchEvent(new Event("input", { bubbles: true }));
+    emojiIn.value = "🙂";
+    emojiIn.dispatchEvent(new Event("input", { bubbles: true }));
     accept.click();
     await Bun.sleep(5);
     expect(elicitOut).toBeNull();
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("count");
 
-    // Fill valid count, select numeric enum option 2 (value index 1 -> numeric 2)
+    // Checkscopes minItems fails cleanly until checked
     countIn.value = "5";
     countIn.dispatchEvent(new Event("input", { bubbles: true }));
+    accept.click();
+    await Bun.sleep(5);
+    expect(elicitOut).toBeNull();
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("scopes");
+
+    const scopeCheckboxes = Array.from(
+      document.body.querySelectorAll("#elicit-scopes input[type='checkbox']"),
+    ) as HTMLInputElement[];
+    expect(scopeCheckboxes.length).toBe(3);
+    scopeCheckboxes[1]!.checked = true;
+    scopeCheckboxes[1]!.dispatchEvent(new Event("change", { bubbles: true }));
+
     const tierSel = document.body.querySelector("#elicit-tier") as HTMLSelectElement;
     tierSel.selectedIndex = 1;
     tierSel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -2396,13 +2616,109 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(elicitOut).toEqual({
       action: "accept",
       content: {
-        name: "alpha",
+        name: "!x!",
+        emoji: "🙂",
+        scopes: ["write"],
         count: 5,
         tier: 2,
         tags: ["a"],
         meta: { ok: true },
         tokenConst: "fixed",
       },
+    });
+  });
+
+  test("#26: InteractionDialog select aligns filtered Enter index, blocks empty Enter, and renders params.keys buttons cleanly", async () => {
+    const resolved: unknown[] = [];
+    const [dlg, setDlg] = createSignal<import("../src/state/store").PendingDialog | undefined>({
+      kind: "select",
+      rpcId: 401,
+      params: {
+        select_id: "pick-keys",
+        title: "Model Picker",
+        items: [
+          { label: "Alpha", item_id: "a", value: "alpha" },
+          { label: "Beta", item_id: "b", value: "beta" },
+        ],
+        keys: [{ key: "ctrl+s", label: "This session only" }],
+      },
+      resolve: (res) => resolved.push(res),
+    });
+
+    mount(() => <InteractionDialog dialog={dlg()} />);
+    await Bun.sleep(10);
+
+    // Filter down to "Beta" -> Enter submits index 1 (NOT stale hidden index 0!)
+    const filterIn = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    filterIn.value = "Beta";
+    filterIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(5);
+
+    // Clicking a row when params.keys is non-empty highlights without auto-submitting
+    const betaBtn = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Beta"),
+    ) as HTMLButtonElement;
+    betaBtn.click();
+    expect(resolved.length).toBe(0);
+
+    // Footer renders primary "Select" button + explicit action key button ("This session only")
+    const sessionOnlyBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("This session only"),
+    ) as HTMLButtonElement;
+    expect(sessionOnlyBtn).toBeDefined();
+    sessionOnlyBtn.click();
+    expect(resolved.pop()).toMatchObject({
+      index: 1,
+      item_id: "b",
+      value: "beta",
+      key: "ctrl+s",
+      filter: "Beta",
+    });
+
+    // Global shortcut Ctrl+S keydown must NOT be hijacked by dialog
+    const ctrlS = new KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true, bubbles: true });
+    document.body.querySelector('[role="dialog"]')?.dispatchEvent(ctrlS);
+    expect(ctrlS.defaultPrevented).toBe(false);
+
+    // Filtering to zero matches disables key/confirm buttons and suppresses Enter
+    filterIn.value = "NoMatchXYZ";
+    filterIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(5);
+    expect(sessionOnlyBtn.disabled).toBe(true);
+    filterIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(resolved.length).toBe(0);
+
+    // Filter back to "Beta" and press Enter -> submits index 1
+    filterIn.value = "Beta";
+    filterIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(5);
+    filterIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(resolved.pop()).toMatchObject({ index: 1, item_id: "b", filter: "Beta" });
+
+    // Multi-select + keys passes selected_indices alongside active index + key
+    setDlg({
+      kind: "select",
+      rpcId: 402,
+      params: {
+        select_id: "pick-multi-keys",
+        multi: true,
+        items: [
+          { label: "One", checked: true },
+          { label: "Two" },
+        ],
+        keys: [{ key: "tab", label: "Parameters" }],
+      },
+      resolve: (res) => resolved.push(res),
+    });
+    await Bun.sleep(10);
+    const paramBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Parameters"),
+    ) as HTMLButtonElement;
+    paramBtn.click();
+    expect(resolved.pop()).toMatchObject({
+      index: 0,
+      selected_indices: [0],
+      key: "tab",
     });
   });
 
@@ -5658,5 +5974,1031 @@ describe("Studio workbench shell & harness layout", () => {
     });
 
     store.stop();
+  });
+});
+
+describe("UI interaction, focus, theme, and layout behaviors", () => {
+  test("#37: OverlaySurface routes X, Escape, and backdrop close through unified keymap-first close with opening_id target, and lets non-responders close locally", async () => {
+    const closeTargets: any[] = [];
+    const keymapCalls: any[] = [];
+    let handleEscInKeymap = true;
+    const [responder, setResponder] = createSignal(true);
+    const [ov, setOv] = createSignal<any>({
+      session_id: "s-1",
+      title: "Help",
+      open: true,
+      opening_id: "ov-1",
+      context: "help",
+      node: { type: "text", text: "Help content" },
+    });
+
+    const root = mount(() => (
+      <OverlaySurface
+        overlay={ov()}
+        uiResponder={responder()}
+        onClose={(t) => closeTargets.push(t)}
+        onGetKeymap={async () => ({ actions: [], bindings: [] })}
+        onCallKeymap={async (opts) => {
+          keymapCalls.push(opts);
+          return handleEscInKeymap;
+        }}
+      />
+    ));
+
+    await Bun.sleep(15);
+    // 1. Clicking X when keymap handles "esc" delegates to keymap and does not force-close yet
+    (document.body.querySelector('button[aria-label="Close overlay"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(keymapCalls).toEqual([{ context: "help", key: "esc" }]);
+    expect(closeTargets.length).toBe(0);
+
+    // 2. When keymap returns false, X falls back to onClose with captured { session_id, title, opening_id }
+    handleEscInKeymap = false;
+    (document.body.querySelector('button[aria-label="Close overlay"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(closeTargets[0]).toEqual({ session_id: "s-1", title: "Help", opening_id: "ov-1" });
+
+    // 3. Escape key inside overlay surface goes through same unified path
+    const surface = document.body.querySelector('[data-component="overlay-surface"]') as HTMLElement;
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await Bun.sleep(10);
+    expect(closeTargets[1]).toEqual({ session_id: "s-1", title: "Help", opening_id: "ov-1" });
+
+    // 4. Non-responder viewer bypasses keymap RPC and closes locally
+    setResponder(false);
+    await Bun.sleep(10);
+    const callsBeforeViewer = keymapCalls.length;
+    (document.body.querySelector('button[aria-label="Close overlay"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(keymapCalls.length).toBe(callsBeforeViewer);
+    expect(closeTargets[2]).toEqual({ session_id: "s-1", title: "Help", opening_id: "ov-1" });
+    setOv(null);
+  });
+
+  test("#39 & #42: App theme toggle updates panel iframe on first toggle, guards during create, auto-focuses composer, restores Search focus on Esc, and handles Alt shortcuts inside composer", async () => {
+    const sent: any[] = [];
+    let releaseCreate: (() => void) | null = null;
+    let createCount = 0;
+
+    class UxWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: ["webserver.list_panels", "webserver.list_assets", "webserver.open_panel", "session.create", "llm.set_model", "llm.set_effort"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep1", name: "S1", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", revision: 1, styles: {} });
+        } else if (msg.method === "llm.list_models") {
+          reply({
+            data: [
+              { ref: "openai/gpt-5", provider: "openai", model_id: "gpt-5", available: true, ready: true, reasoning: true, efforts: ["low", "medium", "high"], images: false, defer_loading: false, parameters: [] },
+              { ref: "anthropic/sonnet", provider: "anthropic", model_id: "sonnet", available: true, ready: true, reasoning: true, efforts: ["low", "high"], images: false, defer_loading: false, parameters: [] },
+            ],
+          });
+        } else if (msg.method === "llm.get_model") {
+          reply({ ref: "openai/gpt-5", provider: "openai", model_id: "gpt-5", available: true, ready: true, reasoning: true, efforts: ["low", "medium", "high"], images: false, defer_loading: false, parameters: [] });
+        } else if (msg.method === "options.get") {
+          reply({ thinking_level: "low", effort: "low" });
+        } else if (msg.method === "webserver.list_panels") {
+          reply({
+            data: [
+              {
+                plugin: "p",
+                panel_id: "sched",
+                title: "Schedule",
+                slot: "main",
+                scope: "host",
+                entry_url: "/panels/sched.html",
+                ready: true,
+                order: 1,
+                asset_id: "a1",
+                asset_epoch: "ep-a1",
+                dist_digest: "sha256:" + "a".repeat(64),
+              },
+            ],
+          });
+        } else if (msg.method === "webserver.list_assets") {
+          reply({ data: [] });
+        } else if (msg.method === "webserver.open_panel") {
+          reply({ instance_id: "inst-1", panel: { plugin: "p", panel_id: "sched" }, mount_generation: "ep-1", methods: [] });
+        } else if (msg.method === "session.create") {
+          createCount += 1;
+          const sid = `s-new-${createCount}`;
+          releaseCreate = () =>
+            this.emitMsg({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: sid, session_epoch: `ep-${sid}`, name: "", cwd: "/repo", loaded: true },
+            });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: msg.params.session_id, session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "status.get") {
+          reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      }
+      close() {}
+    }
+
+    let ws!: UxWs;
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (ws = new UxWs()) });
+    try {
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(45);
+
+      // 1. While Composer textarea is focused: Alt+M cycles model and Alt+. steps effort; Ctrl+F & Esc restores focus to composer
+      const textarea = root.querySelector("textarea.composer-textarea") as HTMLTextAreaElement;
+      textarea.focus();
+      expect(document.activeElement).toBe(textarea);
+
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "m", altKey: true, bubbles: true }));
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: ".", altKey: true, bubbles: true }));
+      await Bun.sleep(15);
+      expect(sent.some((m) => m.method === "llm.set_model" && m.params?.ref === "anthropic/sonnet")).toBe(true);
+      expect(sent.some((m) => m.method === "llm.set_effort" && m.params?.effort === "medium")).toBe(true);
+
+      // Ctrl+F focuses transcript search, and Esc closes search restoring focus back to composer textarea
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
+      await Bun.sleep(20);
+      const searchInput = root.querySelector('input[aria-label="Search transcript"]') as HTMLInputElement;
+      expect(document.activeElement).toBe(searchInput);
+      searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Bun.sleep(20);
+      expect(document.activeElement).toBe(textarea);
+
+      // 3. Clicking "New thread" disables New thread, Composer, and Rename during create, then auto-focuses Composer
+      const newThreadBtn = root.querySelector('button[aria-label="New thread"]') as HTMLButtonElement;
+      newThreadBtn.focus();
+      newThreadBtn.click();
+      await Bun.sleep(10);
+      expect(newThreadBtn.disabled).toBe(true);
+      expect(textarea.disabled).toBe(true);
+      const titleBtn = root.querySelector("button.session-title-btn") as HTMLButtonElement;
+      expect(titleBtn.disabled).toBe(true);
+
+      releaseCreate?.();
+      await Bun.sleep(45);
+      expect(newThreadBtn.disabled).toBe(false);
+      expect(textarea.disabled).toBe(false);
+      expect(document.activeElement).toBe(textarea);
+
+      // 4. Long toast renders .toast-text and accessible .toast-dismiss button
+      store.notify("x".repeat(300) + "/status/long/path", "error");
+      await Bun.sleep(10);
+      const toastText = root.querySelector(".toast-item .toast-text");
+      const toastDismiss = root.querySelector(".toast-item .toast-dismiss");
+      expect(toastText).not.toBeNull();
+      expect(toastDismiss).not.toBeNull();
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("#42 & #43: Timeline hides Fork before first completed turn and renders <attached_file>/<file> as chips while keeping fenced code intact", () => {
+    const entries: TimelineEntry[] = [
+      {
+        kind: "user",
+        id: "u1",
+        entryId: "e-u1",
+        text: 'Check this file\n<attached_file name="notes.txt">\nsecret\n</attached_file>\n<file path="src/main.ts">\nconst x = 1;\n</file>\n```xml\n<file path="example.ts">\n</file>\n```',
+        images: [],
+      },
+      {
+        kind: "assistant",
+        id: "a1-step",
+        entryId: "e-a1-step",
+        streaming: false,
+        stopReason: "tool_use",
+        blocks: [{ type: "text", text: "Running tool", byteOffset: 1 }],
+      },
+      {
+        kind: "assistant",
+        id: "a1-final",
+        entryId: "e-a1-final",
+        streaming: false,
+        stopReason: "end_turn",
+        blocks: [{ type: "text", text: "Turn 1 complete", byteOffset: 1 }],
+      },
+      {
+        kind: "user",
+        id: "u2",
+        entryId: "e-u2",
+        text: "Follow-up prompt",
+        images: [],
+      },
+      {
+        kind: "assistant",
+        id: "a2",
+        entryId: "e-a2",
+        streaming: false,
+        stopReason: "end_turn",
+        blocks: [{ type: "text", text: "Turn 2 complete", byteOffset: 1 }],
+      },
+    ];
+
+    const root = mount(() => (
+      <div style={{ height: "600px", width: "800px" }}>
+        <Timeline entries={entries} onForkEntry={() => {}} />
+      </div>
+    ));
+
+    // Wait-free fallback: check each TimelineEntryView mounted directly + via Timeline
+    const userViews = root.querySelectorAll('[data-entry-kind="user"]');
+    if (userViews.length >= 2) {
+      expect(userViews[0]!.querySelector('button[aria-label="Fork from here"]')).toBeNull();
+      expect(userViews[1]!.querySelector('button[aria-label="Fork from here"]')).not.toBeNull();
+    }
+
+    // Verify TimelineEntryView hides Fork when canFork={false} and renders file attachment chips cleanly
+    const u1Root = mount(() => <TimelineEntryView entry={entries[0]!} canFork={false} onForkEntry={() => {}} />);
+    expect(u1Root.querySelector('button[aria-label="Fork from here"]')).toBeNull();
+    const chips = Array.from(u1Root.querySelectorAll('[data-component="user-file-chip"]')).map((el) => el.textContent);
+    expect(chips).toEqual(["notes.txt", "src/main.ts"]);
+    expect(u1Root.querySelector(".msg-user")?.textContent).not.toContain("secret");
+    expect(u1Root.querySelector(".msg-user")?.textContent).toContain("example.ts");
+
+    const u2Root = mount(() => <TimelineEntryView entry={entries[3]!} canFork={true} onForkEntry={() => {}} />);
+    expect(u2Root.querySelector('button[aria-label="Fork from here"]')).not.toBeNull();
+  });
+
+  test("#43: InspectorPane preserves Changes trailing filename, renders active panel slot above list & scrolls into view, and InteractionDialog uses visual checkboxes without raw [ ]/[x]", async () => {
+    const entries: TimelineEntry[] = [
+      {
+        kind: "assistant",
+        id: "a-chg",
+        streaming: false,
+        blocks: [
+          {
+            type: "tool_call",
+            toolCallId: "tc-edit",
+            name: "edit",
+            argumentsText: "{}",
+            arguments: { path: "/repo/src/deeply/nested/folder/important_component.tsx" },
+            status: "completed",
+            output: "",
+            outputByteOffset: 0,
+            details: { path: "/repo/src/deeply/nested/folder/important_component.tsx", diff: "@@ -1 +1 @@\n-a\n+b" },
+          },
+        ],
+      },
+    ];
+    let scrolledSlot = false;
+    const panels = [
+      {
+        plugin: "p",
+        panel_id: "sched",
+        title: "Schedule",
+        slot: "inspector" as const,
+        scope: "host" as const,
+        entry_url: "/panels/sched.html",
+        ready: true,
+        order: 1,
+        asset_id: "a1",
+        asset_epoch: "ep1",
+        dist_digest: "sha256:" + "a".repeat(64),
+      },
+    ];
+    const [tab, setTab] = createSignal<InspectorTab>("changes");
+    const [selectedPanel, setSelectedPanel] = createSignal<any>(null);
+    const inspRoot = mount(() => (
+      <InspectorPane
+        open={true}
+        activeTab={tab()}
+        onTabChange={setTab}
+        entries={entries}
+        subagents={[]}
+        permission={{ preset: "auto" }}
+        session={{ session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true }}
+        uiResponder={true}
+        panelsSupported={true}
+        panels={panels}
+        activeInspectorPanel={selectedPanel() ? { plugin: "p", panel_id: "sched" } : null}
+        selectedInspectorPanel={selectedPanel()}
+      />
+    ));
+
+    // Changes tab splits workspace-relative dir vs trailing filename
+    expect(inspRoot.querySelector(".change-path-dir")?.textContent).toBe("src/deeply/nested/folder/");
+    expect(inspRoot.querySelector(".change-path-file")?.textContent).toBe("important_component.tsx");
+
+    // Runtime tab puts opened inspector panel slot BEFORE panel list & calls scrollIntoView
+    setTab("runtime");
+    await Bun.sleep(10);
+    const origSIV = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function () {
+      if ((this as HTMLElement).getAttribute("data-panel-slot") === "inspector") {
+        scrolledSlot = true;
+      }
+    };
+    try {
+      setSelectedPanel(panels[0]);
+      await Bun.sleep(15);
+      expect(scrolledSlot).toBe(true);
+      const section = inspRoot.querySelector('[data-inspector-panel="panels"]')!;
+      const slotEl = section.querySelector('[data-panel-slot="inspector"]')!;
+      const listEl = section.querySelector(".inspector-panel-list")!;
+      expect(Boolean(slotEl.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origSIV;
+    }
+
+    // InteractionDialog strips plugin [ ] / [x] prefixes into visual .dialog-checkbox indicators
+    const [dlg, setDlg] = createSignal<any>({
+      kind: "select",
+      rpcId: 501,
+      params: {
+        title: "Which features?",
+        items: [
+          { label: "[x] Option Alpha", detail: "Selected" },
+          { label: "[ ] Option Beta", detail: "Unselected" },
+        ],
+      },
+      resolve: () => {},
+    });
+    mount(() => <InteractionDialog dialog={dlg()} />);
+    await Bun.sleep(15);
+    const dlgEl = document.body.querySelector(".dialog-content")!;
+    expect(dlgEl.textContent).not.toContain("[x]");
+    expect(dlgEl.textContent).not.toContain("[ ]");
+    expect(dlgEl.textContent).toContain("Option Alpha");
+    expect(dlgEl.querySelectorAll(".dialog-checkbox").length).toBe(2);
+    expect(dlgEl.querySelectorAll(".dialog-checkbox.is-checked").length).toBe(1);
+    setDlg(undefined);
+  });
+
+  test("OverlaySurface delayed Esc fallback from session A never closes same-title overlay in session B", async () => {
+    const closeTargets: any[] = [];
+    let resolveKeymap!: (handled: boolean) => void;
+    const [activeSid, setActiveSid] = createSignal("s1");
+    const [ov, setOv] = createSignal<any>({
+      session_id: "s1",
+      title: "Help",
+      open: true,
+      context: "help",
+      node: { type: "text", text: "Help in s1" },
+    });
+
+    mount(() => (
+      <OverlaySurface
+        overlay={ov()}
+        activeSessionId={activeSid()}
+        uiResponder={true}
+        onClose={(t) => closeTargets.push(t)}
+        onGetKeymap={async () => ({ actions: [], bindings: [] })}
+        onCallKeymap={() =>
+          new Promise<boolean>((resolve) => {
+            resolveKeymap = resolve;
+          })
+        }
+      />
+    ));
+
+    await Bun.sleep(15);
+    const surface = document.body.querySelector('[data-component="overlay-surface"]') as HTMLElement;
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await Bun.sleep(5);
+
+    // Switch to session B with same title "Help" before keymap RPC settles
+    setActiveSid("s2");
+    setOv({
+      session_id: "s2",
+      title: "Help",
+      open: true,
+      context: "help",
+      node: { type: "text", text: "Help in s2" },
+    });
+    await Bun.sleep(10);
+
+    resolveKeymap(false);
+    await Bun.sleep(15);
+    expect(closeTargets.length).toBe(0);
+    setOv(null);
+  });
+
+  test("App prioritizes active-session dialogs/approvals, shows background provenance with Switch to session, preserves readonly on active thread, and reacts to ui.responder_changed", async () => {
+    const sent: any[] = [];
+    let responderBySession: Record<string, boolean> = { s1: true, s2: false };
+
+    class CrossSessionWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        const reply = (result: unknown) =>
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: ["session.list", "session.load", "ui.attach", "events.subscribe"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s2", session_epoch: "ep2", name: "Session Two", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [
+              { session_id: "s1", name: "Session One", cwd: "/repo", loaded: true },
+              { session_id: "s2", name: "Session Two", cwd: "/repo", loaded: true },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({
+            session_id: sid,
+            session_epoch: `ep-${sid}`,
+            name: sid === "s1" ? "Session One" : "Session Two",
+            cwd: "/repo",
+            loaded: true,
+          });
+        } else if (msg.method === "ui.attach") {
+          const sid = msg.params.session_id;
+          reply({
+            session_id: sid,
+            session_epoch: `ep-${sid}`,
+            responder: responderBySession[sid] ?? false,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params.session_id}`, seq: 1 });
+        } else if (msg.method === "status.get") {
+          reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", revision: 1, styles: {} });
+        } else {
+          reply({ data: [] });
+        }
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    let ws!: CrossSessionWs;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => (ws = new CrossSessionWs()),
+    });
+
+    try {
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(45);
+
+      // Active session is s2 with responder: false (read-only on s2)
+      expect(store.activeSession()?.session_id).toBe("s2");
+      expect(store.uiResponder()).toBe(false);
+      expect(Boolean(root.querySelector('[data-component="readonly-banner"]'))).toBe(true);
+
+      // Background session s1 emits a pending dialog while active s2 is read-only:
+      // Active s2 stays read-only (not falsely treated as responder), while s1's dialog shows provenance + Switch button
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 801,
+        method: "ui.confirm",
+        params: { session_id: "s1", prompt: "Confirm action in s1?" },
+      });
+      await Bun.sleep(20);
+      const provEl = document.body.querySelector('[data-component="dialog-provenance"]');
+      expect(provEl?.textContent).toContain("From another session:");
+      expect(provEl?.textContent).toContain("Session One (s1)");
+      expect(Boolean(root.querySelector('[data-component="readonly-banner"]'))).toBe(true);
+      const switchBtn = provEl?.querySelector('button[data-action="switch-dialog-session"]') as HTMLButtonElement | null;
+      expect(Boolean(switchBtn)).toBe(true);
+
+      // If s2 ALSO has an active dialog while s2 is NOT responder, active-owned s2 dialog is NOT exposed as responder
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 802,
+        method: "ui.confirm",
+        params: { session_id: "s2", prompt: "Should stay hidden while non-responder on s2" },
+      });
+      await Bun.sleep(15);
+      expect(document.body.textContent).not.toContain("Should stay hidden while non-responder on s2");
+
+      // Become responder on s2 via ui.responder_changed -> s2's own dialog (802) is prioritized over s1's (801)
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        method: "ui.responder_changed",
+        params: { session_id: "s2", responder: true },
+      });
+      await Bun.sleep(15);
+      expect(store.uiResponder()).toBe(true);
+      expect(document.body.textContent).toContain("Should stay hidden while non-responder on s2");
+      expect(document.body.querySelector('[data-component="dialog-provenance"]') === null).toBe(true);
+
+      // Same prioritization for approvals: s1 approval queued first, s2 approval queued second -> s2 prioritized!
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 803,
+        method: "approval.request",
+        params: { session_id: "s1", kind: "tool", cwd: "/repo", tool: "bash", command: "echo s1" },
+      });
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        id: 804,
+        method: "approval.request",
+        params: { session_id: "s2", kind: "tool", cwd: "/repo", tool: "bash", command: "echo s2" },
+      });
+      await Bun.sleep(15);
+      expect(document.body.querySelector('[data-component="approval-card"]')?.textContent).toContain("echo s2");
+
+      // Answer s2's dialog (802) -> falls back to background s1 dialog (801) with Switch to session button
+      const yesBtn = Array.from(document.body.querySelectorAll(".dialog-footer button")).find(
+        (b) => b.textContent?.trim() === "Yes",
+      ) as HTMLButtonElement | undefined;
+      yesBtn?.click();
+      await Bun.sleep(20);
+      expect(document.body.textContent).toContain("Confirm action in s1?");
+      const switchBtn2 = document.body.querySelector('button[data-action="switch-dialog-session"]') as HTMLButtonElement | null;
+      expect(Boolean(switchBtn2)).toBe(true);
+
+      // Clicking Switch to session loads s1 (where responder is true) and clears the cross-session banner
+      switchBtn2?.click();
+      await Bun.sleep(45);
+      expect(store.activeSession()?.session_id).toBe("s1");
+      expect(document.body.querySelector('[data-component="dialog-provenance"]') === null).toBe(true);
+      expect(document.body.textContent).toContain("Confirm action in s1?");
+
+      // Revoking responder on s1 via ui.responder_changed immediately hides active-session interactive controls
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        method: "ui.responder_changed",
+        params: { session_id: "s1", responder: false },
+      });
+      await Bun.sleep(15);
+      expect(store.uiResponder()).toBe(false);
+      expect(Boolean(root.querySelector('[data-component="readonly-banner"]'))).toBe(true);
+      expect(document.body.querySelector(".dialog-content:not([data-closed])") === null).toBe(true);
+      expect(document.body.textContent).not.toContain("Confirm action in s1?");
+      expect(document.body.querySelector('[data-component="approval-card"]') === null).toBe(true);
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("idle Escape forwards interrupt keymap on empty composer while local overlays, busy turns, drawers, search, approvals, and drafts keep precedence", async () => {
+    const sent: any[] = [];
+    let responderMode = true;
+    class IdleEscWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        sent.push(msg);
+        if (!msg.method) return;
+        const reply = (result: unknown) =>
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.list",
+                "session.list_items",
+                "ui.attach",
+                "events.subscribe",
+                "agent.cancel",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-side", session_epoch: "ep-side", name: "Main", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: "s-side",
+            session_epoch: "ep-side",
+            responder: responderMode,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep-side", seq: 1 });
+        } else if (msg.method === "ui.call_keymap") {
+          reply({ handled: true });
+        } else if (msg.method === "agent.cancel") {
+          reply({ removed: [] });
+        } else {
+          reply({ data: [] });
+        }
+      }
+    }
+
+    const ws = new IdleEscWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    try {
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      const textarea = root.querySelector(".composer-textarea") as HTMLTextAreaElement;
+      expect(Boolean(textarea)).toBe(true);
+
+      const interruptCalls = () =>
+        sent.filter((m) => m.method === "ui.call_keymap" && m.params?.action === "interrupt");
+      const dispatchEsc = (target: EventTarget = window) => {
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      };
+
+      // 1. Idle + empty composer + responder + no overlays -> forwards action: "interrupt"
+      dispatchEsc(textarea);
+      await Bun.sleep(10);
+      expect(interruptCalls().length).toBe(1);
+      expect(interruptCalls()[0]?.params).toEqual({ session_id: "s-side", action: "interrupt" });
+
+      // 2. Non-empty composer draft -> does NOT forward idle interrupt
+      textarea.value = "unsent draft";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(5);
+      dispatchEsc(textarea);
+      await Bun.sleep(10);
+      expect(interruptCalls().length).toBe(1);
+      textarea.value = "";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(5);
+
+      // 3. Running turn (busy) -> cancels turn via agent.cancel without forwarding interrupt keymap
+      ws.emitMsg({ jsonrpc: "2.0", method: "event", params: { type: "turn/started", turn_id: "t-1", session_id: "s-side" } });
+      await Bun.sleep(10);
+      expect(store.busy()).toBe(true);
+      dispatchEsc(window);
+      await Bun.sleep(10);
+      expect(sent.some((m) => m.method === "agent.cancel")).toBe(true);
+      expect(interruptCalls().length).toBe(1);
+      ws.emitMsg({ jsonrpc: "2.0", method: "event", params: { type: "turn/completed", turn_id: "t-1", session_id: "s-side" } });
+      await Bun.sleep(10);
+      expect(store.busy()).toBe(false);
+
+      // 4. Local search bar consumes Escape before idle interrupt
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+      await Bun.sleep(15);
+      expect(Boolean(root.querySelector('input[aria-label="Search transcript"]'))).toBe(true);
+      dispatchEsc(window);
+      await Bun.sleep(15);
+      expect(root.querySelector('input[aria-label="Search transcript"]')).toBeNull();
+      expect(interruptCalls().length).toBe(1);
+
+      // 5. Local modal overlay consumes Escape without calling idle interrupt
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s-side", title: "Side Modal", open: true, opening_id: "ov-side", node: { type: "text", text: "Hello" } },
+      });
+      await Bun.sleep(15);
+      expect(Boolean(document.body.querySelector('[data-component="overlay-surface"]'))).toBe(true);
+      dispatchEsc(window);
+      await Bun.sleep(15);
+      expect(interruptCalls().length).toBe(1);
+
+      // Dismiss overlay cleanly and close search -> non-composer text input (sidebar search) also blocks idle interrupt
+      ws.emitMsg({
+        jsonrpc: "2.0",
+        method: "ui.overlay",
+        params: { session_id: "s-side", title: "Side Modal", open: false, opening_id: "ov-side" },
+      });
+      await Bun.sleep(10);
+      const sidebarSearch = root.querySelector(".sidebar-search") as HTMLInputElement | null;
+      if (sidebarSearch) {
+        dispatchEsc(sidebarSearch);
+        await Bun.sleep(10);
+        expect(interruptCalls().length).toBe(1);
+      }
+
+      // 6. Non-responder mode never forwards ui.call_keymap
+      ws.emitMsg({ jsonrpc: "2.0", method: "ui.responder_changed", params: { session_id: "s-side", responder: false } });
+      await Bun.sleep(10);
+      dispatchEsc(window);
+      await Bun.sleep(10);
+      expect(interruptCalls().length).toBe(1);
+
+      // Restoring responder allows idle Esc interrupt again
+      ws.emitMsg({ jsonrpc: "2.0", method: "ui.responder_changed", params: { session_id: "s-side", responder: true } });
+      await Bun.sleep(10);
+      dispatchEsc(window);
+      await Bun.sleep(10);
+      expect(interruptCalls().length).toBe(2);
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("MCP elicitation omits untouched optional arrays even with minItems >= 1, allows empty [] for required arrays when minItems permits 0, and sends [] when clearing defaults", async () => {
+    const resolvedPayloads: any[] = [];
+    const [dlg, setDlg] = createSignal<any>({
+      kind: "elicitation",
+      rpcId: "elicit-multi-1",
+      params: {
+        server: "docs-mcp",
+        mode: "form",
+        message: "Select filters",
+        requested_schema: {
+          type: "object",
+          required: ["req_zero_min"],
+          properties: {
+            opt_min_one: {
+              type: "array",
+              title: "Optional tags",
+              minItems: 1,
+              items: { type: "string", enum: ["a", "b"] },
+            },
+            opt_with_default: {
+              type: "array",
+              title: "Default tags",
+              default: ["x"],
+              items: { type: "string", enum: ["x", "y"] },
+            },
+            req_zero_min: {
+              type: "array",
+              title: "Required buckets",
+              items: { type: "string", enum: ["one", "two"] },
+            },
+          },
+        },
+      },
+      resolve: (res: unknown) => resolvedPayloads.push(res),
+      reject: () => {},
+    });
+
+    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(null)} />);
+    await Bun.sleep(20);
+
+    // Uncheck the pre-checked default "x" in opt_with_default so it becomes explicitly touched & empty
+    const defaultCheckbox = Array.from(document.body.querySelectorAll('#elicit-opt_with_default input[type="checkbox"]')).find(
+      (el) => (el as HTMLInputElement).checked,
+    ) as HTMLInputElement | undefined;
+    expect(defaultCheckbox).toBeDefined();
+    defaultCheckbox!.checked = false;
+    defaultCheckbox!.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(10);
+
+    const submitBtn = Array.from(document.body.querySelectorAll(".dialog-footer button")).find(
+      (b) => b.textContent?.trim() === "Accept",
+    ) as HTMLButtonElement | undefined;
+    expect(submitBtn).toBeDefined();
+    submitBtn!.click();
+    await Bun.sleep(15);
+
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+    expect(resolvedPayloads.length).toBe(1);
+    expect(resolvedPayloads[0]).toEqual({
+      action: "accept",
+      content: {
+        opt_with_default: [],
+        req_zero_min: [],
+      },
+    });
+    expect("opt_min_one" in resolvedPayloads[0].content).toBe(false);
+
+    // Required array with minItems: 1 still blocks empty submission
+    resolvedPayloads.length = 0;
+    setDlg({
+      kind: "elicitation",
+      rpcId: "elicit-multi-2",
+      params: {
+        server: "docs-mcp",
+        mode: "form",
+        message: "Require at least one",
+        requested_schema: {
+          type: "object",
+          required: ["must_pick"],
+          properties: {
+            must_pick: {
+              type: "array",
+              title: "Must pick",
+              minItems: 1,
+              items: { type: "string", enum: ["one", "two"] },
+            },
+          },
+        },
+      },
+      resolve: (res: unknown) => resolvedPayloads.push(res),
+      reject: () => {},
+    });
+    await Bun.sleep(20);
+    const submitBtn2 = Array.from(document.body.querySelectorAll(".dialog-footer button")).find(
+      (b) => b.textContent?.trim() === "Accept",
+    ) as HTMLButtonElement | undefined;
+    submitBtn2!.click();
+    await Bun.sleep(15);
+    expect(resolvedPayloads.length).toBe(0);
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+      "requires at least 1 item(s)",
+    );
+  });
+
+  test("model picker footer and question header wrap cleanly on narrow 390px viewports", async () => {
+    const [dlg, setDlg] = createSignal<any>({
+      kind: "select",
+      rpcId: "sel-model-narrow",
+      params: {
+        title: "Select model",
+        items: [{ label: "gpt-5", description: "Fast reasoning" }],
+        selected: 0,
+        keys: [
+          { key: "alt+p", label: "parameters" },
+          { key: "shift+enter", label: "this session only" },
+        ],
+      },
+      resolve: () => {},
+      reject: () => {},
+    });
+
+    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(null)} />);
+    await Bun.sleep(20);
+
+    const footerButtons = Array.from(document.body.querySelectorAll(".dialog-footer button")).map((b) =>
+      b.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(footerButtons.length).toBe(4);
+    expect(footerButtons[0]).toBe("Cancel");
+    expect(footerButtons[1]).toContain("parameters");
+    expect(footerButtons[2]).toContain("this session only");
+    expect(footerButtons[3]).toBe("Select");
+
+    setDlg({
+      kind: "questions",
+      rpcId: "q-narrow",
+      params: {
+        title: "Configure deployment",
+        questions: [
+          {
+            id: "env",
+            question: "Which environments should receive this release candidate?",
+            header: "Multi-select · Custom allowed",
+            multi_select: true,
+            allow_skip: true,
+            options: [{ label: "staging", description: "Pre-release validation cluster" }],
+          },
+        ],
+      },
+      resolve: () => {},
+      reject: () => {},
+    });
+    await Bun.sleep(20);
+
+    const headerRow = document.body.querySelector(".question-block-header");
+    const headerMeta = document.body.querySelector(".question-block-meta");
+    const headerHint = document.body.querySelector('[data-component="question-header"]');
+    expect(headerRow?.classList.contains("flex-wrap")).toBe(true);
+    expect(headerMeta?.classList.contains("shrink-0")).toBe(false);
+    expect(headerMeta?.classList.contains("flex-wrap")).toBe(true);
+    expect(headerHint?.classList.contains("break-words")).toBe(true);
+
+    const cssText = await Bun.file(new URL("../src/styles/theme.css", import.meta.url)).text();
+    expect(cssText).toMatch(/\.dialog-footer\s*\{[^}]*flex-wrap:\s*wrap/s);
+    expect(cssText).toMatch(/\.dialog-footer\s+\.btn\s*\{[^}]*white-space:\s*normal/s);
+    expect(cssText).toMatch(/\.question-block-header\s*\{[^}]*flex-wrap:\s*wrap/s);
+  });
+
+  test("Composer enforces aggregate attachment count and total byte limits across concurrent drops and resets on session switch", async () => {
+    const [sid, setSid] = createSignal<string | undefined>("s1");
+    const validationErrors: string[] = [];
+
+    const root = mount(() => (
+      <Composer
+        sessionId={sid()}
+        disabled={false}
+        busy={false}
+        queue={[]}
+        commands={[]}
+        onSend={async () => {}}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+        onValidationError={(msg) => validationErrors.push(msg)}
+      />
+    ));
+    await Bun.sleep(10);
+
+    const fileInput = root.querySelector('input[type="file"]') as HTMLInputElement;
+    const makeSizedTextFile = (name: string, size: number, delayMs = 0): File => {
+      const f = new File([`content:${name}`], name, { type: "text/plain" });
+      Object.defineProperty(f, "size", { value: size, configurable: true });
+      if (delayMs > 0) {
+        Object.defineProperty(f, "slice", {
+          value: () => ({
+            arrayBuffer: () =>
+              new Promise<ArrayBuffer>((resolve) =>
+                setTimeout(() => resolve(new TextEncoder().encode(name).buffer), delayMs),
+              ),
+          }),
+        });
+      }
+      return f;
+    };
+
+    // 1. Enforce MAX_ATTACHMENT_COUNT (16)
+    const seventeenFiles = Array.from({ length: MAX_ATTACHMENT_COUNT + 1 }, (_, i) =>
+      makeSizedTextFile(`f-${i}.txt`, 128),
+    );
+    Object.defineProperty(fileInput, "files", { value: seventeenFiles, configurable: true });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(40);
+    expect(validationErrors.at(-1)).toContain(`${MAX_ATTACHMENT_COUNT} attachment limit`);
+    expect(root.textContent).toContain("f-15.txt");
+    expect(root.textContent).not.toContain("f-16.txt");
+
+    // 2. Switching session clears attachments and resets aggregate reservations
+    setSid("s2");
+    await Bun.sleep(20);
+    expect(root.textContent).not.toContain("f-0.txt");
+
+    // 3. Enforce MAX_TOTAL_ATTACHMENT_BYTES (32 MB) across concurrent inflight drops
+    const sevenMb = 7 * 1024 * 1024;
+    const fourMb = 4 * 1024 * 1024;
+    expect(sevenMb * 4 + fourMb).toBe(MAX_TOTAL_ATTACHMENT_BYTES);
+
+    const dropA = [
+      makeSizedTextFile("slow-a1.txt", sevenMb, 35),
+      makeSizedTextFile("slow-a2.txt", sevenMb, 35),
+      makeSizedTextFile("slow-a3.txt", sevenMb, 35),
+    ];
+    Object.defineProperty(fileInput, "files", { value: dropA, configurable: true });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(5);
+
+    const dropB = [
+      makeSizedTextFile("conc-b1.txt", sevenMb, 15),
+      makeSizedTextFile("conc-b2.txt", sevenMb, 15),
+    ];
+    Object.defineProperty(fileInput, "files", { value: dropB, configurable: true });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+    await Bun.sleep(150);
+    expect(validationErrors.at(-1)).toContain("32 MB total attachment limit");
+    expect(root.textContent).toContain("slow-a1.txt");
+    expect(root.textContent).toContain("slow-a2.txt");
+    expect(root.textContent).toContain("conc-b1.txt");
+    expect(root.textContent).toContain("conc-b2.txt");
+    expect(root.textContent).not.toContain("slow-a3.txt");
+
+    // Remaining exact 4 MB headroom is still available once inflight reservations settle cleanly
+    Object.defineProperty(fileInput, "files", {
+      value: [makeSizedTextFile("fit-exact.txt", fourMb)],
+      configurable: true,
+    });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(30);
+    expect(root.textContent).toContain("fit-exact.txt");
   });
 });

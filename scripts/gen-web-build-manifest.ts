@@ -16,7 +16,7 @@ import {
   isValidSha256Digest,
   type WebBuildFileEntry,
   type WebBuildManifest,
-} from "../packages/panel-sdk/src/provenance";
+} from "../packages/panel-sdk/src";
 
 export { formatProvenanceDisplay, isValidFullOid, isValidReleaseTag, isValidSha256Digest };
 export type { WebBuildFileEntry, WebBuildManifest };
@@ -283,6 +283,8 @@ export interface VerifyManifestOptions {
   distDir?: string;
   manifestPath?: string;
   expectedPlugin?: string;
+  expectedSourceCommit?: string;
+  expectedReleaseTag?: string;
 }
 
 export function verifyWebBuildManifest(options?: VerifyManifestOptions): WebBuildManifest {
@@ -331,6 +333,24 @@ export function verifyWebBuildManifest(options?: VerifyManifestOptions): WebBuil
   }
   if (obj.release_tag !== undefined && !isValidReleaseTag(obj.release_tag as string)) {
     errors.push(`Invalid release_tag`);
+  }
+  if (options?.expectedSourceCommit !== undefined) {
+    if (!isValidFullOid(options.expectedSourceCommit)) {
+      errors.push(`Invalid expected source_commit OID: '${options.expectedSourceCommit}'`);
+    } else if (obj.source_commit !== options.expectedSourceCommit) {
+      errors.push(
+        `Expected source_commit '${options.expectedSourceCommit}', got '${String(obj.source_commit ?? "<missing>")}'`,
+      );
+    }
+  }
+  if (options?.expectedReleaseTag !== undefined) {
+    if (!isValidReleaseTag(options.expectedReleaseTag)) {
+      errors.push(`Invalid expected release_tag: '${options.expectedReleaseTag}'`);
+    } else if (obj.release_tag !== options.expectedReleaseTag) {
+      errors.push(
+        `Expected release_tag '${options.expectedReleaseTag}', got '${String(obj.release_tag ?? "<missing>")}'`,
+      );
+    }
   }
   if (!isValidSha256Digest(obj.dist_digest as string)) {
     errors.push(`Invalid dist_digest: ${String(obj.dist_digest)}`);
@@ -455,8 +475,15 @@ export function parseCliArgs(argv: string[]): {
   let distDir = DEFAULT_DIST_DIR;
   let manifestPath = DEFAULT_MANIFEST_PATH;
   let plugin: string | undefined;
-  let sourceCommit = process.env.MARE_WEB_SOURCE_COMMIT;
-  let releaseTag = process.env.MARE_WEB_RELEASE_TAG;
+  let sourceCommit = process.env.MARE_WEB_SOURCE_COMMIT || undefined;
+  let releaseTag = process.env.MARE_WEB_RELEASE_TAG || undefined;
+
+  const takeValue = (flag: string, idx: number): string => {
+    if (idx + 1 >= argv.length) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return argv[idx + 1]!;
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -469,15 +496,20 @@ export function parseCliArgs(argv: string[]): {
       if (mode && mode !== "verify") throw new Error("Cannot combine --generate and --verify");
       mode = "verify";
     } else if (arg === "--dir") {
-      distDir = resolve(argv[++i] ?? "");
+      distDir = resolve(takeValue(arg, i));
+      i += 1;
     } else if (arg === "--manifest" || arg === "--out") {
-      manifestPath = resolve(argv[++i] ?? "");
+      manifestPath = resolve(takeValue(arg, i));
+      i += 1;
     } else if (arg === "--plugin") {
-      plugin = argv[++i] ?? "";
+      plugin = takeValue(arg, i);
+      i += 1;
     } else if (arg === "--source-commit") {
-      sourceCommit = argv[++i] ?? "";
+      sourceCommit = takeValue(arg, i);
+      i += 1;
     } else if (arg === "--release-tag") {
-      releaseTag = argv[++i] ?? "";
+      releaseTag = takeValue(arg, i);
+      i += 1;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -509,6 +541,8 @@ if (import.meta.main) {
         distDir: args.distDir,
         manifestPath: args.manifestPath,
         expectedPlugin: args.plugin,
+        expectedSourceCommit: args.sourceCommit,
+        expectedReleaseTag: args.releaseTag,
       });
       console.log(
         `[web-build.json] verified ${manifest.files.length} files, dist_digest=${manifest.dist_digest}`,

@@ -9,7 +9,7 @@ import {
   Sun,
   X,
 } from "lucide-solid";
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { MareThemeProvider, resolveThemeAppearance } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
@@ -37,6 +37,33 @@ import { WidgetArea } from "./surfaces/WidgetArea";
 
 const SHELL_THEME_STORAGE_KEY = "mare:shell-theme";
 
+function selectVisibleQueueItem<T extends { ownerSessionId?: string | null }>(
+  items: T[],
+  activeSid: string | null,
+  isActiveResponder: boolean,
+  getFallbackSid: (item: T) => string | null,
+): T | undefined {
+  if (items.length === 0) return undefined;
+  const getOwner = (item: T) => {
+    const raw = item.ownerSessionId ?? getFallbackSid(item);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  };
+  if (activeSid) {
+    const activeOwned = items.find((item) => getOwner(item) === activeSid);
+    if (activeOwned) {
+      return isActiveResponder ? activeOwned : undefined;
+    }
+    const backgroundOwned = items.find((item) => {
+      const owner = getOwner(item);
+      return owner !== null && owner !== activeSid;
+    });
+    if (backgroundOwned) {
+      return backgroundOwned;
+    }
+  }
+  return isActiveResponder ? items[0] : undefined;
+}
+
 function readStoredShellTheme(): "studio" | "tui" {
   try {
     if (typeof localStorage !== "undefined") {
@@ -59,10 +86,11 @@ export interface AppProps {
 
 export function App(props: AppProps) {
   const store = props.store ?? createMareStore();
-  const [narrowViewport, setNarrowViewport] = createSignal(
+  const [isNarrowViewport, setIsNarrowViewport] = createSignal(
     typeof window !== "undefined" && window.innerWidth <= 760,
   );
-  const isNarrowViewport = narrowViewport;
+  const narrowViewport = isNarrowViewport;
+  const setNarrowViewport = setIsNarrowViewport;
   const [sidebarOpen, setSidebarOpen] = createSignal(!isNarrowViewport());
   const [inspectorOpen, setInspectorOpen] = createSignal(false);
   const [inspectorTab, setInspectorTab] = createSignal<InspectorTab>("changes");
@@ -104,10 +132,29 @@ export function App(props: AppProps) {
   };
 
   const protoVer = () => store.protocolVersion() ?? store.lastKnownProtocolVersion();
+  const visibleApproval = createMemo(() =>
+    selectVisibleQueueItem(
+      store.pendingApprovals(),
+      store.activeSession()?.session_id ?? null,
+      store.uiResponder(),
+      (a) => a.params.session_id ?? null,
+    ),
+  );
+  const visibleDialog = createMemo(() =>
+    selectVisibleQueueItem(
+      store.pendingDialogs(),
+      store.activeSession()?.session_id ?? null,
+      store.uiResponder(),
+      (d) =>
+        "session_id" in d.params && typeof d.params.session_id === "string"
+          ? d.params.session_id
+          : null,
+    ),
+  );
   const elevatedApproval = () =>
     Boolean(store.overlay()?.open) ||
     paletteOpen() ||
-    store.pendingDialogs().length > 0 ||
+    Boolean(visibleDialog()) ||
     statusDialogOpen() ||
     sidebarDialogOpen() ||
     activeView() !== "thread" ||
@@ -122,10 +169,17 @@ export function App(props: AppProps) {
   let workbenchCenterRef: HTMLDivElement | undefined;
   let sidebarToggleRef: HTMLButtonElement | undefined;
   let inspectorToggleRef: HTMLButtonElement | undefined;
+  let sessionTitleBtnRef: HTMLButtonElement | undefined;
   let renameInputRef: HTMLInputElement | undefined;
+  let sidebarApi: { focusFirst: () => void } | undefined;
   let statusTriggers: { openModel: () => void; openPermission: () => void } | undefined;
   let composerApi:
-    | { focus: () => void; getDraft: () => string; setDraft: (value: string) => void }
+    | {
+        focus: () => void;
+        getDraft: () => string;
+        setDraft: (value: string) => void;
+        isEmpty?: () => boolean;
+      }
     | undefined;
   const [composerApiReady, setComposerApiReady] = createSignal(false);
   let lastSyncedEditorRev = -1;
@@ -170,8 +224,10 @@ export function App(props: AppProps) {
   const toggleAppearance = () => {
     const next = effectiveAppearance() === "dark" ? "light" : "dark";
     const baseRev = store.theme()?.revision ?? 0;
-    setAppearanceOverrideRev((prev) => Math.max(prev, baseRev) + 1);
-    setAppearanceOverride(next);
+    batch(() => {
+      setAppearanceOverrideRev((prev) => Math.max(prev, baseRev) + 1);
+      setAppearanceOverride(next);
+    });
   };
 
   const effectivePanelTheme = createMemo(() => {
@@ -233,11 +289,14 @@ export function App(props: AppProps) {
   };
 
   const toggleSidebar = () => {
-    setSidebarOpen((v) => {
-      const next = !v;
-      if (next && narrowViewport()) setInspectorOpen(false);
-      return next;
-    });
+    const next = !sidebarOpen();
+    setSidebarOpen(next);
+    if (next && narrowViewport()) {
+      setInspectorOpen(false);
+      queueMicrotask(() => sidebarApi?.focusFirst());
+    } else if (!next && narrowViewport()) {
+      queueMicrotask(() => sidebarToggleRef?.focus());
+    }
   };
 
   const toggleInspector = () => {
@@ -288,7 +347,7 @@ export function App(props: AppProps) {
   });
 
   const hasInlineApproval = () =>
-    !elevatedApproval() && store.uiResponder() && store.pendingApprovals().length > 0;
+    !elevatedApproval() && Boolean(visibleApproval());
 
   const activeThreadToolCalls = createMemo(() => collectTimelineToolCalls(store.timeline()));
   const activeThreadFileChanges = createMemo(() =>
@@ -367,7 +426,10 @@ export function App(props: AppProps) {
         category: "Action",
         title: "New session",
         shortcut: "Ctrl+Shift+O",
-        run: () => void store.createSession(),
+        run: () => {
+          setActiveView("thread");
+          void store.createSession();
+        },
       },
       {
         id: "action:toggle-sidebar",
@@ -406,7 +468,7 @@ export function App(props: AppProps) {
         category: "Action",
         title: "Search conversation transcript",
         shortcut: "Ctrl+F",
-        run: () => void setSearchOpen(true),
+        run: () => openSearch(),
       },
       {
         id: "action:toggle-appearance",
@@ -566,7 +628,11 @@ export function App(props: AppProps) {
 
   onMount(() => {
     store.start();
+    const syncNarrow = () => {
+      setIsNarrowViewport(typeof window !== "undefined" && window.innerWidth <= 760);
+    };
     const syncViewportNow = () => {
+      syncNarrow();
       if (mainColRef) {
         void store.setViewportAndInvalidate(measureViewport(mainColRef));
       }
@@ -609,10 +675,10 @@ export function App(props: AppProps) {
       const inTextInput = Boolean(
         target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'),
       );
-      const hasApproval = store.uiResponder() && store.pendingApprovals().length > 0;
+      const hasApproval = Boolean(visibleApproval());
       const hasModal =
         Boolean(store.overlay()?.open) ||
-        store.pendingDialogs().length > 0 ||
+        Boolean(visibleDialog()) ||
         statusDialogOpen() ||
         sidebarDialogOpen() ||
         Boolean(
@@ -652,13 +718,13 @@ export function App(props: AppProps) {
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "f") {
         e.preventDefault();
-        setSearchOpen(true);
-        setSearchFocusSeq((n) => n + 1);
+        openSearch();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && lower === "o") {
         if (hasModal) return;
         e.preventDefault();
+        setActiveView("thread");
         void store.createSession();
         return;
       }
@@ -668,13 +734,8 @@ export function App(props: AppProps) {
         toggleExpandAll();
         return;
       }
-      if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        if (inTextInput || hasModal) return;
-        if (lower === "p") {
-          e.preventDefault();
-          statusTriggers?.openModel();
-          return;
-        }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (hasModal) return;
         if (lower === "m") {
           e.preventDefault();
           cycleModel();
@@ -688,6 +749,11 @@ export function App(props: AppProps) {
         if (e.key === ".") {
           e.preventDefault();
           stepEffort(1);
+          return;
+        }
+        if (lower === "p" && !inTextInput) {
+          e.preventDefault();
+          statusTriggers?.openModel();
           return;
         }
       }
@@ -707,7 +773,7 @@ export function App(props: AppProps) {
         if (!hasApproval) {
           if (searchOpen()) {
             e.preventDefault();
-            setSearchOpen(false);
+            closeSearch(true);
             return;
           }
           if (activeView() !== "thread") {
@@ -718,6 +784,26 @@ export function App(props: AppProps) {
           if (store.busy()) {
             e.preventDefault();
             void store.cancelTurn();
+            return;
+          }
+          const composerEmpty = composerApi?.isEmpty
+            ? composerApi.isEmpty()
+            : !store.editorState()?.text;
+          if (
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            !e.shiftKey &&
+            !e.repeat &&
+            (!inTextInput || Boolean(target?.closest(".composer-textarea"))) &&
+            store.connectionState() === "connected" &&
+            Boolean(store.activeSession()) &&
+            !store.sessionLoading() &&
+            store.uiResponder() &&
+            composerEmpty
+          ) {
+            e.preventDefault();
+            void store.callKeymap({ action: "interrupt" });
           }
         }
       }
@@ -768,9 +854,77 @@ export function App(props: AppProps) {
     return `${s.name || "New thread"} (${s.session_id.slice(0, 8)}) · ${s.cwd}\nClick to rename`;
   };
 
+  createEffect(() => {
+    if (typeof document === "undefined") return;
+    const title = sessionTitle();
+    const state = store.connectionState();
+    document.title = state === "connected" ? `${title} · mare` : `${connLabel()} · ${title} · mare`;
+  });
+
+  let searchRestoreEl: HTMLElement | null = null;
+  const openSearch = () => {
+    if (!searchOpen()) {
+      const active = document.activeElement;
+      searchRestoreEl =
+        active instanceof HTMLElement && !active.closest('[data-component="command-palette"]')
+          ? active
+          : null;
+    }
+    setSearchOpen(true);
+    setSearchFocusSeq((n) => n + 1);
+  };
+
+  const closeSearch = (restoreFocus = true) => {
+    setSearchOpen(false);
+    const target = searchRestoreEl;
+    searchRestoreEl = null;
+    if (!restoreFocus) return;
+    queueMicrotask(() => {
+      if (target && target.isConnected && !target.hasAttribute("disabled")) {
+        target.focus();
+      } else {
+        composerApi?.focus();
+      }
+    });
+  };
+
+  let lastAutoFocusedCreateSeq = 0;
+  createEffect(() => {
+    const seq = store.sessionCreatedSeq();
+    if (seq <= lastAutoFocusedCreateSeq) return;
+    if (
+      store.sessionLoading() ||
+      paletteOpen() ||
+      Boolean(store.overlay()?.open) ||
+      store.pendingDialogs().length > 0 ||
+      statusDialogOpen() ||
+      sidebarDialogOpen() ||
+      activeView() !== "thread" ||
+      store.connectionState() !== "connected" ||
+      !store.activeSession()
+    ) {
+      return;
+    }
+    lastAutoFocusedCreateSeq = seq;
+    const focusComposer = () => composerApi?.focus();
+    queueMicrotask(() => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(focusComposer);
+      } else {
+        focusComposer();
+      }
+    });
+  });
+
+  createEffect(() => {
+    if (store.sessionLoading() && renaming()) {
+      setRenaming(false);
+    }
+  });
+
   const startRename = () => {
     const s = store.activeSession();
-    if (!s) return;
+    if (!s || store.sessionLoading()) return;
     setRenameDraft(s.name ?? "");
     setRenaming(true);
     queueMicrotask(() => {
@@ -779,13 +933,21 @@ export function App(props: AppProps) {
     });
   };
 
-  const commitRename = async () => {
+  const cancelRename = () => {
+    setRenaming(false);
+    queueMicrotask(() => sessionTitleBtnRef?.focus());
+  };
+
+  const commitRename = async (restoreFocus = false) => {
     const s = store.activeSession();
     setRenaming(false);
-    if (!s) return;
+    if (restoreFocus) {
+      queueMicrotask(() => sessionTitleBtnRef?.focus());
+    }
+    if (!s || store.sessionLoading()) return;
     const trimmed = renameDraft().trim();
     if (trimmed && trimmed !== s.name) {
-      await store.renameSession(s.session_id, trimmed);
+      await store.renameSession(s.session_id, trimmed).catch(() => {});
     }
   };
 
@@ -794,6 +956,8 @@ export function App(props: AppProps) {
 
   const hostStateAttr = () =>
     store.workingLabel() ? "working" : store.busy() ? "working" : (store.hostStatus()?.state ?? "idle");
+
+  const overlayActive = () => Boolean(store.overlay()?.open && store.overlay()?.node != null);
 
   return (
     <MareThemeProvider theme={store.theme()} appearanceOverride={appearanceOverride()}>
@@ -812,6 +976,7 @@ export function App(props: AppProps) {
           <div
             class="sidebar-backdrop"
             data-component="sidebar-backdrop"
+            aria-hidden="true"
             onClick={closeSidebarIfNarrow}
           />
         </Show>
@@ -819,11 +984,13 @@ export function App(props: AppProps) {
           <div
             class="inspector-backdrop"
             data-component="inspector-backdrop"
+            aria-hidden="true"
             onClick={closeInspectorIfNarrow}
           />
         </Show>
         <Sidebar
           open={sidebarOpen()}
+          inert={overlayActive()}
           sessions={store.sessions()}
           subagents={store.subagents()}
           activeSessionId={store.activeSession()?.session_id}
@@ -833,6 +1000,7 @@ export function App(props: AppProps) {
           onNavigateView={navigateView}
           hasMore={store.hasMoreSessions()}
           loadingMore={store.loadingMoreSessions()}
+          creatingSession={store.creatingSession()}
           onSelect={(sid) => {
             pendingPeekTarget = null;
             setActiveView("thread");
@@ -860,23 +1028,26 @@ export function App(props: AppProps) {
           }}
           onClose={closeSidebarIfNarrow}
           onDialogOpenChange={setSidebarDialogOpen}
+          onRegisterApi={(api) => {
+            sidebarApi = api;
+          }}
         />
 
-        <div ref={mainColRef} class="main-column">
+        <div ref={mainColRef} class="main-column" inert={overlayActive()}>
           <header ref={topbarRef} class="topbar">
             <div class="topbar-left">
               <Show when={!sidebarOpen() || isNarrowViewport()}>
                 <button
                   ref={sidebarToggleRef}
                   type="button"
-                  class="icon-btn"
+                  class="icon-btn btn-icon-sm"
                   onClick={toggleSidebar}
                   aria-label="Toggle sessions sidebar"
                   aria-expanded={sidebarOpen()}
                   aria-controls="sessions-sidebar"
                   title="Toggle sessions sidebar (Ctrl+B)"
                 >
-                  <PanelLeft size={16} />
+                  <PanelLeft size={16} aria-hidden="true" />
                 </button>
               </Show>
 
@@ -902,29 +1073,33 @@ export function App(props: AppProps) {
                     type="text"
                     aria-label="Rename session"
                     class="sidebar-search"
-                    style={{ width: "min(220px, 100%)" }}
+                    style={{ width: "clamp(120px, 32vw, 220px)" }}
+                    disabled={store.sessionLoading()}
                     value={renameDraft()}
                     onInput={(e) => setRenameDraft(e.currentTarget.value)}
-                    onBlur={() => void commitRename()}
+                    onBlur={() => void commitRename(false)}
                     onKeyDown={(e) => {
                       if (isComposingKeyEvent(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         e.stopPropagation();
-                        void commitRename();
+                        void commitRename(true);
                       }
                       if (e.key === "Escape") {
                         e.preventDefault();
                         e.stopPropagation();
-                        setRenaming(false);
+                        cancelRename();
                       }
                     }}
                   />
                 }
               >
                 <button
+                  ref={sessionTitleBtnRef}
                   type="button"
                   class="session-title-btn"
+                  aria-label={`${sessionTitle()}, rename session`}
+                  disabled={store.sessionLoading()}
                   onClick={startRename}
                   title={sessionTitleTooltip()}
                 >
@@ -935,7 +1110,7 @@ export function App(props: AppProps) {
               <Show when={store.activeSession()?.cwd}>
                 {(cwd) => (
                   <span class="cwd-meta" title={cwd()}>
-                    <FolderGit2 size={13} class="opacity-65 shrink-0" />
+                    <FolderGit2 size={13} class="opacity-65 shrink-0" aria-hidden="true" />
                     <span class="cwd-meta-text">{workspaceBasename(cwd())}</span>
                   </span>
                 )}
@@ -951,63 +1126,64 @@ export function App(props: AppProps) {
               </Show>
               <Show when={store.connectionState() !== "connected"}>
                 <span class="conn-status-text" title={connLabel()}>
-                  <span class={`status-dot dot-${store.connectionState()}`} />
+                  <span class={`status-dot dot-${store.connectionState()}`} aria-hidden="true" />
                   <span class="conn-status-label">{connLabel()}</span>
                 </span>
                 <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-                  <RefreshCw size={13} />
+                  <RefreshCw size={13} aria-hidden="true" />
                   <span>Reconnect</span>
                 </button>
               </Show>
 
               <button
                 type="button"
-                class={`icon-btn ${searchOpen() ? "is-active" : ""}`}
+                class={`icon-btn btn-icon-sm ${searchOpen() ? "is-active" : ""}`}
                 aria-label="Search transcript"
                 aria-pressed={searchOpen()}
                 title="Search conversation (Ctrl+F)"
                 onClick={() => {
-                  setSearchOpen((v) => {
-                    const next = !v;
-                    if (next) setSearchFocusSeq((n) => n + 1);
-                    return next;
-                  });
+                  if (searchOpen()) closeSearch(true);
+                  else openSearch();
                 }}
               >
-                <Search size={15} />
+                <Search size={15} aria-hidden="true" />
               </button>
 
               <button
                 type="button"
-                class="icon-btn"
+                class="icon-btn btn-icon-sm"
                 aria-label={`Switch to ${effectiveAppearance() === "dark" ? "light" : "dark"} mode`}
                 title="Toggle appearance"
                 onClick={toggleAppearance}
               >
-                {effectiveAppearance() === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+                {effectiveAppearance() === "dark" ? (
+                  <Sun size={15} aria-hidden="true" />
+                ) : (
+                  <Moon size={15} aria-hidden="true" />
+                )}
               </button>
 
               <button
                 type="button"
-                class="icon-btn"
+                class="icon-btn btn-icon-sm"
                 aria-label="Open command palette"
                 title="Command palette & shortcuts (Ctrl+K or ?)"
                 onClick={() => setPaletteOpen(true)}
               >
-                <Command size={15} />
+                <Command size={15} aria-hidden="true" />
               </button>
 
               <button
                 ref={inspectorToggleRef}
                 type="button"
-                class={`icon-btn ${inspectorOpen() ? "is-active" : ""}`}
+                class={`icon-btn btn-icon-sm ${inspectorOpen() ? "is-active" : ""}`}
                 onClick={toggleInspector}
                 aria-label="Toggle workbench inspector"
                 aria-expanded={inspectorOpen()}
                 aria-controls="workbench-inspector"
                 title="Toggle workbench inspector (Ctrl+I)"
               >
-                <PanelRight size={16} />
+                <PanelRight size={16} aria-hidden="true" />
                 <Show when={inspectorActivityCount() > 0}>
                   <span class="inspector-badge" aria-hidden="true" />
                 </Show>
@@ -1136,7 +1312,10 @@ export function App(props: AppProps) {
                 <Show
                   when={store.selectedMainPanel()}
                   fallback={
-                    <main id="main-timeline" class="timeline-main" aria-label="Conversation">
+                    <main id="main-timeline" class="timeline-main" aria-label="Conversation" tabIndex={-1}>
+                      <Show when={store.timeline().length > 0}>
+                        <h1 class="sr-only">Conversation · {sessionTitle()}</h1>
+                      </Show>
                       <Timeline
                         entries={store.timeline()}
                         loading={store.sessionLoading()}
@@ -1156,7 +1335,7 @@ export function App(props: AppProps) {
                         hasPendingApproval={hasInlineApproval()}
                         searchOpen={searchOpen()}
                         searchFocusSeq={searchFocusSeq()}
-                        onCloseSearch={() => setSearchOpen(false)}
+                        onCloseSearch={() => closeSearch(true)}
                         expandSignal={expandSignal()}
                       />
                     </main>
@@ -1237,11 +1416,17 @@ export function App(props: AppProps) {
                   {store.busy() ? "Assistant is working" : `${connLabel()} · ${sessionTitle()}`}
                 </div>
 
-                <Show when={!elevatedApproval() && store.uiResponder() && store.pendingApprovals()[0]}>
+                <Show when={!elevatedApproval() && visibleApproval()}>
                   {(approval) => (
                     <ApprovalCard
                       approval={approval()}
                       queueCount={store.pendingApprovals().length}
+                      sessions={store.sessions()}
+                      activeSessionId={store.activeSession()?.session_id}
+                      onSwitchSession={(sid) => {
+                        setActiveView("thread");
+                        void store.switchSession(sid);
+                      }}
                       onAnswer={(decision, amendment, reason) =>
                         store.answerApproval(approval().rpcId, decision, amendment, reason)
                       }
@@ -1257,7 +1442,11 @@ export function App(props: AppProps) {
                   />
                   <Composer
                     sessionId={store.activeSession()?.session_id}
-                    disabled={store.connectionState() !== "connected" || !store.activeSession()}
+                    disabled={
+                      store.connectionState() !== "connected" ||
+                      !store.activeSession() ||
+                      store.sessionLoading()
+                    }
                     busy={store.busy()}
                     queue={store.queue()}
                     commands={store.commands()}
@@ -1380,20 +1569,27 @@ export function App(props: AppProps) {
 
         <OverlaySurface
           overlay={store.overlay()}
+          activeSessionId={store.activeSession()?.session_id}
           widthCols={store.viewport().width}
           uiResponder={store.uiResponder()}
           keymapRevision={store.keymapRevision()}
-          hasPendingApproval={store.uiResponder() && store.pendingApprovals().length > 0}
+          hasPendingApproval={Boolean(visibleApproval())}
           onClose={store.closeOverlay}
           onGetKeymap={(ctx) => store.getKeymap(ctx)}
           onCallKeymap={(opts) => store.callKeymap(opts)}
         />
-        <Show when={elevatedApproval() && store.uiResponder() && store.pendingApprovals()[0]}>
+        <Show when={elevatedApproval() && visibleApproval()}>
           {(approval) => (
             <div class="approval-dock-layer" data-kb-top-layer="">
               <ApprovalCard
                 approval={approval()}
                 queueCount={store.pendingApprovals().length}
+                sessions={store.sessions()}
+                activeSessionId={store.activeSession()?.session_id}
+                onSwitchSession={(sid) => {
+                  setActiveView("thread");
+                  void store.switchSession(sid);
+                }}
                 onAnswer={(decision, amendment, reason) =>
                   store.answerApproval(approval().rpcId, decision, amendment, reason)
                 }
@@ -1402,30 +1598,47 @@ export function App(props: AppProps) {
           )}
         </Show>
         <InteractionDialog
-          dialog={store.uiResponder() ? store.pendingDialogs()[0] : undefined}
-          onFetchSelectPreview={(sid, idx, tab) => store.fetchSelectPreview(sid, idx, tab)}
+          dialog={visibleDialog()}
+          sessions={store.sessions()}
+          activeSessionId={store.activeSession()?.session_id ?? null}
+          onSwitchSession={(sid) => {
+            setActiveView("thread");
+            void store.switchSession(sid);
+          }}
+          onFetchSelectPreview={(sid, idx, tab, sessionId) =>
+            store.fetchSelectPreview(sid, idx, tab, sessionId)
+          }
         />
 
-        <Show when={store.toasts().length > 0}>
-          <div class="toast-stack">
-            <For each={store.toasts()}>
-              {(t) => (
-                <div class={`toast-item ${t.level}`}>
-                  <span>{t.text}</span>
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    aria-label="Dismiss notification"
-                    style={{ padding: "2px 4px" }}
-                    onClick={() => store.dismissToast(t.id)}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
+        <div
+          class="toast-stack"
+          role="region"
+          aria-label="Notifications"
+          aria-live="polite"
+        >
+          <For each={store.toasts()}>
+            {(t) => (
+              <div
+                class={`toast-item ${t.level}`}
+                role={t.level === "error" ? "alert" : "status"}
+                onMouseEnter={() => store.pauseToast(t.id)}
+                onMouseLeave={() => store.resumeToast(t.id)}
+                onFocusIn={() => store.pauseToast(t.id)}
+                onFocusOut={() => store.resumeToast(t.id)}
+              >
+                <span class="toast-text">{t.text}</span>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm btn-icon-sm toast-dismiss"
+                  aria-label="Dismiss notification"
+                  onClick={() => store.dismissToast(t.id)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
         <CommandPalette
           open={paletteOpen()}
           onClose={() => setPaletteOpen(false)}

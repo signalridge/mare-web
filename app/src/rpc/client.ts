@@ -45,6 +45,7 @@ export interface RpcClientOptions {
   probeAuth?: () => Promise<boolean>;
   probeConnection?: () => Promise<void>;
   reconnect?: ReconnectConfig;
+  getSessionContext?: () => string | null;
   onStateChange?: (state: ConnectionState, detail?: string) => void;
   onConnected?: (init: InitializeResult) => void;
   onDisconnected?: (reason: { code?: number; reason?: string; authRequired?: boolean }) => void;
@@ -153,7 +154,7 @@ export class MareRpcClient {
     RequestId,
     { resolve: (v: unknown) => void; reject: (e: unknown) => void; cleanupAbort?: () => void }
   >();
-  private inflightCallbacks = new Map<string, AbortController>();
+  private inflightCallbacks = new Map<string, { ac: AbortController; sessionId: string | null }>();
   private notifications = new Map<string, Set<(params: any) => void>>();
   private callbacks = new Map<string, CallbackHandler>();
 
@@ -454,8 +455,14 @@ export class MareRpcClient {
     }
   }
 
-  abortInflightCallbacks(excludeIds?: Set<string>): void {
-    this.abortAllCallbacks(excludeIds);
+  abortInflightCallbacks(
+    opts?: Set<string> | { excludeIds?: Set<string>; sessionId?: string | null },
+  ): void {
+    if (opts instanceof Set || opts === undefined) {
+      this.abortAllCallbacks(opts);
+      return;
+    }
+    this.abortAllCallbacks(opts.excludeIds, opts.sessionId);
   }
 
   private rejectAllPending(rpcCode: string, message: string): void {
@@ -466,10 +473,13 @@ export class MareRpcClient {
     this.pending.clear();
   }
 
-  private abortAllCallbacks(excludeIds?: Set<string>): void {
-    for (const [key, ac] of this.inflightCallbacks) {
+  private abortAllCallbacks(excludeIds?: Set<string>, onlySessionId?: string | null): void {
+    for (const [key, entry] of this.inflightCallbacks) {
       if (excludeIds?.has(key)) continue;
-      ac.abort();
+      if (onlySessionId !== undefined && onlySessionId !== null && entry.sessionId !== onlySessionId) {
+        continue;
+      }
+      entry.ac.abort();
       this.inflightCallbacks.delete(key);
     }
   }
@@ -696,10 +706,10 @@ export class MareRpcClient {
         const targetId = (msg.params as { id?: RequestId } | undefined)?.id;
         if (targetId !== undefined) {
           const key = String(targetId);
-          const ac = this.inflightCallbacks.get(key);
-          if (ac) {
+          const entry = this.inflightCallbacks.get(key);
+          if (entry) {
             this.inflightCallbacks.delete(key);
-            ac.abort();
+            entry.ac.abort();
           }
         }
       }
@@ -736,7 +746,12 @@ export class MareRpcClient {
 
     const key = String(id);
     const ac = new AbortController();
-    this.inflightCallbacks.set(key, ac);
+    const rawSid =
+      params && typeof params === "object" && typeof (params as { session_id?: unknown }).session_id === "string"
+        ? (params as { session_id: string }).session_id.trim() || null
+        : null;
+    const sessionId = rawSid ?? this.options.getSessionContext?.() ?? null;
+    this.inflightCallbacks.set(key, { ac, sessionId });
 
     try {
       const result = await handler(params, { id, signal: ac.signal });

@@ -463,6 +463,69 @@ export function aggregateEntryFileChanges(entry: TimelineEntry): readonly Aggreg
   return result;
 }
 
+/** Return true if two DiffViewProps describe the exact same rendered diff. */
+function diffPropsEqual(a: DiffViewProps, b: DiffViewProps): boolean {
+  return (
+    a === b ||
+    (a.path === b.path &&
+      a.unified === b.unified &&
+      a.oldText === b.oldText &&
+      a.newText === b.newText &&
+      a.hideHeader === b.hideHeader &&
+      a.onFullDiffViewed === b.onFullDiffViewed)
+  );
+}
+
+function reconcileDiffArray(
+  prev: DiffViewProps[],
+  next: DiffViewProps[],
+): DiffViewProps[] {
+  if (prev === next) return prev;
+  if (prev.length === next.length && prev.every((d, i) => diffPropsEqual(d, next[i]!))) {
+    return prev;
+  }
+  return next.map((d, i) => (i < prev.length && diffPropsEqual(prev[i]!, d) ? prev[i]! : d));
+}
+
+/**
+ * Reconcile ordered file-change summaries against the previous snapshot, preserving
+ * array and per-file/per-diff object identity whenever ordered contents are unchanged.
+ */
+export function reconcileAggregatedFileChanges(
+  prev: readonly AggregatedFileChange[],
+  next: AggregatedFileChange[],
+): AggregatedFileChange[] {
+  if (prev.length === 0 && next.length === 0) {
+    return prev as AggregatedFileChange[];
+  }
+  const prevByPath = new Map<string, AggregatedFileChange>();
+  for (const item of prev) {
+    prevByPath.set(item.path, item);
+  }
+  let allSame = prev.length === next.length;
+  const reconciled: AggregatedFileChange[] = next.map((item, idx) => {
+    const old = prevByPath.get(item.path);
+    if (old) {
+      const diffs = reconcileDiffArray(old.diffs, item.diffs);
+      if (
+        old.ops === item.ops &&
+        old.lastTool === item.lastTool &&
+        old.adds === item.adds &&
+        old.dels === item.dels &&
+        diffs === old.diffs
+      ) {
+        if (allSame && prev[idx] !== old) allSame = false;
+        return old;
+      }
+      allSame = false;
+      return { ...item, diffs };
+    }
+    allSame = false;
+    return item;
+  });
+  return allSame ? (prev as AggregatedFileChange[]) : reconciled;
+}
+
 /** Cached timeline-wide file diff aggregation reusing per-entry and per-tool caches. */
 export function aggregateTimelineFileChanges(
   entries: readonly TimelineEntry[],
