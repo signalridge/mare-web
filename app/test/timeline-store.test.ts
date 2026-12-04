@@ -6646,5 +6646,130 @@ describe("Wave 5+6 store fixes (#37-#42)", () => {
     expect(parsedBalanced.files).toEqual([{ label: "README.md", kind: "attached_file" }]);
     expect(parsedBalanced.displayText).toBe("question");
   });
+
+  test("Wave 10 #8a: unclosed fence in <attached_file> followed by <file> containing fenced </attached_file> emits two chips", () => {
+    const input = [
+      '<attached_file name="first.md">',
+      "```markdown",
+      "Literal tag inside unclosed markdown:",
+      "</attached_file>",
+      "Still inside first.md",
+      "</attached_file>",
+      "compare with",
+      '<file path="second.md">',
+      "```xml",
+      "</attached_file>",
+      "```",
+      "</file>",
+    ].join("\n");
+
+    const parsed = parseUserAttachedFiles(input);
+    expect(parsed.files).toEqual([
+      { label: "first.md", kind: "attached_file" },
+      { label: "second.md", kind: "file" },
+    ]);
+    expect(parsed.displayText).toBe("compare with");
+    expect(parsed.displayText).not.toContain("</attached_file>");
+    expect(parsed.displayText).not.toContain("</file>");
+    expect(parsed.displayText).not.toContain("Still inside first.md");
+  });
+
+  test("Wave 10 #8b: balanced fence with unmatched </attached_file> followed by same-tag <attached_file name=\"example\"> stays a single chip", () => {
+    const input = [
+      "question",
+      '<attached_file name="README.md">',
+      "```xml",
+      "</attached_file>",
+      '<attached_file name="example">hello</attached_file>',
+      "```",
+      "</attached_file>",
+    ].join("\n");
+
+    const parsed = parseUserAttachedFiles(input);
+    expect(parsed.files).toEqual([{ label: "README.md", kind: "attached_file" }]);
+    expect(parsed.displayText).toBe("question");
+    expect(parsed.displayText).not.toContain("```");
+    expect(parsed.displayText).not.toContain("</attached_file>");
+
+    const nestedFenceInput = [
+      "question",
+      '<attached_file name="guide.md">',
+      "````markdown",
+      "</attached_file>",
+      '<attached_file name="example">',
+      "```xml",
+      "</attached_file>",
+      "```",
+      "````",
+      "</attached_file>",
+    ].join("\n");
+
+    const parsedNested = parseUserAttachedFiles(nestedFenceInput);
+    expect(parsedNested.files).toEqual([{ label: "guide.md", kind: "attached_file" }]);
+    expect(parsedNested.displayText).toBe("question");
+  });
+
+  test("Wave 10 #8c: balanced fence with <file> tag after unmatched close tag preserves single outer attachment", () => {
+    const attachedWithInnerFile = [
+      "summary",
+      '<attached_file name="notes.md">',
+      "```xml",
+      "</attached_file>",
+      '<file path="example.ts">',
+      "export const x = 1;",
+      "```",
+      "</attached_file>",
+    ].join("\n");
+
+    const parsedAttached = parseUserAttachedFiles(attachedWithInnerFile);
+    expect(parsedAttached.files).toEqual([{ label: "notes.md", kind: "attached_file" }]);
+    expect(parsedAttached.displayText).toBe("summary");
+
+    const fileWithInnerFile = [
+      "summary",
+      '<file path="docs/guide.md">',
+      "```xml",
+      "</file>",
+      '<file path="example.md">hello</file>',
+      "```",
+      "</file>",
+    ].join("\n");
+
+    const parsedFile = parseUserAttachedFiles(fileWithInnerFile);
+    expect(parsedFile.files).toEqual([{ label: "docs/guide.md", kind: "file" }]);
+    expect(parsedFile.displayText).toBe("summary");
+  });
+
+  test("Wave 10 #8d: unclosed fence in <attached_file> followed by same-tag <attached_file> with fenced XML emits two chips", () => {
+    const input = [
+      '<attached_file name="first.md">',
+      "```markdown",
+      "Literal tag inside unclosed markdown:",
+      "</attached_file>",
+      "Still inside first.md",
+      "</attached_file>",
+      "compare with",
+      '<attached_file name="second.md">',
+      "```xml",
+      "</attached_file>",
+      "```",
+      "</attached_file>",
+      "and",
+      '<file path="third.ts">',
+      "export const z = 3;",
+      "</file>",
+    ].join("\n");
+
+    const parsed = parseUserAttachedFiles(input);
+    expect(parsed.files).toEqual([
+      { label: "first.md", kind: "attached_file" },
+      { label: "second.md", kind: "attached_file" },
+      { label: "third.ts", kind: "file" },
+    ]);
+    expect(parsed.displayText).toBe("compare with\n\nand");
+    expect(parsed.displayText).not.toContain("</attached_file>");
+    expect(parsed.displayText).not.toContain("</file>");
+    expect(parsed.displayText).not.toContain("Still inside first.md");
+  });
 });
 

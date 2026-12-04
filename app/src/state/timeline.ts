@@ -1201,6 +1201,30 @@ export interface UserAttachedFile {
   kind: "attached_file" | "file";
 }
 
+interface FenceMarker {
+  char: "`" | "~";
+  len: number;
+}
+
+/** Match a markdown code fence opening line; optionally require a non-empty info string. */
+function matchFenceOpen(line: string, requireInfo: boolean): FenceMarker | null {
+  const m = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m) {
+    return null;
+  }
+  const marker = m[1]!;
+  const info = m[2] ?? "";
+  if (requireInfo && !/\S/.test(info)) {
+    return null;
+  }
+  const char = marker[0] as "`" | "~";
+  // CommonMark forbids backticks in backtick-fence info strings (avoids matching inline code).
+  if (char === "`" && info.includes("`")) {
+    return null;
+  }
+  return { char, len: marker.length };
+}
+
 /**
  * Find the closing `</attached_file>` or `</file>` tag outside nested fenced code blocks
  * inside an attachment body. If a fence inside the attachment was left unclosed, fall back
@@ -1212,7 +1236,9 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
   }
   const anyOpenRe = /<attached_file\s+name="[^"]*"\s*>|<file\s+path="[^"]*"\s*>/g;
   let pos = startPos;
-  let openFence: { char: "`" | "~"; len: number } | null = null;
+  let openFence: FenceMarker | null = null;
+  // Tracks a fenced block inside a subsequent attachment while an unclosed outer fence is active.
+  let postFallbackFence: FenceMarker | null = null;
   let nestedDepth = 0;
   let lastUnmatchedClose = -1;
   let frozenUnclosedFallback = -1;
@@ -1230,29 +1256,44 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
     if (atLineStart) {
       if (openFence) {
         const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
-        if (
-          closeMatch &&
-          closeMatch[1]![0] === openFence.char &&
-          closeMatch[1]!.length >= openFence.len
-        ) {
-          openFence = null;
-          nestedDepth = 0;
-          frozenUnclosedFallback = -1;
-          pos = nlIdx === -1 ? text.length : nlIdx + 1;
-          continue;
-        }
-      } else {
-        const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-        if (openMatch) {
-          const marker = openMatch[1]!;
-          const info = openMatch[2] ?? "";
-          const char = marker[0] as "`" | "~";
-          if (char === "~" || !info.includes("`")) {
-            openFence = { char, len: marker.length };
+        if (closeMatch) {
+          const closeChar = closeMatch[1]![0] as "`" | "~";
+          const closeLen = closeMatch[1]!.length;
+          const closesOuter =
+            closeChar === openFence.char &&
+            closeLen >= openFence.len &&
+            (!postFallbackFence || openFence.len > postFallbackFence.len);
+          if (closesOuter) {
+            openFence = null;
+            postFallbackFence = null;
             nestedDepth = 0;
             pos = nlIdx === -1 ? text.length : nlIdx + 1;
             continue;
           }
+          if (
+            postFallbackFence &&
+            closeChar === postFallbackFence.char &&
+            closeLen >= postFallbackFence.len
+          ) {
+            postFallbackFence = null;
+            pos = nlIdx === -1 ? text.length : nlIdx + 1;
+            continue;
+          }
+        } else if (frozenUnclosedFallback !== -1 && !postFallbackFence) {
+          const nestedFence = matchFenceOpen(line, true);
+          if (nestedFence) {
+            postFallbackFence = nestedFence;
+            pos = nlIdx === -1 ? text.length : nlIdx + 1;
+            continue;
+          }
+        }
+      } else {
+        const fence = matchFenceOpen(line, false);
+        if (fence) {
+          openFence = fence;
+          nestedDepth = 0;
+          pos = nlIdx === -1 ? text.length : nlIdx + 1;
+          continue;
         }
       }
     }
@@ -1288,9 +1329,6 @@ function findAttachmentCloseTag(text: string, startPos: number, closeTag: string
           closeTag === "</attached_file>"
             ? openMatch[0].startsWith("<attached_file")
             : openMatch[0].startsWith("<file");
-        if (isSameOpen && lastUnmatchedClose !== -1) {
-          return lastUnmatchedClose;
-        }
         if (lastUnmatchedClose !== -1 && frozenUnclosedFallback === -1) {
           frozenUnclosedFallback = lastUnmatchedClose;
         }
