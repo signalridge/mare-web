@@ -7432,6 +7432,30 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
                 ],
               },
             });
+          } else if (msg.params.line === "/schedule notify-empty") {
+            queueMicrotask(() =>
+              emit({
+                jsonrpc: "2.0",
+                method: "ui.notify",
+                params: {
+                  text: 'Definition/history data (inbox receipt is not execution completion):\n{"items":[]}',
+                  level: "info",
+                },
+              }),
+            );
+            reply({ result: { status: "completed" } });
+          } else if (msg.params.line === "/schedule notify-items") {
+            queueMicrotask(() =>
+              emit({
+                jsonrpc: "2.0",
+                method: "ui.notify",
+                params: {
+                  text: 'Definition/history data (inbox receipt is not execution completion):\n{"items":[{"record":{"id":"sch-9","title":"Hourly sync","kind":"every","scheduled_at":"2026-12-04T14:00:00Z"},"status":"active"}]}',
+                  level: "info",
+                },
+              }),
+            );
+            reply({ result: { status: "completed" } });
           } else {
             reply({ result: { items: [] } });
           }
@@ -7476,6 +7500,18 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       expect(store.activeSession()?.session_id).toBe("s-forked");
       expect(store.editorState()?.text).toBe("Refactor scheduler prompt cleanly");
       expect((store.editorState()?.revision ?? 0) >= 1).toBe(true);
+
+      // 3. ui.notify payloads carrying structured list JSON format cleanly without raw JSON
+      await store.sendPrompt("/schedule notify-empty");
+      await Bun.sleep(15);
+      expect(store.toasts().some((t) => t.text === "No scheduled tasks.")).toBe(true);
+
+      await store.sendPrompt("/schedule notify-items");
+      await Bun.sleep(15);
+      const notifyToast = store.toasts().find((t) => t.text.includes("Hourly sync"));
+      expect(notifyToast).toBeDefined();
+      expect(notifyToast?.text).toContain("active");
+      expect(notifyToast?.text).not.toContain('"items"');
     } finally {
       store.stop();
     }

@@ -276,7 +276,11 @@ function formatSlashCommandItem(item: unknown): string | null {
   if (!item || typeof item !== "object" || Array.isArray(item)) {
     return null;
   }
-  const rec = item as Record<string, unknown>;
+  const rawRec = item as Record<string, unknown>;
+  const rec: Record<string, unknown> =
+    rawRec.record && typeof rawRec.record === "object" && !Array.isArray(rawRec.record)
+      ? { ...(rawRec.record as Record<string, unknown>), ...rawRec }
+      : rawRec;
   const primary =
     nonEmptyStr(rec.title) ??
     nonEmptyStr(rec.name) ??
@@ -293,6 +297,7 @@ function formatSlashCommandItem(item: unknown): string | null {
     nonEmptyStr(rec.schedule) ??
     nonEmptyStr(rec.rrule) ??
     nonEmptyStr(rec.interval) ??
+    nonEmptyStr(rec.kind) ??
     nonEmptyStr(rec.when) ??
     nonEmptyStr(rec.at);
   const stateTag =
@@ -301,7 +306,8 @@ function formatSlashCommandItem(item: unknown): string | null {
       : rec.enabled === false || rec.active === false
         ? "disabled"
         : nonEmptyStr(rec.status);
-  const nextRun = nonEmptyStr(rec.next_run) ?? nonEmptyStr(rec.nextRun);
+  const nextRun =
+    nonEmptyStr(rec.next_run) ?? nonEmptyStr(rec.nextRun) ?? nonEmptyStr(rec.scheduled_at);
   const meta: string[] = [];
   if (scheduleExpr && scheduleExpr !== primary) meta.push(scheduleExpr);
   if (stateTag && stateTag !== primary) meta.push(stateTag);
@@ -402,6 +408,26 @@ function extractSlashCommandMessage(
     }
   }
   return null;
+}
+
+function formatUiNotificationText(text: string): string {
+  const trimmed = text.trim();
+  const jsonStart = trimmed.startsWith("{")
+    ? 0
+    : trimmed.search(/\n\{/);
+  if (jsonStart < 0) return text;
+  const candidate = (jsonStart === 0 ? trimmed : trimmed.slice(jsonStart + 1)).trim();
+  if (!candidate.startsWith("{") || !candidate.endsWith("}")) return text;
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return text;
+    if (!Array.isArray((parsed as Record<string, unknown>).items)) return text;
+    const formatted = extractSlashCommandMessage(parsed);
+    if (!formatted?.text) return text;
+    return formatted.text === "No items." ? "No scheduled tasks." : formatted.text;
+  } catch {
+    return text;
+  }
 }
 
 function safeStorageGet(kind: "session" | "local", key: string): string | null {
@@ -1540,7 +1566,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       params.level === "success" || params.level === "warning" || params.level === "error"
         ? params.level
         : "info";
-    pushToast(params.text, lvl);
+    pushToast(formatUiNotificationText(params.text), lvl);
   });
 
   function applyHostStatusSnapshot(status: StatusSnapshot | undefined): void {
