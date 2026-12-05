@@ -6931,16 +6931,29 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     await Bun.sleep(10);
 
     const fileInput = root.querySelector('input[type="file"]') as HTMLInputElement;
-    const makeSizedTextFile = (name: string, size: number, delayMs = 0): File => {
+    const waitForCondition = async (pred: () => boolean, label: string): Promise<void> => {
+      const deadline = Date.now() + 2000;
+      while (!pred()) {
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out waiting for ${label}`);
+        }
+        await Bun.sleep(10);
+      }
+    };
+    let releaseDropA: (() => void) | null = null;
+    const dropAGate = new Promise<void>((resolve) => {
+      releaseDropA = resolve;
+    });
+    const makeSizedTextFile = (name: string, size: number, gate?: Promise<void>): File => {
       const f = new File([`content:${name}`], name, { type: "text/plain" });
       Object.defineProperty(f, "size", { value: size, configurable: true });
-      if (delayMs > 0) {
+      if (gate) {
         Object.defineProperty(f, "slice", {
           value: () => ({
-            arrayBuffer: () =>
-              new Promise<ArrayBuffer>((resolve) =>
-                setTimeout(() => resolve(new TextEncoder().encode(name).buffer), delayMs),
-              ),
+            arrayBuffer: async () => {
+              await gate;
+              return new TextEncoder().encode(name).buffer;
+            },
           }),
         });
       }
@@ -6953,14 +6966,14 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     );
     Object.defineProperty(fileInput, "files", { value: seventeenFiles, configurable: true });
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    await Bun.sleep(40);
+    await waitForCondition(() => Boolean(root.textContent?.includes("f-15.txt")), "f-15.txt attachment");
     expect(validationErrors.at(-1)).toContain(`${MAX_ATTACHMENT_COUNT} attachment limit`);
     expect(root.textContent).toContain("f-15.txt");
     expect(root.textContent).not.toContain("f-16.txt");
 
     // 2. Switching session clears attachments and resets aggregate reservations
     setSid("s2");
-    await Bun.sleep(20);
+    await waitForCondition(() => !root.textContent?.includes("f-0.txt"), "attachment clear on session switch");
     expect(root.textContent).not.toContain("f-0.txt");
 
     // 3. Enforce MAX_TOTAL_ATTACHMENT_BYTES (32 MB) across concurrent inflight drops
@@ -6969,22 +6982,30 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(sevenMb * 4 + fourMb).toBe(MAX_TOTAL_ATTACHMENT_BYTES);
 
     const dropA = [
-      makeSizedTextFile("slow-a1.txt", sevenMb, 35),
-      makeSizedTextFile("slow-a2.txt", sevenMb, 35),
-      makeSizedTextFile("slow-a3.txt", sevenMb, 35),
+      makeSizedTextFile("slow-a1.txt", sevenMb, dropAGate),
+      makeSizedTextFile("slow-a2.txt", sevenMb, dropAGate),
+      makeSizedTextFile("slow-a3.txt", sevenMb, dropAGate),
     ];
     Object.defineProperty(fileInput, "files", { value: dropA, configurable: true });
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    await Bun.sleep(5);
 
     const dropB = [
-      makeSizedTextFile("conc-b1.txt", sevenMb, 15),
-      makeSizedTextFile("conc-b2.txt", sevenMb, 15),
+      makeSizedTextFile("conc-b1.txt", sevenMb),
+      makeSizedTextFile("conc-b2.txt", sevenMb),
     ];
     Object.defineProperty(fileInput, "files", { value: dropB, configurable: true });
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-
-    await Bun.sleep(150);
+    await waitForCondition(
+      () => Boolean(root.textContent?.includes("conc-b2.txt")),
+      "conc-b1/b2 attachments",
+    );
+    releaseDropA?.();
+    await waitForCondition(
+      () =>
+        Boolean(root.textContent?.includes("slow-a2.txt")) &&
+        validationErrors.some((msg) => msg.includes("32 MB total attachment limit")),
+      "dropA settling with limit error",
+    );
     expect(validationErrors.at(-1)).toContain("32 MB total attachment limit");
     expect(root.textContent).toContain("slow-a1.txt");
     expect(root.textContent).toContain("slow-a2.txt");
@@ -6998,7 +7019,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       configurable: true,
     });
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    await Bun.sleep(30);
+    await waitForCondition(() => Boolean(root.textContent?.includes("fit-exact.txt")), "fit-exact.txt");
     expect(root.textContent).toContain("fit-exact.txt");
   });
 });
