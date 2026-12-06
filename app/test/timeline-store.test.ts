@@ -7917,5 +7917,207 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       localStorage.clear();
     }
   });
+
+  test("#48 & #54: recovers from baseline.item_too_large via session.list_items/partial fallback and ignores cancelled permission preset", async () => {
+    // 1. #48: baseline.read fails with baseline.item_too_large -> falls back to session.list_items cleanly
+    const bigOutput = Array.from({ length: 500 }, (_, i) => `line-${i}`).join("\n");
+    class BigBaselineWs extends StoreMockWs {
+      override send(raw: string) {
+        this.sent.push(JSON.parse(raw));
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        const reply = (res: unknown) =>
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.2.0" },
+            capabilities: {
+              methods: ["baseline.read", "session.list_items", "permissions.set"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-big", session_epoch: "ep-big", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "events.subscribe") {
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-big" } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s-big",
+                session_epoch: "ep-big",
+                seq: 10,
+                baseline_id: "bl-big",
+                parts: ["entries", "active_items"],
+                retained: { state: "idle", leaf_entry_id: "a1" },
+              },
+            });
+          });
+        } else if (msg.method === "baseline.read") {
+          if (msg.params?.part === "entries") {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: {
+                  code: -32000,
+                  message: "one baseline item exceeds the page limit",
+                  data: { code: "baseline.item_too_large" },
+                },
+              }),
+            );
+          } else {
+            reply({ data: [], next_cursor: null });
+          }
+        } else if (msg.method === "session.list_items") {
+          reply({
+            data: [
+              {
+                item_id: "u1",
+                entry_id: "u1",
+                type: "user_message",
+                message: { role: "user", content: [{ type: "text", text: "Run big seq" }] },
+              },
+              {
+                item_id: "a1",
+                entry_id: "a1",
+                type: "assistant_message",
+                message: {
+                  role: "assistant",
+                  content: [{ type: "tool_call", id: "tc-big", name: "bash", arguments: { command: "seq 1 500" } }],
+                },
+              },
+              {
+                item_id: "tc-big",
+                entry_id: "a1",
+                type: "tool_call",
+                tool_call_id: "tc-big",
+                name: "bash",
+                arguments: { command: "seq 1 500" },
+                message: {
+                  role: "tool_result",
+                  tool_call_id: "tc-big",
+                  content: [{ type: "text", text: bigOutput }],
+                },
+              },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "permissions.set") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32000, message: "cancelled", data: { code: "cancelled" } },
+            }),
+          );
+        } else {
+          reply({ data: [] });
+        }
+      }
+    }
+    let ws!: BigBaselineWs;
+    const dispose1 = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new BigBaselineWs()),
+      });
+
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(50);
+
+      expect(store.syncState()).toBe("live");
+      expect(store.timeline().length).toBeGreaterThanOrEqual(2);
+      expect(JSON.stringify(store.timeline())).toContain("Run big seq");
+      expect(JSON.stringify(store.timeline())).toContain("line-499");
+
+      // 2. #54: declining confirmation returns rpcCode: "cancelled" -> no "cancelled" error toast
+      await store.selectPermissionPreset("full-access");
+      await Bun.sleep(10);
+      expect(store.toasts().some((t) => t.text === "cancelled" && t.level === "error")).toBe(false);
+
+      store.stop();
+      cleanup();
+    });
+    await dispose1;
+
+    // 3. #48 fallback when session.list_items is unavailable after partial baseline pages -> partial timeline + notice
+    class PartialBaselineWs extends StoreMockWs {
+      override send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        const reply = (res: unknown) =>
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.2.0" },
+            capabilities: {
+              methods: ["baseline.read"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-part", session_epoch: "ep-part", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "events.subscribe") {
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-part" } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s-part",
+                session_epoch: "ep-part",
+                seq: 5,
+                baseline_id: "bl-part",
+                parts: ["entries"],
+                retained: { state: "idle" },
+              },
+            });
+          });
+        } else if (msg.method === "baseline.read") {
+          if (!msg.params?.cursor) {
+            reply({
+              data: [
+                { type: "message", entry_id: "m1", message: { role: "user", content: [{ type: "text", text: "Earlier page" }] } },
+              ],
+              next_cursor: "p2",
+            });
+          } else {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "too large", data: { code: "baseline.item_too_large" } },
+              }),
+            );
+          }
+        } else {
+          reply({ data: [] });
+        }
+      }
+    }
+    let ws2!: PartialBaselineWs;
+    const dispose2 = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws2 = new PartialBaselineWs()),
+      });
+
+      store.start();
+      await Bun.sleep(0);
+      ws2.emitOpen();
+      await Bun.sleep(50);
+
+      expect(store.syncState()).toBe("live");
+      expect(JSON.stringify(store.timeline())).toContain("Earlier page");
+      expect(JSON.stringify(store.timeline())).toContain("Partial session history");
+      store.stop();
+      cleanup();
+    });
+    await dispose2;
+  });
 });
 

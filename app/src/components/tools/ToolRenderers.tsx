@@ -1,3 +1,4 @@
+import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
 import { For, Show, type JSX } from "solid-js";
 import { countDiffLines } from "../../lib/utils";
@@ -72,7 +73,7 @@ function inferLangFromPath(path: string | undefined): string {
 }
 
 function rawOutputText(tool: ToolCallView): string {
-  return tool.resultText ?? tool.output ?? "";
+  return stripBidiControls(tool.resultText ?? tool.output ?? "");
 }
 
 export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null {
@@ -284,7 +285,7 @@ export function MermaidToolView(props: { tool: ToolCallView }): JSX.Element | nu
             <Show when={img.data}>
               <img
                 src={`data:${img.mime};base64,${img.data}`}
-                alt={img.path ?? "Mermaid artifact"}
+                alt={img.path ? stripBidiControls(img.path) : "Mermaid artifact"}
                 class="max-w-full rounded-sm border border-border"
               />
             </Show>
@@ -327,7 +328,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
                     {String(r.name ?? r.session_id ?? r.job_id ?? "session")}
                   </code>
                   <span class="text-[13px] text-muted-foreground truncate flex-1">
-                    {String(r.cwd ?? r.command ?? "")}
+                    <BidiLabel text={String(r.cwd ?? r.command ?? "")} />
                   </span>
                   <span class="tool-meta-inline">{String(r.status ?? r.state ?? "live")}</span>
                 </li>
@@ -369,7 +370,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
           <Terminal size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
           <span class="font-mono text-dim-foreground font-semibold" aria-hidden="true">$</span>
           <span class="font-mono text-[13px] truncate">
-            {cmd || props.tool.name}
+            <BidiLabel text={cmd || props.tool.name} />
           </span>
         </div>
         <div class="flex items-center gap-2 shrink-0 tabular-nums">
@@ -637,7 +638,7 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
                   {String(w.branch ?? w.head ?? "detached")}
                 </code>
                 <span class="font-mono text-[13px] text-muted-foreground truncate flex-1">
-                  {String(w.path ?? "")}
+                  <BidiLabel text={String(w.path ?? "")} />
                 </span>
                 <Show when={w.dirty}>
                   <span class="tool-meta-inline text-warning">dirty</span>
@@ -742,8 +743,9 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
 
 function compactDisplayPath(path: string | undefined): string {
   if (!path) return "file";
-  const parts = path.split("/").filter(Boolean);
-  if (parts.length <= 3) return path;
+  const clean = stripBidiControls(path);
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length <= 3) return clean;
   return `…/${parts.slice(-3).join("/")}`;
 }
 
@@ -782,9 +784,9 @@ export function FileToolView(props: {
     <div class="file-card" data-rich-tool={props.tool.name === "read" ? "read" : "file"}>
       <div class="file-card-bar">
         <div class="flex items-center gap-2 min-w-0">
-          <span class="file-path-chip" title={path}>
+          <span class="file-path-chip" title={path ? stripBidiControls(path) : undefined}>
             <Icon size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
-            <span class="truncate">{compactDisplayPath(path)}</span>
+            <BidiLabel class="truncate" text={compactDisplayPath(path)} />
           </span>
           <Show when={lang !== "text"}>
             <span class="tool-meta-inline">{lang}</span>
@@ -820,7 +822,7 @@ export function FileToolView(props: {
       </Show>
       <Show when={rawOut && (isWrite || isEdit)}>
         <div class="px-3 py-1.5 text-[13px] text-muted-foreground border-t border-border">
-          {rawOut}
+          <BidiText text={rawOut} />
         </div>
       </Show>
     </div>

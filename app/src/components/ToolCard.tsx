@@ -13,6 +13,7 @@ import {
   Workflow,
   Wrench,
 } from "lucide-solid";
+import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
@@ -112,7 +113,7 @@ export function ToolCard(props: {
         <span class="collapsible-trigger-left">
           <span class={`status-dot dot-${props.tool.status}`} aria-hidden="true" />
           <ToolTypeIcon name={props.tool.name} />
-          <span class="collapsible-title">{presenter().summarize(props.tool)}</span>
+          <span class="collapsible-title"><BidiLabel text={presenter().summarize(props.tool)} /></span>
         </span>
         <span class="inline-flex items-center gap-1.5 text-[13px] text-dim-foreground tabular-nums shrink-0">
           <span>
@@ -147,9 +148,13 @@ export function ToolCard(props: {
                   <div class="tool-section">
                     <div class="tool-section-label">Arguments</div>
                     <pre class="tool-pre">
-                      {typeof props.tool.arguments?.command === "string"
-                        ? props.tool.arguments.command
-                        : JSON.stringify(props.tool.arguments, null, 2)}
+                      <BidiLabel
+                        text={
+                          typeof props.tool.arguments?.command === "string"
+                            ? props.tool.arguments.command
+                            : JSON.stringify(props.tool.arguments, null, 2)
+                        }
+                      />
                     </pre>
                   </div>
                 </Show>
@@ -167,7 +172,7 @@ export function ToolCard(props: {
                   <div class="tool-section">
                     <div class="tool-section-label">{props.tool.isError ? "Error" : "Output"}</div>
                     <pre class="tool-pre" classList={{ "text-destructive": props.tool.isError }}>
-                      {bodyText()}
+                      <BidiText text={bodyText()} />
                     </pre>
                     <Show when={isTruncatedOutput()}>
                       <Button size="sm" class="mt-2" onClick={() => setShowFullOutput(true)}>
@@ -180,7 +185,7 @@ export function ToolCard(props: {
                 <Show when={extraDetails()}>
                   <div class="tool-section">
                     <div class="tool-section-label">Details</div>
-                    <pre class="tool-pre">{extraDetails()}</pre>
+                    <pre class="tool-pre"><BidiText text={extraDetails()} /></pre>
                   </div>
                 </Show>
 
@@ -192,7 +197,7 @@ export function ToolCard(props: {
                         <Show when={img.data}>
                           <img
                             src={`data:${img.mime};base64,${img.data}`}
-                            alt={img.path ?? "tool image"}
+                            alt={img.path ? stripBidiControls(img.path) : "tool image"}
                             class="max-w-full rounded-sm"
                           />
                         </Show>

@@ -1,5 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createTwoFilesPatch } from "diff";
+import { BidiLabel, BidiText } from "./BidiText";
+import { stripBidiControls } from "./core/bidi";
 
 export interface DiffViewProps {
   unified?: string;
@@ -146,7 +148,7 @@ export function DiffView(props: DiffViewProps) {
       <div class="diff-view" data-component="diff-view">
         <Show when={!props.hideHeader || (props.onFullDiffViewed && !reviewed())}>
           <div class="diff-header">
-            <span>{props.path ?? "diff"}</span>
+            <BidiLabel text={props.path ?? "diff"} />
             <span style={{ display: "flex", "align-items": "center", gap: "8px" }}>
               <span>
                 +{stats().adds} / -{stats().dels}
@@ -164,14 +166,14 @@ export function DiffView(props: DiffViewProps) {
           class="diff-lines"
           role="region"
           tabIndex={0}
-          aria-label={`Diff lines for ${props.path ?? "file"}`}
+          aria-label={`Diff lines for ${stripBidiControls(props.path ?? "file")}`}
           onScroll={checkScrollCompletion}
         >
           <For each={lines()}>
             {(line) => (
               <div class={`diff-line ${line.kind}`}>
                 <span class="diff-gutter">{line.gutter}</span>
-                <span>{line.text}</span>
+                <span><BidiText text={line.text} /></span>
               </div>
             )}
           </For>

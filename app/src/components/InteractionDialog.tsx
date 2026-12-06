@@ -699,6 +699,8 @@ export function InteractionDialog(props: InteractionDialogProps) {
     <AppDialog
       open={Boolean(props.dialog)}
       onOpenChange={(open) => !open && cancel()}
+      allowApprovalCoexistence={true}
+      layer="default"
       onOpenAutoFocus={(e) => {
         if (primaryFieldRef) {
           e.preventDefault();

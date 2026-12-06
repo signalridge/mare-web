@@ -12,6 +12,8 @@ import {
   NodeView,
   resolveThemeAppearance,
   resolveWireStyle,
+  splitBidiBalancedRuns,
+  stripBidiControls,
   type ThemeSnapshot,
   type WireNode,
 } from "../src/index";
@@ -438,5 +440,74 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(nestedRoot.querySelectorAll("blockquote [data-custom-mermaid]").length).toBe(1);
     expect(nestedRoot.querySelectorAll("li [data-custom-mermaid]").length).toBe(1);
     expect(customHits).toEqual(["graph TD;", "sequenceDiagram"]);
+  });
+
+  test("#68 & #90: isolates and terminates unterminated U+202E bidi overrides in Markdown, spans, and DiffView", () => {
+    expect(stripBidiControls("report\u202efdp.sh")).toBe("reportfdp.sh");
+    expect(splitBidiBalancedRuns("Normal \u202espoofed\nNext line")).toEqual([
+      { text: "Normal ", isolated: false },
+      { text: "\u202espoofed\u202c", isolated: true },
+      { text: "\nNext line", isolated: false },
+    ]);
+
+    const mdRoot = document.createElement("div");
+    document.body.appendChild(mdRoot);
+    cleanupFns.push(
+      render(
+        () => (
+          <Markdown
+            text={"Normal prefix \u202espoofed reversed tail\nStill in same or next paragraph.\n\n**Bold \u202eoverride** normal tail"}
+          />
+        ),
+        mdRoot,
+      ),
+    );
+    const paragraphs = Array.from(mdRoot.querySelectorAll(".md-root p"));
+    expect(paragraphs.length).toBe(2);
+    const bdis = Array.from(paragraphs[0]!.querySelectorAll("bdi"));
+    expect(bdis.length).toBe(1);
+    expect(bdis[0]!.textContent).toBe("\u202espoofed reversed tail\u202c");
+    expect(paragraphs[0]!.textContent).toContain("\nStill in same or next paragraph.");
+    expect(paragraphs[1]!.querySelector("strong bdi")?.textContent).toBe("\u202eoverride\u202c");
+
+    const spanRoot = mountNode({
+      type: "paragraph",
+      spans: ["Prefix ", "\u202etail"],
+    });
+    expect(spanRoot.querySelector("bdi")?.textContent).toBe("\u202etail\u202c");
+
+    const diffRoot = mountNode({
+      type: "diff",
+      path: "report\u202efdp.sh",
+      unified: "--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\n-old \u202eabc\n+new line\n",
+    });
+    const headerBdi = diffRoot.querySelector(".diff-header bdi");
+    expect(headerBdi?.textContent).toBe("reportfdp.sh");
+    expect(diffRoot.querySelector(".diff-line.del bdi")?.textContent).toBe("\u202eabc\u202c");
+  });
+
+  test("#69: renders ~150 KB Markdown message without retaining token/signal graphs", () => {
+    const sections: string[] = [];
+    let bytes = 0;
+    let idx = 0;
+    while (bytes < 152_000) {
+      const chunk = `## Heading ${idx}\n\n- Item **bold ${idx}** with \`code_${idx}\` and [link](https://example.com/${idx}) and *italic ${idx}*\n- Second bullet ${idx} with more prose content for realistic Markdown size.\n\n`;
+      sections.push(chunk);
+      bytes += chunk.length;
+      idx += 1;
+    }
+    const largeDoc = sections.join("");
+    expect(largeDoc.length).toBeGreaterThan(150_000);
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const t0 = performance.now();
+    cleanupFns.push(render(() => <Markdown text={largeDoc} streaming={false} />, root));
+    const elapsedMs = performance.now() - t0;
+
+    expect(root.querySelectorAll("h2").length).toBe(idx);
+    expect(root.querySelectorAll("li").length).toBe(idx * 2);
+    expect(root.querySelectorAll("code.md-inline-code").length).toBe(idx);
+    expect(elapsedMs).toBeLessThan(2000);
   });
 });

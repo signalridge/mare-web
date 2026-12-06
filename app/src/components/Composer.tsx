@@ -9,6 +9,7 @@ import {
   Terminal,
   X,
 } from "lucide-solid";
+import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
 import { isComposingKeyEvent } from "../lib/utils";
 import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
@@ -874,17 +875,17 @@ export function Composer(props: ComposerProps) {
                   >
                     <img
                       src={`data:${att.mime};base64,${att.data}`}
-                      alt={att.name}
+                      alt={stripBidiControls(att.name)}
                       class="composer-attachment-thumb"
                     />
                   </Show>
-                  <span class="truncate">{att.name}</span>
+                  <BidiLabel class="truncate" text={att.name} />
                   <span class="text-dim-foreground shrink-0 tabular-nums">{formatBytes(att.size)}</span>
                   <button
                     type="button"
                     class="btn btn-ghost btn-sm"
                     style={{ padding: "0 2px" }}
-                    aria-label={`Remove attachment ${att.name}`}
+                    aria-label={`Remove attachment ${stripBidiControls(att.name)}`}
                     onClick={() => removeAttachment(att.id)}
                   >
                     <X size={13} />

@@ -109,7 +109,6 @@ export function CommandPalette(props: CommandPaletteProps) {
     <AppDialog
       open={props.open}
       onOpenChange={(open) => !open && props.onClose()}
-      overlayClass="z-50"
       contentClass="cmd-palette"
       dataComponent="command-palette"
       onOpenAutoFocus={(e) => {

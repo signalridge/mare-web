@@ -72,6 +72,8 @@ export function StatusBar(props: StatusBarProps) {
   const [permOpen, setPermOpen] = createSignal(false);
   const [modelFilter, setModelFilter] = createSignal("");
   const [localScope, setLocalScope] = createSignal<ModelTargetScope>(props.modelScope ?? "global");
+  let modelTriggerRef: HTMLButtonElement | undefined;
+  let permTriggerRef: HTMLButtonElement | undefined;
   let globalRadioRef: HTMLSpanElement | undefined;
   let sessionRadioRef: HTMLSpanElement | undefined;
 
@@ -240,6 +242,7 @@ export function StatusBar(props: StatusBarProps) {
           {props.leadingControl}
 
           <button
+            ref={modelTriggerRef}
             type="button"
             class="status-trigger-btn"
             aria-haspopup="dialog"
@@ -258,6 +261,7 @@ export function StatusBar(props: StatusBarProps) {
           </button>
 
           <button
+            ref={permTriggerRef}
             type="button"
             class="status-trigger-btn"
             aria-haspopup="dialog"
@@ -414,7 +418,16 @@ export function StatusBar(props: StatusBarProps) {
       </div>
 
       {/* Model & Effort Picker Dialog */}
-      <AppDialog open={modelOpen()} onOpenChange={setModelOpen}>
+      <AppDialog
+        open={modelOpen()}
+        onOpenChange={setModelOpen}
+        onCloseAutoFocus={(e) => {
+          if (modelTriggerRef?.isConnected) {
+            e.preventDefault();
+            queueMicrotask(() => modelTriggerRef?.focus());
+          }
+        }}
+      >
         <AppDialogHeader>
           <AppDialogTitle>Model & reasoning effort</AppDialogTitle>
           <Button
@@ -573,7 +586,16 @@ export function StatusBar(props: StatusBarProps) {
       </AppDialog>
 
       {/* Permission Preset Picker Dialog */}
-      <AppDialog open={permOpen()} onOpenChange={setPermOpen}>
+      <AppDialog
+        open={permOpen()}
+        onOpenChange={setPermOpen}
+        onCloseAutoFocus={(e) => {
+          if (permTriggerRef?.isConnected) {
+            e.preventDefault();
+            queueMicrotask(() => permTriggerRef?.focus());
+          }
+        }}
+      >
         <AppDialogHeader>
           <AppDialogTitle>Permission preset</AppDialogTitle>
           <Button
@@ -594,9 +616,10 @@ export function StatusBar(props: StatusBarProps) {
                 class={`session-item ${props.permission.preset === opt.name ? "active" : ""}`}
                 aria-current={props.permission.preset === opt.name ? "true" : undefined}
                 onClick={async () => {
+                  setPermOpen(false);
+                  permTriggerRef?.focus();
                   try {
                     await props.onSelectPermission(opt.name);
-                    setPermOpen(false);
                   } catch {
                     // Error toast handled by store
                   }

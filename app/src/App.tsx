@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-solid";
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { MareThemeProvider, resolveThemeAppearance } from "@mare-web/node-renderer";
+import { BidiLabel, MareThemeProvider, resolveThemeAppearance, stripBidiControls } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
@@ -76,8 +76,9 @@ function readStoredShellTheme(): "studio" | "tui" {
 }
 
 function workspaceBasename(cwd: string): string {
-  const parts = cwd.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] || cwd;
+  const clean = stripBidiControls(cwd);
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
 }
 
 export interface AppProps {
@@ -151,14 +152,18 @@ export function App(props: AppProps) {
           : null,
     ),
   );
+  const userModalOpen = () => paletteOpen() || statusDialogOpen() || sidebarDialogOpen();
+  const drawerCoveringElevated = () =>
+    narrowViewport() &&
+    (sidebarOpen() || inspectorOpen()) &&
+    !store.overlay()?.open &&
+    !visibleDialog();
   const elevatedApproval = () =>
-    Boolean(store.overlay()?.open) ||
-    paletteOpen() ||
-    Boolean(visibleDialog()) ||
-    statusDialogOpen() ||
-    sidebarDialogOpen() ||
-    activeView() !== "thread" ||
-    (narrowViewport() && (sidebarOpen() || inspectorOpen()));
+    !userModalOpen() &&
+    (Boolean(store.overlay()?.open) ||
+      Boolean(visibleDialog()) ||
+      activeView() !== "thread" ||
+      (narrowViewport() && (sidebarOpen() || inspectorOpen())));
   const activeFlagsAttr = createMemo(() => {
     const flags = store.flags();
     const active = Object.keys(flags).filter((k) => flags[k]);
@@ -845,13 +850,13 @@ export function App(props: AppProps) {
   const sessionTitle = () => {
     const s = store.activeSession();
     if (!s) return "New thread";
-    return s.name || "New thread";
+    return stripBidiControls(s.name || "New thread");
   };
 
   const sessionTitleTooltip = () => {
     const s = store.activeSession();
     if (!s) return "Click to rename thread";
-    return `${s.name || "New thread"} (${s.session_id.slice(0, 8)}) · ${s.cwd}\nClick to rename`;
+    return `${stripBidiControls(s.name || "New thread")} (${s.session_id.slice(0, 8)}) · ${stripBidiControls(s.cwd)}\nClick to rename`;
   };
 
   createEffect(() => {
@@ -1110,9 +1115,9 @@ export function App(props: AppProps) {
 
               <Show when={store.activeSession()?.cwd}>
                 {(cwd) => (
-                  <span class="cwd-meta" title={cwd()}>
+                  <span class="cwd-meta" title={stripBidiControls(cwd())}>
                     <FolderGit2 size={13} class="opacity-65 shrink-0" aria-hidden="true" />
-                    <span class="cwd-meta-text">{workspaceBasename(cwd())}</span>
+                    <span class="cwd-meta-text"><BidiLabel text={workspaceBasename(cwd())} /></span>
                   </span>
                 )}
               </Show>
@@ -1431,6 +1436,7 @@ export function App(props: AppProps) {
                       queueCount={store.pendingApprovals().length}
                       sessions={store.sessions()}
                       activeSessionId={store.activeSession()?.session_id}
+                      autoFocus={!userModalOpen() && !drawerCoveringElevated()}
                       onSwitchSession={(sid) => {
                         setActiveView("thread");
                         void store.switchSession(sid);
@@ -1588,12 +1594,16 @@ export function App(props: AppProps) {
         />
         <Show when={elevatedApproval() && visibleApproval()}>
           {(approval) => (
-            <div class="approval-dock-layer" data-kb-top-layer="">
+            <div
+              class={`approval-dock-layer${drawerCoveringElevated() ? " behind-drawer" : ""}`}
+              data-kb-top-layer=""
+            >
               <ApprovalCard
                 approval={approval()}
                 queueCount={store.pendingApprovals().length}
                 sessions={store.sessions()}
                 activeSessionId={store.activeSession()?.session_id}
+                autoFocus={!drawerCoveringElevated() && !userModalOpen()}
                 onSwitchSession={(sid) => {
                   setActiveView("thread");
                   void store.switchSession(sid);

@@ -21,7 +21,7 @@ import {
   X,
 } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import type { ThemeSnapshot } from "@mare-web/node-renderer";
+import { BidiLabel, stripBidiControls, type ThemeSnapshot } from "@mare-web/node-renderer";
 import {
   formatProvenanceDisplay,
   shortDigest,
@@ -154,14 +154,14 @@ export function splitInspectorChangePath(
   rawPath: string,
   cwd?: string | null,
 ): { dir: string; file: string; relative: string } {
-  let rel = rawPath;
+  let rel = stripBidiControls(rawPath);
   if (cwd) {
-    const normalizedCwd = cwd.replace(/[\\/]+$/, "");
+    const normalizedCwd = stripBidiControls(cwd).replace(/[\\/]+$/, "");
     if (
       normalizedCwd &&
-      (rawPath.startsWith(`${normalizedCwd}/`) || rawPath.startsWith(`${normalizedCwd}\\`))
+      (rel.startsWith(`${normalizedCwd}/`) || rel.startsWith(`${normalizedCwd}\\`))
     ) {
-      rel = rawPath.slice(normalizedCwd.length + 1);
+      rel = rel.slice(normalizedCwd.length + 1);
     }
   }
   const lastSep = Math.max(rel.lastIndexOf("/"), rel.lastIndexOf("\\"));
@@ -633,11 +633,11 @@ export function InspectorPane(props: InspectorPaneProps) {
                                 class={`collapsible-chevron ${isExpanded() ? "open" : ""}`}
                                 aria-hidden="true"
                               />
-                              <span class="collapsible-title change-path" title={item.path}>
+                              <span class="collapsible-title change-path" title={stripBidiControls(item.path)}>
                                 <Show when={pathParts().dir}>
-                                  {(dir) => <span class="change-path-dir">{dir()}</span>}
+                                  {(dir) => <BidiLabel class="change-path-dir" text={dir()} />}
                                 </Show>
-                                <span class="change-path-file">{pathParts().file}</span>
+                                <BidiLabel class="change-path-file" text={pathParts().file} />
                               </span>
                             </span>
                             <span class="inline-flex items-center gap-2 shrink-0 tabular-nums font-mono text-[13px]">

@@ -7022,4 +7022,214 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     await waitForCondition(() => Boolean(root.textContent?.includes("fit-exact.txt")), "fit-exact.txt");
     expect(root.textContent).toContain("fit-exact.txt");
   });
+
+  test("#47, #49, #54, #65, #68, #96, #97: focus guards, modal/drawer stacking, permission decline, approval layout, bidi paths, and CSS caps", async () => {
+    class W1MockWs implements WebSocketLike {
+      readyState = 1;
+      sent: any[] = [];
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(payload: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(payload) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        if (!msg.method) return;
+        const reply = (res: unknown) =>
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: res }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.2.0" },
+            capabilities: {
+              methods: ["permissions.set", "session.list"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep1", name: "Main", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [{ session_id: "s1", name: "Main", cwd: "/repo", loaded: true }],
+            next_cursor: null,
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: {} });
+        } else if (msg.method === "permissions.set") {
+          // Trigger ui.confirm dialog and wait to resolve with cancelled
+          this.emitMsg({
+            jsonrpc: "2.0",
+            id: 5001,
+            method: "ui.confirm",
+            params: { session_id: "s1", prompt: "Full access? Continue?" },
+          });
+          (this as any)._pendingPermId = msg.id;
+        } else {
+          reply({ data: [] });
+        }
+        if (msg.id === 5001 && msg.result) {
+          const permId = (this as any)._pendingPermId;
+          if (!msg.result.confirmed) {
+            queueMicrotask(() =>
+              this.emitMsg({
+                jsonrpc: "2.0",
+                id: permId,
+                error: { code: -32000, message: "cancelled", data: { code: "cancelled" } },
+              }),
+            );
+          }
+        }
+      }
+      close() {}
+    }
+
+    let ws!: W1MockWs;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => (ws = new W1MockWs()),
+    });
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(40);
+
+    // 1. #47: Arrival of ApprovalCard while typing in composer MUST NOT steal focus
+    const textarea = root.querySelector("textarea.composer-textarea") as HTMLTextAreaElement;
+    textarea.focus();
+    expect(document.activeElement === textarea).toBe(true);
+
+    ws.emitMsg({
+      jsonrpc: "2.0",
+      id: 7001,
+      method: "approval.request",
+      params: {
+        kind: "tool",
+        tool: "write",
+        cwd: "/repo",
+        reason: "Write file report\u202efdp.sh",
+        arguments: { path: "report\u202efdp.sh" },
+        diff: "--- a/r\n+++ b/r\n@@ -1,1 +1,20 @@\n" + Array.from({ length: 20 }, (_, i) => `+line ${i}`).join("\n"),
+      },
+    });
+    await Bun.sleep(30);
+
+    expect(document.activeElement === textarea).toBe(true);
+    expect(ws.sent.some((m) => m.id === 7001)).toBe(false);
+
+    // #65: denial reason input is pinned in .approval-reason-row outside .approval-body before .approval-actions
+    const card = root.querySelector('[data-component="approval-card"]') as HTMLElement;
+    const reasonInput = card.querySelector('input[aria-label="Optional reason for denial"]') as HTMLInputElement;
+    expect(reasonInput.closest(".approval-body")).toBeNull();
+    expect(reasonInput.closest(".approval-reason-row")?.nextElementSibling?.classList.contains("approval-actions")).toBe(true);
+
+    // #68: ApprovalCard strips raw U+202E and wraps untrusted text in <bdi>
+    expect(card.textContent).not.toContain("\u202e");
+    expect(card.querySelectorAll("bdi").length).toBeGreaterThan(0);
+
+    // #47: Opening CommandPalette while approval is pending keeps palette above approval & focused
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    await Bun.sleep(30);
+    const palette = document.body.querySelector('[data-component="command-palette"]') as HTMLElement;
+    expect(palette).not.toBeNull();
+    expect(palette.getAttribute("data-dialog-layer")).toBe("top");
+    expect(root.querySelector(".approval-dock-layer")).toBeNull();
+    const paletteInput = palette.querySelector('input[role="combobox"]') as HTMLInputElement;
+    expect(document.activeElement === paletteInput).toBe(true);
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await Bun.sleep(25);
+    expect(ws.sent.some((m) => m.id === 7001)).toBe(false);
+
+    // #49: On narrow mobile viewport (390px), opening sidebar marks elevated dock layer .behind-drawer
+    const origWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true, writable: true });
+    window.dispatchEvent(new Event("resize"));
+    await Bun.sleep(20);
+    const sidebarToggle = root.querySelector('button[aria-label="Toggle sessions sidebar"]') as HTMLButtonElement;
+    sidebarToggle.click();
+    await Bun.sleep(25);
+    const dockLayer = root.querySelector(".approval-dock-layer") as HTMLElement;
+    expect(dockLayer).not.toBeNull();
+    expect(dockLayer.classList.contains("behind-drawer")).toBe(true);
+    expect(document.activeElement?.closest("#sessions-sidebar")).not.toBeNull();
+    (root.querySelector('button[aria-label="Close sessions sidebar"]') as HTMLButtonElement).click();
+    await Bun.sleep(20);
+    Object.defineProperty(window, "innerWidth", { value: origWidth, configurable: true, writable: true });
+    window.dispatchEvent(new Event("resize"));
+    await Bun.sleep(20);
+
+    // Deny pending approval so we can test #54 cleanly
+    (Array.from(root.querySelectorAll('[data-component="approval-card"] button')).find((b) => b.textContent?.trim() === "Deny") as HTMLButtonElement).click();
+    await Bun.sleep(15);
+
+    // #54: Open Permission preset picker -> select full-access -> decline confirmation -> no broken dialog, no cancelled toast, focus restored
+    const permBtn = root.querySelector('button[title="Switch permission preset"]') as HTMLButtonElement;
+    permBtn.focus();
+    permBtn.click();
+    await Bun.sleep(20);
+    const fullBtn = Array.from(document.body.querySelectorAll(".dialog-content button")).find((b) =>
+      b.textContent?.includes("full-access"),
+    ) as HTMLButtonElement;
+    expect(fullBtn).not.toBeNull();
+    fullBtn.click();
+    await Bun.sleep(25);
+    const noBtn = Array.from(document.body.querySelectorAll(".dialog-content button")).find((b) =>
+      b.textContent?.trim() === "No",
+    ) as HTMLButtonElement;
+    expect(noBtn).not.toBeNull();
+    noBtn.click();
+    await Bun.sleep(35);
+    expect(document.body.querySelectorAll('[role="dialog"]:not([data-closed])').length).toBe(0);
+    expect(document.activeElement === permBtn).toBe(true);
+    expect(root.textContent).not.toContain("cancelled");
+
+    // #68 on ToolCard, FileToolView, Turn file chips, and InspectorPane
+    const writeTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-bidi",
+      name: "write",
+      argumentsText: "{}",
+      arguments: { path: "/repo/report\u202efdp.sh", content: "echo hi\n" },
+      status: "completed",
+      output: "Wrote 1 line",
+      outputByteOffset: 12,
+    };
+    const tcRoot = mount(() => <ToolCard tool={writeTool} defaultExpanded={true} />);
+    await Bun.sleep(15);
+    expect(tcRoot.querySelector(".collapsible-title")?.textContent).toBe("Write(/repo/reportfdp.sh)");
+    expect(tcRoot.querySelector(".collapsible-title bdi")).not.toBeNull();
+    expect(tcRoot.querySelector(".file-path-chip bdi")?.textContent).toBe("/repo/reportfdp.sh");
+    expect(tcRoot.textContent).not.toContain("\u202e");
+
+    const deepReadTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-bidi-deep",
+      name: "read",
+      argumentsText: "{}",
+      arguments: { path: "/a/b/c/d/report\u202efdp.sh" },
+      status: "completed",
+      output: "echo hi\n",
+      outputByteOffset: 8,
+    };
+    const deepRoot = mount(() => <ToolCard tool={deepReadTool} defaultExpanded={true} />);
+    await Bun.sleep(15);
+    expect(deepRoot.querySelector(".file-path-chip bdi")?.textContent).toBe("…/c/d/reportfdp.sh");
+    expect(deepRoot.textContent).not.toContain("\u202e");
+
+    // #96 & #97: verify theme.css contains depth-cap & .file-card .code-block pre max-height rules
+    const themeCss = await Bun.file(new URL("../src/styles/theme.css", import.meta.url)).text();
+    expect(themeCss).toContain(".file-card .code-block pre {\n  max-height: 360px;\n  overflow-y: auto;\n}");
+    expect(themeCss).toContain(":is(blockquote, ul, ol) :is(blockquote, ul, ol) :is(blockquote, ul, ol) :is(blockquote, ul, ol) :is(blockquote, ul, ol) :is(blockquote, ul, ol)");
+
+    store.stop();
+  });
 });

@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-solid";
+import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { SessionSummary, SubagentSummary } from "../rpc/types";
 import type { DiffStatTotals } from "./tool-registry";
@@ -28,8 +29,9 @@ import {
 export type StudioView = "thread" | "plugins" | "mcp" | "settings";
 
 function formatShortCwd(cwd: string): string {
-  const parts = cwd.split(/[\\/]+/).filter(Boolean);
-  if (parts.length <= 2) return parts.join("/") || cwd;
+  const clean = stripBidiControls(cwd);
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) return parts.join("/") || clean;
   return parts.slice(-2).join("/");
 }
 
@@ -337,7 +339,7 @@ export function Sidebar(props: SidebarProps) {
                         const isActive = () =>
                           session.session_id === props.activeSessionId &&
                           (props.activeView ?? "thread") === "thread";
-                        const title = () => session.name || "New thread";
+                        const title = () => stripBidiControls(session.name || "New thread");
                         const relTime = () => formatRelativeTime(sessionTimestampMs(session));
                         const activeDiffStats = () => {
                           if (
@@ -353,7 +355,7 @@ export function Sidebar(props: SidebarProps) {
                         const rowTooltip = () =>
                           [
                             `${title()} (${session.session_id.slice(0, 8)})`,
-                            `${shortCwd()} · ${session.cwd}`,
+                            `${shortCwd()} · ${stripBidiControls(session.cwd)}`,
                             relTime(),
                           ]
                             .filter(Boolean)
