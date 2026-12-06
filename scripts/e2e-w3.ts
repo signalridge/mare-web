@@ -1,0 +1,939 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
+import { chromium, type Page } from "playwright";
+import { buildCiFixturePanelHtml } from "../packages/panel-sdk/fixtures/ci-panel/build";
+import { startMareWebHarness } from "./mare-harness";
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) {
+    throw new Error(`Assertion failed: ${msg}`);
+  }
+}
+
+function srgbToLinear(c255: number): number {
+  const c = c255 / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(rgb: [number, number, number]): number {
+  return (
+    0.2126 * srgbToLinear(rgb[0]) +
+    0.7152 * srgbToLinear(rgb[1]) +
+    0.0722 * srgbToLinear(rgb[2])
+  );
+}
+
+function wcagRatio(fg: [number, number, number], bg: [number, number, number]): number {
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+async function waitForConnected(page: Page) {
+  await page.waitForSelector('[data-component="mare-app"]');
+  await page.waitForFunction(
+    () => {
+      const app = document.querySelector('[data-component="mare-app"]');
+      return (
+        app?.getAttribute("data-connection-state") === "connected" &&
+        app?.getAttribute("data-sync-state") === "live"
+      );
+    },
+    null,
+    { timeout: 15_000 },
+  );
+}
+
+const w3PluginScript = `return {
+  name = "w3-e2e-plugin",
+  inject = { "commands" },
+  apply = function(ctx)
+    ctx.commands:register("w3-select", {
+      description = "Open searchable select dialog",
+      run = function()
+        mare.ui.select({
+          title = "Pick target branch",
+          allow_search = true,
+          items = {
+            "main-branch",
+            "feature-w3",
+            "release-candidate",
+            "staging-env",
+            "canary-deploy",
+            "hotfix-patch",
+          },
+        })
+      end,
+    })
+    ctx.commands:register("w3-long-overlay", {
+      description = "Open tall scrollable overlay",
+      run = function()
+        local lines = {}
+        for i = 1, 60 do
+          table.insert(lines, { type = "line", spans = { { type = "span", text = "Scrollable overlay item #" .. tostring(i) } } })
+        end
+        mare.ui.overlay({ title = "W3 Long Overlay", node = { type = "lines", lines = lines } })
+      end,
+    })
+    ctx.commands:register("tree", {
+      description = "Inspect conversation tree branches",
+      run = function()
+        mare.ui.notify("opened-tree", "info")
+      end,
+    })
+    ctx.commands:register("retry", {
+      description = "Retry branch from tree checkpoint",
+      run = function()
+        mare.ui.notify("retried-turn", "info")
+      end,
+    })
+    ctx.commands:register("mermaid", {
+      description = "Render mermaid diagram",
+      run = function()
+      end,
+    })
+  end,
+}
+`;
+
+const LONG_NESTED_PATH =
+  "src/deeply/nested/workspace/module_with_very_long_filename_to_verify_truncation.ts";
+const LONG_UNBROKEN_TODO = "InvestigateContinuousIntegrationFailureWithoutSpacesInIdentifierName";
+
+const fauxScript = [
+  {
+    reasoning: "Checking internal reasoningMatchToken inside reasoning trace before writing file.",
+    text: "Applying nested module changes and running checks...",
+    tool_calls: [
+      {
+        name: "write",
+        arguments: {
+          path: LONG_NESTED_PATH,
+          content: "line1\nline2\nline3\n",
+        },
+      },
+      {
+        name: "edit",
+        arguments: {
+          path: LONG_NESTED_PATH,
+          old_string: "line2",
+          new_string: "line2-edited",
+        },
+      },
+      {
+        name: "edit",
+        arguments: {
+          path: LONG_NESTED_PATH,
+          old_string: "line2-edited",
+          new_string: "line2",
+        },
+      },
+      {
+        name: "todo_write",
+        arguments: {
+          todos: [{ content: LONG_UNBROKEN_TODO, status: "in_progress" }],
+        },
+      },
+      {
+        name: "bash",
+        arguments: {
+          command: "echo collapsedNeedleInBashOutput",
+        },
+      },
+    ],
+  },
+  {
+    text: [
+      "Updated nested module, tracked tasks, and diagram below:",
+      "",
+      "```mermaid",
+      "flowchart LR",
+      "  A[ClientRequestRouterHandlerLongNodeName] --> B[SessionStoreProcessorEngine] --> C[InspectorRendererWidget]",
+      "```",
+      "",
+      "```ts",
+      `const wideCodeSampleLine = "${"W".repeat(180)}";`,
+      "```",
+    ].join("\n"),
+  },
+  {
+    text: "Turn 2 conversation message after tree/archive readiness.",
+  },
+];
+
+async function sampleComputedRgba(page: Page, selector: string, prop: "color" | "backgroundColor"): Promise<[number, number, number] | null> {
+  return page.evaluate(
+    ({ sel, p }) => {
+      const el = document.querySelector(sel) as HTMLElement | null;
+      if (!el) return null;
+      const val = getComputedStyle(el)[p];
+      const m = /rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/.exec(val);
+      if (!m) return null;
+      return [Number(m[1]), Number(m[2]), Number(m[3])] as [number, number, number];
+    },
+    { sel: selector, p: prop },
+  );
+}
+
+async function runRealMareW3Suite() {
+  console.log("[e2e:w3] Part A: Running live mare + Chromium suite across viewports...");
+  const harness = await startMareWebHarness({
+    fauxScript,
+    preset: "full-access",
+    extraPlugins: { "w3-e2e": w3PluginScript },
+  });
+  mkdirSync(join(harness.wsDir, "src/deeply/nested/workspace"), { recursive: true });
+  writeFileSync(join(harness.wsDir, "attach-note.txt"), "Attachment payload for target sizing\n", "utf8");
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+    page.on("console", (m) => {
+      if (m.type() === "error" && !m.text().includes("net::ERR_")) {
+        errors.push(`console.error: ${m.text()}`);
+      }
+    });
+
+    await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`, {
+      waitUntil: "domcontentloaded",
+    });
+    await waitForConnected(page);
+
+    // #84 & #85: .sr-only file input tabIndex=-1, second skip-link -> #composer-input, high-contrast focus-visible ring
+    const inputProbe = await page.evaluate(() => {
+      const fileInp = document.querySelector('input[type="file"].sr-only') as HTMLInputElement | null;
+      const skipLinks = Array.from(document.querySelectorAll("a.skip-link")).map((a) => ({
+        href: a.getAttribute("href"),
+        text: a.textContent?.trim(),
+      }));
+      return { fileTabIdx: fileInp?.getAttribute("tabindex"), skipLinks };
+    });
+    assert(inputProbe.fileTabIdx === "-1", `#84: file input must have tabindex=-1, got ${inputProbe.fileTabIdx}`);
+    assert(
+      inputProbe.skipLinks.some((s) => s.href === "#composer-input"),
+      `#84: missing skip link to #composer-input: ${JSON.stringify(inputProbe.skipLinks)}`,
+    );
+
+    const textarea = page.locator("textarea#composer-input");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    const focusedBySkip = await page.evaluate(() => document.activeElement?.getAttribute("href"));
+    if (focusedBySkip === "#composer-input") {
+      await page.keyboard.press("Enter");
+    } else {
+      await textarea.focus();
+    }
+    const composerRing = await page.evaluate(() => {
+      const ta = document.querySelector("textarea#composer-input") as HTMLTextAreaElement;
+      ta.focus();
+      const box = document.querySelector(".composer-box") as HTMLElement;
+      return getComputedStyle(box).boxShadow;
+    });
+    assert(composerRing !== "none" && composerRing.length > 4, `#85: expected composer box ring, got ${composerRing}`);
+
+    // #79: Attach file and verify remove target >= 24x24px on desktop and >= 44x44px on mobile
+    await page.setInputFiles('input[type="file"].sr-only', join(harness.wsDir, "attach-note.txt"));
+    const rmBtn = page.locator(".composer-attachment-remove").first();
+    await rmBtn.waitFor({ state: "visible", timeout: 5_000 });
+    const rmDesktopRect = await rmBtn.boundingBox();
+    assert(
+      rmDesktopRect && rmDesktopRect.width >= 24 && rmDesktopRect.height >= 24,
+      `#79: attachment remove button too small on desktop: ${JSON.stringify(rmDesktopRect)}`,
+    );
+    await rmBtn.click();
+    await rmBtn.waitFor({ state: "hidden", timeout: 3_000 });
+
+    // #73 & #102: Slash popup excludes TUI-only commands & ranks /tree above /retry
+    await textarea.fill("/tree");
+    await page.locator("#composer-slash-listbox .slash-item").first().waitFor({ state: "visible", timeout: 5_000 });
+    const slashFirst = await page.locator("#composer-slash-listbox .slash-item").first().innerText();
+    assert(slashFirst.includes("/tree"), `#102: expected /tree first in slash popup, got ${slashFirst}`);
+    await textarea.fill("/hotkey");
+    await page.waitForTimeout(100);
+    assert(
+      (await page.locator("#composer-slash-listbox .slash-item").count()) === 0,
+      "#73: TUI-only /hotkeys must not appear in slash popup",
+    );
+    await textarea.fill("");
+
+    await page.keyboard.press("Control+k");
+    const palInput = page.locator('[data-component="command-palette"] input');
+    await palInput.waitFor({ state: "visible", timeout: 5_000 });
+    await palInput.fill("tree");
+    await page.waitForTimeout(80);
+    const firstPalTitle = await page.locator(".cmd-palette-item .cmd-palette-title").first().innerText();
+    assert(firstPalTitle === "/tree", `#102: expected Command Palette top match /tree, got ${firstPalTitle}`);
+    await palInput.fill("/hotkeys");
+    await page.waitForTimeout(80);
+    assert(
+      (await page.locator('[data-component="command-palette"] .cmd-palette-item').count()) === 0,
+      "#73: TUI-only /hotkeys must not appear in Command Palette",
+    );
+    await page.keyboard.press("Escape");
+
+    // Switch permission preset to full-access so multi-tool Turn 1 executes without blocking (also exercises #89 single confirm dialog)
+    await page.locator('button[title="Switch permission preset"]').click();
+    await page.locator('.dialog-content button', { hasText: "full-access" }).click();
+    await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: 5_000 });
+    assert((await page.evaluate(() => document.querySelectorAll('[role="dialog"]').length)) === 1, "#89: expected 1 dialog on full-access confirm");
+    await page.locator('[role="dialog"] button', { hasText: "Yes" }).click();
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+    // Submit Turn 1 (triggers write + edit + revert edit + todo_write + bash + mermaid + wide code block)
+    await textarea.fill("Run W3 multi-tool verification");
+    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('button[aria-label="Send"]').click();
+    try {
+      await page.waitForFunction(
+        () =>
+          document.body.innerText.includes("Updated nested module, tracked tasks, and diagram below") &&
+          document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
+        null,
+        { timeout: 20_000 },
+      );
+    } catch {
+      const diag = await page.evaluate(() => ({
+        busy: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy"),
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        text: document.body.innerText.slice(0, 1500),
+      }));
+      throw new Error(`Turn 1 timed out: ${JSON.stringify(diag)}`);
+    }
+
+    // #66: Tool headers show workspace-relative path (not leading absolute wsDir prefix)
+    const toolTitles = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".collapsible-title")).map((el) => el.textContent ?? ""),
+    );
+    assert(
+      toolTitles.some((t) => t.includes(`Write(${LONG_NESTED_PATH})`) || t.includes("Write(src/")),
+      `#66: expected workspace-relative Write header, got ${JSON.stringify(toolTitles)}`,
+    );
+    assert(
+      !toolTitles.some((t) => t.includes(harness.wsDir)),
+      `#66: tool header leaked absolute cwd prefix ${harness.wsDir}: ${JSON.stringify(toolTitles)}`,
+    );
+
+    // #89 item 2: Wide code block <pre> gets tabIndex=0
+    await page.waitForFunction(
+      () => {
+        const pres = Array.from(document.querySelectorAll('[data-component="code-block"] pre'));
+        return pres.some((p) => p.scrollWidth > p.clientWidth && p.getAttribute("tabindex") === "0");
+      },
+      null,
+      { timeout: 5_000 },
+    );
+
+    // #89 item 3: Unbroken todo item wraps without horizontal overflow
+    const todoOverflow = await page.evaluate(() => {
+      const tl = document.querySelector(".timeline-scroll") as HTMLElement | null;
+      return tl ? tl.scrollWidth > tl.clientWidth + 2 : false;
+    });
+    assert(!todoOverflow, "#89: todo_write long identifier overflowed timeline horizontally");
+
+    // #71: Sequential write + edit + revert edit -> net additions = 3, deletions = 0 (not 5/2!)
+    const inspToggle = page.locator('button[aria-label="Toggle workbench inspector"]');
+    await inspToggle.click();
+    const inspPane = page.locator("#workbench-inspector");
+    await inspPane.waitFor({ state: "visible", timeout: 5_000 });
+    const inspChangesText = await inspPane.innerText();
+    assert(
+      inspChangesText.includes("+3") && !inspChangesText.includes("+5"),
+      `#71: expected net +3 additions (write 3 lines, edit reverted), got ${inspChangesText}`,
+    );
+
+    // #98: Long diff header path truncates cleanly & inspector close button + Escape work on desktop 1440px
+    const diffTruncCheck = await page.evaluate(() => {
+      const pane = document.querySelector("#workbench-inspector") as HTMLElement;
+      const hdr = pane.querySelector(".diff-header") as HTMLElement | null;
+      const closeBtn = pane.querySelector(".inspector-close-btn") as HTMLButtonElement | null;
+      return {
+        paneOverflow: pane.scrollWidth > pane.clientWidth + 2,
+        hdrOverflow: hdr ? hdr.scrollWidth > hdr.clientWidth + 2 : false,
+        closeVisible: closeBtn ? getComputedStyle(closeBtn).display !== "none" : false,
+      };
+    });
+    assert(diffTruncCheck.closeVisible, "#98: inspector-close-btn must be visible at 1440px desktop");
+    assert(!diffTruncCheck.paneOverflow && !diffTruncCheck.hdrOverflow, `#98: diff header overflowed inspector: ${JSON.stringify(diffTruncCheck)}`);
+
+    // Close via Escape while focus is inside #workbench-inspector, reopen, close via X
+    await page.locator("#workbench-inspector .inspector-close-btn").focus();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    await inspToggle.click();
+    await page.locator("#workbench-inspector .inspector-close-btn").click();
+    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+
+    // #67: Ctrl+F transcript search highlights <mark class="search-highlight"> and auto-expands collapsed ToolCard / ReasoningBlock
+    await textarea.focus();
+    await page.keyboard.press("Control+f");
+    const searchInput = page.locator('input[aria-label="Search transcript"]');
+    await searchInput.waitFor({ state: "visible", timeout: 5_000 });
+    await searchInput.fill("reasoningMatchToken");
+    await page.waitForFunction(() => document.querySelectorAll("mark.search-highlight").length > 0, null, { timeout: 5_000 });
+    const autoExpandedCount = await page.evaluate(
+      () => Array.from(document.querySelectorAll('.collapsible-trigger[aria-expanded="true"]')).length,
+    );
+    assert(autoExpandedCount >= 1, "#67: matching collapsed block did not auto-expand during transcript search");
+    await page.keyboard.press("Escape");
+
+    // #56: Responsive 768x800 & 1024x844 mutual exclusion keeps center comfortably wide
+    for (const vp of [{ width: 768, height: 800 }, { width: 1024, height: 844 }]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(100);
+      await inspToggle.click();
+      await page.waitForTimeout(100);
+      const drawerCheck = await page.evaluate(() => {
+        const sbOpen = !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed");
+        const inOpen = !document.querySelector("#workbench-inspector")?.classList.contains("collapsed");
+        const centerRect = document.querySelector(".workbench-center")?.getBoundingClientRect();
+        return { sbOpen, inOpen, centerW: centerRect?.width ?? 0 };
+      });
+      assert(!(drawerCheck.sbOpen && drawerCheck.inOpen), `#56: both drawers stayed open at ${vp.width}px`);
+      assert(drawerCheck.centerW >= 400, `#56: center squeezed to ${drawerCheck.centerW}px at ${vp.width}px`);
+      await page.locator("#workbench-inspector .inspector-close-btn").click();
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("button", { name: "Toggle sessions sidebar" }).click().catch(() => {});
+    await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: 3_000 }).catch(async () => {
+      await page.keyboard.press("Control+b");
+    });
+
+    // #78 & #79: Sidebar filter Escape, No matching sessions, New thread clears filter, non-overlapping actions
+    const sbFilter = page.locator('input[aria-label="Search sessions"]');
+    await sbFilter.waitFor({ state: "visible", timeout: 5_000 });
+    await sbFilter.fill("nomatch-xyz");
+    await page.waitForFunction(() => document.body.innerText.includes("No matching sessions"), null, { timeout: 3_000 });
+    await sbFilter.press("Escape");
+    assert((await sbFilter.inputValue()) === "", "#78: Escape must clear sidebar filter");
+
+    await sbFilter.fill("nomatch-xyz");
+    await page.locator('button[aria-label="New thread"]').click();
+    await page.waitForFunction(
+      () => (document.querySelector('input[aria-label="Search sessions"]') as HTMLInputElement)?.value === "",
+      null,
+      { timeout: 3_000 },
+    );
+
+    const sidebarOverlap = await page.evaluate(() => {
+      const row = document.querySelector(".session-item.session-row") as HTMLElement | null;
+      const time = row?.querySelector(".session-item-time") as HTMLElement | null;
+      const acts = row?.querySelector(".session-item-actions") as HTMLElement | null;
+      if (!row || !time || !acts) return false;
+      const tr = time.getBoundingClientRect();
+      const ar = acts.getBoundingClientRect();
+      return tr.width > 0 && ar.width > 0 && tr.right > ar.left + 1;
+    });
+    assert(!sidebarOverlap, "#79: session-item-actions overlapped session-item-time/diff");
+
+    // #89 item 1: Scrollable overlay-body tabIndex=0 + PageDown (use /help at compact height so it overflows)
+    await page.setViewportSize({ width: 1024, height: 420 });
+    await textarea.fill("/help");
+    await textarea.press("Enter");
+    const ovBody = page.locator(".overlay-body");
+    await ovBody.waitFor({ state: "visible", timeout: 5_000 });
+    await page.waitForTimeout(100);
+    const ovBefore = await page.evaluate(() => {
+      const b = document.querySelector(".overlay-body") as HTMLElement;
+      return { tabIndex: b.getAttribute("tabindex"), scrollTop: b.scrollTop, scrollH: b.scrollHeight, clientH: b.clientHeight };
+    });
+    assert(ovBefore.tabIndex === "0" && ovBefore.scrollH > ovBefore.clientH, `#89: overlay-body must be scrollable with tabindex=0: ${JSON.stringify(ovBefore)}`);
+    await page.keyboard.press("PageDown");
+    await page.waitForTimeout(50);
+    const ovAfter = await page.evaluate(() => (document.querySelector(".overlay-body") as HTMLElement).scrollTop);
+    assert(ovAfter > ovBefore.scrollTop, `#89: PageDown should scroll overlay-body (${ovBefore.scrollTop} -> ${ovAfter})`);
+    await page.keyboard.press("Escape");
+    await ovBody.waitFor({ state: "hidden", timeout: 5_000 });
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // #89 item 9: Permission picker -> full-access -> single dialog count (never 2!)
+    await page.locator('button[title="Switch permission preset"]').click();
+    await page.locator('.dialog-content button', { hasText: "full-access" }).click();
+    await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: 5_000 });
+    const stackedDialogs = await page.evaluate(() => document.querySelectorAll('[role="dialog"]').length);
+    assert(stackedDialogs === 1, `#89: expected exactly 1 dialog during full-access confirm, got ${stackedDialogs}`);
+    await page.locator('[role="dialog"] button', { hasText: "No" }).click();
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+    // #100: Searchable ui.select 0-match empty state
+    await textarea.fill("/w3-select");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    try {
+      await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: 5_000 });
+    } catch {
+      const selDiag = await page.evaluate(() => ({
+        val: (document.querySelector("textarea#composer-input") as HTMLTextAreaElement)?.value,
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        sync: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state"),
+        responder: document.querySelector('[data-component="readonly-banner"]') !== null,
+      }));
+      throw new Error(`#100 /w3-select failed: ${JSON.stringify(selDiag)}`);
+    }
+    const selFilter = page.locator('input[aria-label="Filter options"]');
+    if ((await selFilter.count()) === 0) {
+      const dlgDiag = await page.locator('[role="dialog"]').innerText();
+      throw new Error(`#100: expected Filter options input in dialog: ${dlgDiag}`);
+    }
+    await selFilter.fill("nomatch-option");
+    await page.locator(".select-empty-state").waitFor({ state: "visible", timeout: 3_000 });
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+    // #94: Live /compact, /exit, bare /mermaid, /archive
+    await textarea.fill("/exit");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(
+      () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.toLowerCase().includes("browser tab")),
+      null,
+      { timeout: 5_000 },
+    );
+
+    await textarea.fill("/mermaid");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll(".toast-item")).some((t) =>
+          t.textContent?.includes("/mermaid <diagram>"),
+        ),
+      null,
+      { timeout: 5_000 },
+    );
+
+    // Run on session 1 with turns -> /compact and /archive
+    await page.locator(".session-item.session-row .session-item-select", { hasText: "Run W3 multi-tool verification" }).first().click();
+    await waitForConnected(page);
+    await page.waitForFunction(
+      () => document.body.innerText.includes("Updated nested module"),
+      null,
+      { timeout: 8_000 },
+    );
+    await textarea.fill("/compact");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("Context compacted") ||
+        document.body.innerText.includes("Nothing to compact") ||
+        Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.toLowerCase().includes("compact")),
+      null,
+      { timeout: 10_000 },
+    );
+
+    await textarea.fill("/archive");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(
+      () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.includes("Archived")),
+      null,
+      { timeout: 8_000 },
+    );
+    const archiveToast = await page.evaluate(
+      () => Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent ?? "").find((t) => t.includes("Archived")) ?? "",
+    );
+    assert(!archiveToast.includes(".jsonl") && !archiveToast.includes("Ctrl+A"), `#94: raw .jsonl/Ctrl+A leaked in /archive toast: ${archiveToast}`);
+
+    // #74 & #86: WCAG AA contrast check in Dark mode -> toggle Light -> persist across reload -> contrast in Light mode
+    const toggleAppBtn = page.locator('button[title="Toggle appearance"]');
+    await toggleAppBtn.waitFor({ state: "visible", timeout: 5_000 });
+    if ((await page.evaluate(() => document.documentElement.dataset.mareAppearance)) !== "dark") {
+      await toggleAppBtn.click();
+      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: 3_000 });
+    }
+    const darkDimRgb = await sampleComputedRgba(page, ".status-trigger-btn", "color");
+    const darkBgRgb = await sampleComputedRgba(page, "body", "backgroundColor");
+    assert(darkDimRgb && darkBgRgb && wcagRatio(darkDimRgb, darkBgRgb) >= 4.5, `#86: dark secondary contrast failed: ${darkDimRgb} vs ${darkBgRgb}`);
+
+    await toggleAppBtn.click();
+    await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: 3_000 });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForConnected(page);
+    const appLightAfterReload = await page.evaluate(() => document.documentElement.dataset.mareAppearance);
+    assert(appLightAfterReload === "light", `#74: light mode did not persist after reload: ${appLightAfterReload}`);
+
+    const lightDimRgb = await sampleComputedRgba(page, ".status-trigger-btn", "color");
+    const lightBgRgb = await sampleComputedRgba(page, "body", "backgroundColor");
+    assert(lightDimRgb && lightBgRgb && wcagRatio(lightDimRgb, lightBgRgb) >= 4.5, `#86: light secondary contrast failed: ${lightDimRgb} vs ${lightBgRgb}`);
+
+    // #75 & #76: URL hash routing & unsaved Settings dialog
+    await page.locator("#sessions-sidebar button", { hasText: "Plugins" }).click();
+    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
+    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    assert(page.url().includes("#/settings"), `#75: expected #/settings URL, got ${page.url()}`);
+
+    const settingsFilter = page.locator('input[aria-label="Filter settings"]');
+    await settingsFilter.focus();
+    await settingsFilter.fill("thinking");
+    await settingsFilter.press("Escape");
+    assert((await settingsFilter.inputValue()) === "", "#76: Escape in Settings filter must clear filter");
+    assert(await page.locator('[data-component="settings-view"]').isVisible(), "#76: SettingsView stayed open after filter Escape");
+
+    // Browser Back pops #/settings -> #/plugins, then reload preserves #/plugins
+    await page.goBack();
+    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForConnected(page);
+    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('button[aria-label="Back to thread"]').click();
+    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
+
+    // #100 & #79 mobile 390x844: attachment remove target >= 44px & zero horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(100);
+    await page.setInputFiles('input[type="file"].sr-only', join(harness.wsDir, "attach-note.txt"));
+    const rmMobileRect = await page.locator(".composer-attachment-remove").first().boundingBox();
+    assert(
+      rmMobileRect && rmMobileRect.width >= 44 && rmMobileRect.height >= 44,
+      `#79: mobile attachment remove button < 44x44: ${JSON.stringify(rmMobileRect)}`,
+    );
+    const mobileOverflow = await page.evaluate(() => ({
+      docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+      mermaidOverflow: Array.from(document.querySelectorAll(".mermaid-card")).some((c) => c.getBoundingClientRect().width > 390),
+    }));
+    assert(!mobileOverflow.docOverflow && !mobileOverflow.mermaidOverflow, `#100: mobile overflow detected: ${JSON.stringify(mobileOverflow)}`);
+
+    assert(errors.length === 0, `Unexpected browser errors in Part A: ${errors.join(" | ")}`);
+    console.log("[e2e:w3] Part A real mare suite passed!");
+  } finally {
+    await browser.close();
+    await harness.cleanup();
+  }
+}
+
+async function runMockedW3Suite() {
+  console.log("[e2e:w3] Part B: Running mocked RPC Chromium checks for #72, #74 auto-light, #81, #82, #88, #89, #91, #94, #100, #101...");
+  const distDir = resolve(import.meta.dir, "..", "plugins", "web-ui", "dist");
+  const MIME: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json",
+  };
+  const panelHtml = await buildCiFixturePanelHtml();
+  const sockets = new Set<any>();
+  const rpcLog: any[] = [];
+  let modelGetCount = 0;
+  let mockSubagentStatus: "running" | "completed" = "running";
+
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, srv) {
+      const u = new URL(req.url);
+      if (u.pathname === "/rpc") {
+        if (srv.upgrade(req)) return undefined;
+        return new Response("upgrade failed", { status: 400 });
+      }
+      if (u.pathname === "/panels/ci-fixture.html") {
+        return new Response(panelHtml, {
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "content-security-policy": "sandbox allow-scripts;",
+          },
+        });
+      }
+      const rel = u.pathname === "/ui" || u.pathname === "/ui/" ? "index.html" : u.pathname.replace(/^\/ui\//, "");
+      const filePath = resolve(distDir, rel);
+      if (!filePath.startsWith(distDir) || !existsSync(filePath)) {
+        return new Response("Not found", { status: 404 });
+      }
+      return new Response(readFileSync(filePath), {
+        headers: { "content-type": MIME[extname(filePath)] ?? "application/octet-stream" },
+      });
+    },
+    websocket: {
+      open(ws) {
+        sockets.add(ws);
+      },
+      close(ws) {
+        sockets.delete(ws);
+      },
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw));
+        rpcLog.push(msg);
+        if (!msg.method) return;
+        const reply = (result: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.2",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.list",
+                "session.load",
+                "session.list_items",
+                "subagent.list",
+                "subagent.steer",
+                "ui.attach",
+                "events.subscribe",
+                "llm.list_models",
+                "llm.get_model",
+                "commands.run",
+                "config.describe",
+                "options.get",
+                "options.set",
+                "theme.get",
+                "webserver.list_panels",
+                "webserver.list_assets",
+                "webserver.open_panel",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true },
+            },
+            session: { session_id: "w3-mock", session_epoch: "ep1", name: "W3 Mock", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", preference: "auto", revision: 1, styles: { MareCodeBlock: { bg: "#111114" } } });
+        } else if (msg.method === "session.list") {
+          reply({ data: [{ session_id: "w3-mock", name: "W3 Mock", cwd: "/repo", loaded: true }] });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: "w3-mock",
+            session_epoch: "ep1",
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "session.load") {
+          reply({
+            session_id: "w3-mock",
+            session_epoch: "ep1",
+            name: "W3 Mock",
+            cwd: "/repo",
+            loaded: true,
+          });
+        } else if (msg.method === "session.list_items") {
+          reply({
+            data: [
+              {
+                item_id: "u-w3",
+                type: "user_message",
+                message: { role: "user", content: [{ type: "text", text: "Run task" }] },
+              },
+              {
+                item_id: "a-fail",
+                type: "assistant_message",
+                message: {
+                  role: "assistant",
+                  error: "Transient timeout",
+                  content: [{ type: "tool_call", id: "tc-sub", name: "subagent_spawn", arguments: {} }],
+                },
+              },
+              {
+                item_id: "tr-sub",
+                type: "tool_call",
+                tool_call_id: "tc-sub",
+                name: "subagent_spawn",
+                status: "completed",
+                message: { role: "tool_result", tool_call_id: "tc-sub", details: { subagent_id: "sa-mock-1" } },
+              },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "subagent.list") {
+          reply({ data: [{ subagent_id: "sa-mock-1", label: "Worker", status: mockSubagentStatus, parent_session_id: "w3-mock" }] });
+        } else if (msg.method === "llm.list_models") {
+          reply({ data: [{ ref: "no-effort/fast", name: "Fast", ready: true, efforts: [] }] });
+        } else if (msg.method === "llm.get_model") {
+          modelGetCount += 1;
+          reply({ model: { ref: "no-effort/fast", name: "Fast", ready: true, efforts: [] }, effort: null });
+        } else if (msg.method === "config.describe") {
+          reply({
+            options: {
+              "proxy.secret": { type: "string", sensitive: true, redacted: false, description: "Editable sensitive field" },
+              "auth.token": { type: "string", sensitive: true, redacted: true, effective: "[REDACTED]" },
+            },
+            warnings: [],
+          });
+        } else if (msg.method === "options.get") {
+          reply({ "proxy.secret": "val1", "auth.token": "[REDACTED]" });
+        } else if (msg.method === "webserver.list_assets") {
+          reply({
+            data: [
+              {
+                prefix: "/panels",
+                plugin: "ci-fixture-panel",
+                asset_epoch: "ep1",
+                provenance_status: "release_verified",
+                release_tag: "v0.1.0",
+                source_commit: "abcdef0123456789abcdef0123456789abcdef01",
+                commit: "1111111111111111111111111111111111111111",
+                locked_commit: "1111111111111111111111111111111111111111",
+                dist_digest: `sha256:${"1".repeat(64)}`,
+                dirty: false,
+                local: false,
+              },
+            ],
+          });
+        } else if (msg.method === "webserver.list_panels") {
+          reply({
+            data: [
+              {
+                plugin: "ci-fixture-panel",
+                panel_id: "overview",
+                title: "Inspector Metric Panel",
+                slot: "inspector",
+                scope: "session",
+                entry_url: "/panels/ci-fixture.html",
+                ready: true,
+                order: 1,
+                asset_epoch: "ep1",
+                dist_digest: `sha256:${"1".repeat(64)}`,
+                provenance: {
+                  status: "release_verified",
+                  release_tag: "v0.1.0",
+                  source_commit: "abcdef0123456789abcdef0123456789abcdef01",
+                  commit: "1111111111111111111111111111111111111111",
+                  locked_commit: "1111111111111111111111111111111111111111",
+                  dirty: false,
+                  local: false,
+                },
+              },
+            ],
+          });
+        } else if (msg.method === "webserver.open_panel") {
+          reply({
+            instance_id: "inst-w3",
+            entry_url: "/panels/ci-fixture.html",
+            dist_digest: `sha256:${"1".repeat(64)}`,
+            panel: {
+              plugin: "ci-fixture-panel",
+              panel_id: "overview",
+              entry_url: "/panels/ci-fixture.html",
+              asset_epoch: "ep1",
+            },
+            mount_generation: "ep1",
+            methods: [],
+          });
+        } else if (msg.method === "commands.run" && String(msg.params?.line ?? "").trim() === "/retry") {
+          ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "model/changed", session_id: "w3-mock", data: { ref: "no-effort/fast" } } }));
+          ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "model/changed", session_id: "w3-mock", data: { ref: "no-effort/fast" } } }));
+          reply({ result: "Retried" });
+        } else {
+          reply({ data: [] });
+        }
+      },
+    },
+  });
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    // #74: Emulate OS prefers-color-scheme: light -> initial auto mode renders light appearance
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 860 },
+      colorScheme: "light",
+    });
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${server.port}/ui/?rpc=ws://127.0.0.1:${server.port}/rpc`, { waitUntil: "domcontentloaded" });
+    await waitForConnected(page);
+
+    const autoLight = await page.evaluate(() => document.documentElement.dataset.mareAppearance);
+    assert(autoLight === "light", `#74: OS prefers-color-scheme: light must apply when preference=auto, got ${autoLight}`);
+
+    // #101: Open Inspector Runtime -> launch panel -> iframe has descriptive title, height > 200px, and light appearance tokens!
+    await page.locator('button[aria-label="Toggle workbench inspector"]').click();
+    await page.locator('[role="tab"]', { hasText: "Runtime" }).click();
+    await page.locator('[data-panel-launcher="ci-fixture-panel:overview"]').click();
+    const iframeLoc = page.locator('.inspector-panel-slot iframe');
+    try {
+      await iframeLoc.waitFor({ state: "visible", timeout: 5_000 });
+    } catch {
+      const slotDiag = await page.evaluate(() => ({
+        slotHtml: document.querySelector(".inspector-panel-slot")?.innerHTML ?? "MISSING_SLOT",
+        unavail: document.querySelector('[data-component="panel-unavailable"]')?.getAttribute("data-panel-unavailable-reason"),
+        err: document.querySelector('[data-component="panel-error"]')?.textContent,
+      }));
+      throw new Error(`#101 panel iframe not mounted: ${JSON.stringify(slotDiag)}`);
+    }
+    await page.waitForTimeout(150);
+    const panelMetrics = await page.evaluate(() => {
+      const iframe = document.querySelector(".inspector-panel-slot iframe") as HTMLIFrameElement | null;
+      return {
+        title: iframe?.getAttribute("title"),
+        height: iframe?.getBoundingClientRect().height ?? 0,
+      };
+    });
+    assert(panelMetrics.title === "Inspector Metric Panel", `#101: missing iframe title: ${panelMetrics.title}`);
+    assert(panelMetrics.height > 200, `#101: inspector panel iframe height <= 200px (${panelMetrics.height})`);
+    const panelThemeInfo = await page
+      .frameLocator(".inspector-panel-slot iframe")
+      .locator("[data-panel-mounted=\"true\"]")
+      .evaluate((root) => ({
+        appearance: (root as HTMLElement).dataset.themeAppearance,
+        panelBg: (root as HTMLElement).style.getPropertyValue("--panel-bg"),
+        panelFg: (root as HTMLElement).style.getPropertyValue("--panel-fg"),
+      }));
+    assert(
+      panelThemeInfo.appearance === "light" && panelThemeInfo.panelBg === "#f7f7f5" && panelThemeInfo.panelFg === "#141413",
+      `#101: panel iframe did not receive light theme tokens: ${JSON.stringify(panelThemeInfo)}`,
+    );
+
+    // #89 Retry button on failed turn + Subagent steer closes when completed + #100 /retry coalesces llm.get_model
+    const ws = Array.from(sockets)[0]!;
+    const countBeforeRetry = modelGetCount;
+    await page.locator('button[data-action="retry-turn"]').click();
+    await page.waitForTimeout(150);
+    assert(modelGetCount - countBeforeRetry <= 1, `#100: expected <=1 llm.get_model during /retry, got ${modelGetCount - countBeforeRetry}`);
+
+    // #89 item 8: Subagent Steer closes when subagent finishes
+    await page.locator('[data-component="subagent-run-card"] button', { hasText: "Steer" }).click();
+    await page.locator('form.subagent-steer-form input').waitFor({ state: "visible", timeout: 3_000 });
+    mockSubagentStatus = "completed";
+    ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "subagent/completed", session_id: "w3-mock", data: { subagent_id: "sa-mock-1", status: "completed" } } }));
+    await page.locator('form.subagent-steer-form').waitFor({ state: "hidden", timeout: 3_000 });
+
+    // #82: Alt+. when model has no efforts displays helpful toast
+    await page.keyboard.press("Alt+.");
+    await page.waitForFunction(
+      () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.includes("does not support reasoning effort")),
+      null,
+      { timeout: 3_000 },
+    );
+
+    // #72 & #88: Toast deduplication + overflow badge
+    for (let i = 0; i < 3; i++) {
+      ws.send(JSON.stringify({ jsonrpc: "2.0", method: "ui.notify", params: { text: "Repeated RPC error", level: "error" } }));
+    }
+    await page.waitForFunction(() => document.querySelector(".toast-count-badge")?.textContent?.includes("×3"), null, { timeout: 3_000 });
+
+    // #94: compact/started -> compact/completed surfaces compaction banner & toast
+    ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "compact/started", session_id: "w3-mock", data: { compact_id: "c1" } } }));
+    ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "compact/completed", session_id: "w3-mock", data: { compact_id: "c1", status: "completed", tokens_before: 8000, tokens_after: 2000, summary: "Done" } } }));
+    await page.waitForFunction(() => document.body.innerText.includes("Compacted conversation"), null, { timeout: 5_000 });
+
+    // #89 items 6 & 7: ApprovalCard avoids duplicate cwd + clarifies Allow session
+    ws.send(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 9901,
+      method: "approval.request",
+      params: { session_id: "w3-mock", kind: "tool", tool: "bash", cwd: "/repo", command: "ls", proposed_amendment: { argv: ["ls"], cwd: "/repo" } },
+    }));
+    await page.locator('[data-component="approval-card"]').waitFor({ state: "visible", timeout: 5_000 });
+    const apText = await page.locator('[data-component="approval-card"]').innerText();
+    assert((apText.match(/cwd:\s*\/repo/g) ?? []).length === 1, `#89: duplicated cwd in ApprovalCard: ${apText}`);
+    assert(apText.includes("Allow matching requests in this session only"), `#89: unclear Allow session copy: ${apText}`);
+
+    // #91: SettingsView keeps sensitive && !redacted editable
+    await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
+    await page.locator('input[aria-label="Option proxy.secret"]').waitFor({ state: "visible", timeout: 5_000 });
+
+    // #81: Disconnect with protocol 3.2 renders 3.1+ mare web url guidance
+    ws.close();
+    await page.locator(".auth-banner").first().waitFor({ state: "visible", timeout: 5_000 });
+    const authText = await page.locator(".auth-banner").first().innerText();
+    assert(authText.includes("mare web url") && !authText.includes("on 3.1+"), `#81: 3.2 treated as legacy instead of 3.1+: ${authText}`);
+
+    console.log("[e2e:w3] Part B mocked Chromium checks passed!");
+  } finally {
+    await browser.close();
+    server.stop(true);
+  }
+}
+
+await runRealMareW3Suite();
+await runMockedW3Suite();
+console.log("[e2e:w3] ALL 24 W3 issues verified live in Chromium!");

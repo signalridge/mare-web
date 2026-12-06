@@ -13,7 +13,7 @@ import {
 import { insert } from "solid-js/web";
 import { marked, type Token, type Tokens } from "marked";
 import type { ThemedToken } from "shiki/core";
-import { appendBidiBalancedText } from "./BidiText";
+import { appendBidiBalancedText, useSearchHighlight } from "./BidiText";
 import {
   copyCodeToClipboard,
   highlightCodeTokens,
@@ -38,13 +38,26 @@ export function CodeBlock(props: {
   lang?: string;
   deferHighlight?: boolean;
   appearance?: ThemeAppearance;
+  highlightQuery?: string;
 }) {
   const themeAppearance = useThemeAppearance();
+  const ctxHighlight = useSearchHighlight();
+  const highlightQuery = () => props.highlightQuery ?? ctxHighlight();
   const [tokens, setTokens] = createSignal<ThemedToken[][]>(
     props.code.split("\n").map((line) => [{ content: line, offset: 0 }]),
   );
   const [copied, setCopied] = createSignal(false);
+  const [scrollable, setScrollable] = createSignal(false);
+  let preRef: HTMLPreElement | undefined;
   let codeRef: HTMLElement | undefined;
+
+  const updateScrollable = () => {
+    if (!preRef) return;
+    setScrollable(
+      preRef.scrollWidth > preRef.clientWidth + 1 ||
+        preRef.scrollHeight > preRef.clientHeight + 1,
+    );
+  };
 
   createEffect(() => {
     const code = props.code;
@@ -65,7 +78,15 @@ export function CodeBlock(props: {
   });
 
   createEffect(() => {
+    if (!preRef || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateScrollable);
+    ro.observe(preRef);
+    onCleanup(() => ro.disconnect());
+  });
+
+  createEffect(() => {
     const lines = tokens();
+    const hl = highlightQuery();
     if (!codeRef) return;
     const frag = document.createDocumentFragment();
     for (let i = 0; i < lines.length; i += 1) {
@@ -85,10 +106,10 @@ export function CodeBlock(props: {
           if (tok.color) {
             const span = document.createElement("span");
             span.style.color = tok.color;
-            appendBidiBalancedText(span, tok.content);
+            appendBidiBalancedText(span, tok.content, hl);
             lineWrap.appendChild(span);
           } else {
-            appendBidiBalancedText(lineWrap, tok.content);
+            appendBidiBalancedText(lineWrap, tok.content, hl);
           }
         }
         frag.appendChild(lineWrap);
@@ -98,10 +119,10 @@ export function CodeBlock(props: {
           if (tok.color) {
             const span = document.createElement("span");
             span.style.color = tok.color;
-            span.textContent = tok.content;
+            appendBidiBalancedText(span, tok.content, hl);
             frag.appendChild(span);
           } else if (tok.content) {
-            frag.appendChild(document.createTextNode(tok.content));
+            appendBidiBalancedText(frag, tok.content, hl);
           }
         }
       }
@@ -110,6 +131,7 @@ export function CodeBlock(props: {
       }
     }
     codeRef.replaceChildren(frag);
+    queueMicrotask(updateScrollable);
   });
 
   return (
@@ -127,14 +149,18 @@ export function CodeBlock(props: {
       <span class="sr-only" role="status" aria-live="polite">
         {copied() ? "Code copied to clipboard" : ""}
       </span>
-      <pre>
+      <pre
+        ref={preRef}
+        tabIndex={scrollable() ? 0 : undefined}
+        aria-label={scrollable() ? `${props.lang || "code"} block` : undefined}
+      >
         <code ref={codeRef} />
       </pre>
     </div>
   );
 }
 
-function appendInlineTokens(parent: Node, tokens?: Token[]): void {
+function appendInlineTokens(parent: Node, tokens?: Token[], highlightQuery?: string): void {
   if (!tokens || tokens.length === 0) return;
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i]!;
@@ -142,34 +168,34 @@ function appendInlineTokens(parent: Node, tokens?: Token[]): void {
       case "text": {
         const textTok = tok as Tokens.Text;
         if ("tokens" in textTok && Array.isArray(textTok.tokens)) {
-          appendInlineTokens(parent, textTok.tokens);
+          appendInlineTokens(parent, textTok.tokens, highlightQuery);
         } else {
-          appendBidiBalancedText(parent, textTok.text ?? "");
+          appendBidiBalancedText(parent, textTok.text ?? "", highlightQuery);
         }
         break;
       }
       case "strong": {
         const el = document.createElement("strong");
-        appendInlineTokens(el, (tok as Tokens.Strong).tokens);
+        appendInlineTokens(el, (tok as Tokens.Strong).tokens, highlightQuery);
         parent.appendChild(el);
         break;
       }
       case "em": {
         const el = document.createElement("em");
-        appendInlineTokens(el, (tok as Tokens.Em).tokens);
+        appendInlineTokens(el, (tok as Tokens.Em).tokens, highlightQuery);
         parent.appendChild(el);
         break;
       }
       case "del": {
         const el = document.createElement("del");
-        appendInlineTokens(el, (tok as Tokens.Del).tokens);
+        appendInlineTokens(el, (tok as Tokens.Del).tokens, highlightQuery);
         parent.appendChild(el);
         break;
       }
       case "codespan": {
         const el = document.createElement("code");
         el.className = "md-inline-code";
-        appendBidiBalancedText(el, (tok as Tokens.Codespan).text ?? "");
+        appendBidiBalancedText(el, (tok as Tokens.Codespan).text ?? "", highlightQuery);
         parent.appendChild(el);
         break;
       }
@@ -185,15 +211,15 @@ function appendInlineTokens(parent: Node, tokens?: Token[]): void {
           a.href = safeHref;
           a.target = "_blank";
           a.rel = "noopener noreferrer";
-          appendInlineTokens(a, linkTok.tokens);
+          appendInlineTokens(a, linkTok.tokens, highlightQuery);
           parent.appendChild(a);
         } else {
-          appendInlineTokens(parent, linkTok.tokens);
+          appendInlineTokens(parent, linkTok.tokens, highlightQuery);
         }
         break;
       }
       default: {
-        appendBidiBalancedText(parent, tok.raw ?? "");
+        appendBidiBalancedText(parent, tok.raw ?? "", highlightQuery);
         break;
       }
     }
@@ -661,6 +687,7 @@ function canReuseContainer(
 interface ReconcileEnv {
   owner: Owner | null;
   appearance: ThemeAppearance | undefined;
+  highlightQuery: string;
   presentedBlocks: PresentedMarkdownBlock[];
   renderNode?: (node: WireNode) => JSX.Element;
   renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
@@ -771,25 +798,25 @@ function buildStaticBlockRecord(
       const hTok = tok as Tokens.Heading;
       const tag = hTok.depth === 1 ? "h1" : hTok.depth === 2 ? "h2" : hTok.depth === 3 ? "h3" : "h4";
       const el = document.createElement(tag);
-      appendInlineTokens(el, hTok.tokens);
+      appendInlineTokens(el, hTok.tokens, env.highlightQuery);
       return { kind: "heading", hash, nodes: [el] };
     }
     case "paragraph": {
       const el = document.createElement("p");
-      appendInlineTokens(el, (tok as Tokens.Paragraph).tokens);
+      appendInlineTokens(el, (tok as Tokens.Paragraph).tokens, env.highlightQuery);
       return { kind: "paragraph", hash, nodes: [el] };
     }
     case "text": {
       const subTokens = (tok as { tokens?: Token[] }).tokens;
       if (Array.isArray(subTokens) && subTokens.length > 0) {
         const frag = document.createDocumentFragment();
-        appendInlineTokens(frag, subTokens);
+        appendInlineTokens(frag, subTokens, env.highlightQuery);
         const nodes = Array.from(frag.childNodes);
         if (nodes.length === 0) nodes.push(document.createTextNode(""));
         return { kind: "text", hash, nodes };
       }
       const frag = document.createDocumentFragment();
-      appendBidiBalancedText(frag, tok.raw ?? "");
+      appendBidiBalancedText(frag, tok.raw ?? "", env.highlightQuery);
       const nodes = Array.from(frag.childNodes);
       if (nodes.length === 0) nodes.push(document.createTextNode(""));
       return { kind: "text", hash, nodes };
@@ -861,7 +888,7 @@ function buildStaticBlockRecord(
       const headRow = document.createElement("tr");
       for (let i = 0; i < tTok.header.length; i += 1) {
         const th = document.createElement("th");
-        appendInlineTokens(th, tTok.header[i]!.tokens);
+        appendInlineTokens(th, tTok.header[i]!.tokens, env.highlightQuery);
         headRow.appendChild(th);
       }
       thead.appendChild(headRow);
@@ -873,7 +900,7 @@ function buildStaticBlockRecord(
         const tr = document.createElement("tr");
         for (let c = 0; c < row.length; c += 1) {
           const td = document.createElement("td");
-          appendInlineTokens(td, row[c]!.tokens);
+          appendInlineTokens(td, row[c]!.tokens, env.highlightQuery);
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -883,7 +910,7 @@ function buildStaticBlockRecord(
     }
     default: {
       const p = document.createElement("p");
-      appendBidiBalancedText(p, tok.raw ?? "");
+      appendBidiBalancedText(p, tok.raw ?? "", env.highlightQuery);
       return { kind: "unknown", hash, nodes: [p] };
     }
   }
@@ -917,7 +944,7 @@ function reconcileListItems(
     const item = nextItems[i]!;
     const itemSlice = itemSlices[i];
     const isTrailing = streaming && i === nextItems.length - 1;
-    const hash = computeListItemHash(item);
+    const hash = `${computeListItemHash(item)}\0${env.highlightQuery}`;
     const prev = prevItems[i];
 
     if (
@@ -994,7 +1021,7 @@ function reconcileBlockEntries(
     const entry = indexed[i]!;
     const tok = entry.tok;
     const trailing = streaming && i === indexed.length - 1;
-    const hash = computeTokenHash(tok);
+    const hash = `${computeTokenHash(tok)}\0${env.highlightQuery}`;
     const prev = prevEntries[i];
 
     if (prev && prev.kind === "code" && tok.type === "code" && prev.codeMount) {
@@ -1108,6 +1135,20 @@ function reconcileBlockEntries(
   return nextEntries;
 }
 
+function stripIncompleteStreamingTableSeparator(text: string): string {
+  const nlIdx = text.lastIndexOf("\n");
+  if (nlIdx < 0) return text;
+  const lastLine = text.slice(nlIdx + 1);
+  if (!/^\s*\|[\s|:-]*$/.test(lastLine)) return text;
+  const beforeLast = text.slice(0, nlIdx);
+  const prevNlIdx = beforeLast.lastIndexOf("\n");
+  const prevLine = prevNlIdx >= 0 ? beforeLast.slice(prevNlIdx + 1) : beforeLast;
+  if (!/^\s*\|/.test(prevLine)) return text;
+  const probe = marked.lexer(`${prevLine}\n${lastLine}`);
+  if (probe[0]?.type === "table") return text;
+  return beforeLast;
+}
+
 /**
  * Renders Markdown safely via `marked.lexer` tokens (no raw HTML injection).
  * Throttles lexing during active streaming, retains DOM/focus for semantically unchanged blocks,
@@ -1118,11 +1159,14 @@ export function Markdown(props: {
   text: string;
   streaming?: boolean;
   appearance?: ThemeAppearance;
+  highlightQuery?: string;
   presentedBlocks?: PresentedMarkdownBlock[] | Record<string, WireNode>;
   renderNode?: (node: WireNode) => JSX.Element;
   renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
 }) {
   const [settledText, setSettledText] = createSignal(props.text || "");
+  const ctxHighlight = useSearchHighlight();
+  const highlightQuery = () => (props.highlightQuery ?? ctxHighlight()).trim();
   const owner = getOwner();
   let rootRef: HTMLDivElement | undefined;
   let records: BlockRecord[] = [];
@@ -1164,15 +1208,18 @@ export function Markdown(props: {
 
   createEffect(() => {
     if (!rootRef) return;
-    const text = settledText();
+    const rawText = settledText();
     const streaming = Boolean(props.streaming);
+    const text = streaming ? stripIncompleteStreamingTableSeparator(rawText) : rawText;
     const appearance = props.appearance;
+    const hl = highlightQuery();
     const presentedBlocks = blocks();
     const tokens = marked.lexer(text);
     const slice = presentedBlocks.length > 0 ? createRootSlice(text) : undefined;
     records = reconcileBlockEntries(rootRef, records, tokens, slice, streaming, {
       owner,
       appearance,
+      highlightQuery: hl,
       presentedBlocks,
       renderNode: props.renderNode,
       renderCodeBlock: props.renderCodeBlock,

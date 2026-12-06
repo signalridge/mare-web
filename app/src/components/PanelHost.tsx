@@ -225,6 +225,7 @@ export function PanelHost(props: PanelHostProps) {
           binding,
           methods: opened.methods,
           theme: untrack(() => props.theme),
+          iframeTitle: panel.title || `${panel.plugin}/${panel.panel_id}`,
           connectionGeneration: connGen,
           viewGeneration: viewGen,
           triggerElement: () => {

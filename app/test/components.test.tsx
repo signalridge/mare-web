@@ -28,6 +28,8 @@ import {
   loadPersistedComposerDraft,
   savePersistedComposerDraft,
 } from "../src/state/composerDrafts";
+import { isProtocolAtLeast, isWebAvailableCommand } from "../src/lib/utils";
+import { PanelHost } from "../src/components/PanelHost";
 import { applyTimelineEventImmutable, type TimelineEntry, type ToolCallView } from "../src/state/timeline";
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
@@ -2801,7 +2803,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     searchInput.value = "nomatch-xyz";
     searchInput.dispatchEvent(new Event("input", { bubbles: true }));
     await Bun.sleep(10);
-    expect(sbRoot.textContent).toContain("No sessions");
+    expect(sbRoot.textContent).toContain("No matching sessions");
+    expect(sbRoot.textContent).toContain("Clear filter");
     const loadMoreBtn = sbRoot.querySelector('[data-action="load-more-sessions"]') as HTMLButtonElement;
     expect(loadMoreBtn).not.toBeNull();
     loadMoreBtn.click();
@@ -8456,5 +8459,478 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect((document.activeElement as HTMLElement)?.id).toBe("elicit-token");
     setDynDlg(undefined);
     await Bun.sleep(20);
+  });
+
+  test("Wave W3 regressions: all 24 UI/UX, search, diff, routing, settings, contrast & panel fixes", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+
+    // #66 & #71: ToolCard workspace-relative path + net multi-edit diff aggregation matching /diff
+    const writeTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-rel-1",
+      name: "write",
+      argumentsText: "{}",
+      arguments: { path: "/workspace/src/main.ts", content: "const a = 1;\nconst b = 2;\n" },
+      status: "completed",
+      output: "Created /workspace/src/main.ts",
+      outputByteOffset: 0,
+    };
+    const editTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-rel-2",
+      name: "edit",
+      argumentsText: "{}",
+      arguments: { path: "/workspace/src/main.ts", old_string: "const b = 2;", new_string: "const b = 3;" },
+      status: "completed",
+      output: "Edited /workspace/src/main.ts",
+      outputByteOffset: 0,
+    };
+    const revertEditTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-rel-3",
+      name: "edit",
+      argumentsText: "{}",
+      arguments: { path: "/workspace/src/main.ts", old_string: "const b = 3;", new_string: "const b = 2;" },
+      status: "completed",
+      output: "Reverted",
+      outputByteOffset: 0,
+    };
+    const tcRelRoot = mount(() => <ToolCard tool={writeTool} workspaceCwd="/workspace" defaultExpanded={false} />);
+    await Bun.sleep(10);
+    expect(tcRelRoot.querySelector(".collapsible-title")?.textContent).toBe("Write(src/main.ts)");
+
+    const netAfterRevert = aggregateTimelineFileChanges([
+      { kind: "tool_call", id: "e1", tool: writeTool },
+      { kind: "tool_call", id: "e2", tool: editTool },
+      { kind: "tool_call", id: "e3", tool: revertEditTool },
+    ]);
+    expect(netAfterRevert.length).toBe(1);
+    expect(netAfterRevert[0]!.ops).toBe(3);
+    expect(netAfterRevert[0]!.adds).toBe(2);
+    expect(netAfterRevert[0]!.dels).toBe(0);
+
+    // #102: CommandPalette prioritizes exact/prefix title matches over subtitle matches
+    const [palOpen, setPalOpen] = createSignal(true);
+    mount(() => (
+      <CommandPalette
+        open={palOpen()}
+        onClose={() => setPalOpen(false)}
+        items={[
+          { id: "retry", category: "Command", title: "/retry", subtitle: "Retry branch from tree", run: () => {} },
+          { id: "tree", category: "Command", title: "/tree", subtitle: "Browse conversation branches", run: () => {} },
+        ]}
+      />
+    ));
+    await Bun.sleep(15);
+    const palFilter = document.body.querySelector('.dialog-content input[type="text"], .dialog-content input') as HTMLInputElement;
+    palFilter.value = "tree";
+    palFilter.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    const firstPalTitle = document.body.querySelector(".cmd-palette-item .cmd-palette-title")?.textContent ?? "";
+    expect(firstPalTitle).toBe("/tree");
+    setPalOpen(false);
+    await Bun.sleep(10);
+
+    // #73 & #102: Composer filters TUI-only commands and preserves pre-session draft when sessionId attaches
+    const [compSid, setCompSid] = createSignal<string | undefined>(undefined);
+    const compRoot = mount(() => (
+      <Composer
+        sessionId={compSid()}
+        disabled={false}
+        canSubmit={Boolean(compSid())}
+        busy={false}
+        queue={[]}
+        commands={[
+          { name: "hotkeys", description: "Show hotkeys", availability: "tui" },
+          { name: "retry", description: "Retry from tree", availability: "all" },
+          { name: "tree", description: "Open tree", availability: "all" },
+        ]}
+        onSend={async () => {}}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+      />
+    ));
+    const compTa = compRoot.querySelector("textarea#composer-input") as HTMLTextAreaElement;
+    expect(compTa).not.toBeNull();
+    expect(compRoot.querySelector('input[type="file"].sr-only')?.getAttribute("tabindex")).toBe("-1");
+    compTa.value = "/tr";
+    compTa.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(15);
+    expect(compRoot.querySelector("#composer-slash-listbox")?.textContent).not.toContain("/hotkeys");
+    expect(compRoot.querySelector(".slash-item")?.textContent).toContain("/tree");
+
+    // Pre-session typed draft survives initial sessionId assignment (#100)
+    setCompSid("s-attached");
+    await Bun.sleep(15);
+    expect(compTa.value).toBe("/tr");
+
+    // #100: ui.select empty filter state
+    const [selDlg, setSelDlg] = createSignal<any>({
+      kind: "select",
+      rpcId: "sel-empty",
+      params: {
+        title: "Select model",
+        allow_search: true,
+        items: [{ id: "m1", label: "GPT-5" }],
+      },
+      resolve: () => {},
+    });
+    mount(() => <InteractionDialog dialog={selDlg()} />);
+    await Bun.sleep(15);
+    const selFilter = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    expect(selFilter).not.toBeNull();
+    selFilter.value = "nomatch-zzz";
+    selFilter.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    expect(document.body.querySelector(".select-empty-state")?.textContent).toContain("No matching options");
+    setSelDlg(undefined);
+    await Bun.sleep(15);
+
+    // #89: Scrollable overlay-body tabIndex + TodoToolView wrapping + Retry button + ApprovalCard deduplicated cwd + SubagentRunCard auto-close Steer
+    const [ovOpen, setOvOpen] = createSignal(true);
+    mount(() => (
+      <OverlaySurface
+        overlay={
+          ovOpen()
+            ? {
+                title: "Scrollable Help",
+                open: true,
+                node: { type: "text", text: "Line\n".repeat(40) },
+              }
+            : null
+        }
+        onClose={() => setOvOpen(false)}
+      />
+    ));
+    await Bun.sleep(15);
+    const ovBody = document.body.querySelector(".overlay-body") as HTMLDivElement;
+    Object.defineProperty(ovBody, "scrollHeight", { value: 900, configurable: true });
+    Object.defineProperty(ovBody, "clientHeight", { value: 260, configurable: true });
+    window.dispatchEvent(new Event("resize"));
+    await Bun.sleep(15);
+    expect(ovBody.getAttribute("tabindex")).toBe("0");
+    ovBody.scrollTop = 0;
+    document.body.querySelector('[data-component="overlay-surface"]')?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "PageDown", bubbles: true, cancelable: true }),
+    );
+    expect(ovBody.scrollTop).toBeGreaterThan(0);
+    setOvOpen(false);
+    await Bun.sleep(15);
+
+    const todoRoot = mount(() => (
+      <TodoToolView
+        tool={{
+          type: "tool_call",
+          toolCallId: "todo-1",
+          name: "todo_write",
+          argumentsText: "{}",
+          arguments: { todos: [{ content: "VeryLongUnbrokenTaskIdentifier".repeat(3), status: "in_progress" }] },
+          status: "completed",
+          output: "",
+          outputByteOffset: 0,
+        }}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(todoRoot.querySelector("span.break-words")?.className).toContain("min-w-0");
+
+    let retriedTurn = 0;
+    const failedEntry: TimelineEntry = {
+      kind: "assistant",
+      id: "asst-fail-1",
+      blocks: [],
+      streaming: false,
+      error: "Provider rate limit",
+    };
+    const failTlRoot = mount(() => (
+      <TimelineEntryView
+        entry={failedEntry}
+        canRetry={true}
+        onRetryTurn={() => {
+          retriedTurn += 1;
+        }}
+      />
+    ));
+    await Bun.sleep(15);
+    const retryBtn = failTlRoot.querySelector('button[data-action="retry-turn"]') as HTMLButtonElement;
+    expect(retryBtn).not.toBeNull();
+    retryBtn.click();
+    expect(retriedTurn).toBe(1);
+
+    // #67: Timeline transcript search auto-expands collapsed tool card & reasoning block containing matches
+    const [searchQuery, setSearchQuery] = createSignal("");
+    const searchEntryRoot = mount(() => (
+      <TimelineEntryView
+        searchQuery={searchQuery()}
+        entry={{
+          kind: "assistant",
+          id: "asst-srch",
+          blocks: [
+            { type: "reasoning", text: "Checking secret needle inside reasoning", streaming: false },
+            {
+              type: "tool_call",
+              toolCallId: "tc-srch-1",
+              name: "read",
+              argumentsText: "{}",
+              arguments: { path: "/repo/a.ts" },
+              status: "completed",
+              output: "const hiddenNeedleToken = 42;",
+              outputByteOffset: 0,
+            },
+          ],
+          streaming: false,
+        }}
+      />
+    ));
+    await Bun.sleep(15);
+    setSearchQuery("hiddenNeedleToken");
+    await Bun.sleep(20);
+    const searchTriggers = Array.from(searchEntryRoot.querySelectorAll(".collapsible-trigger"));
+    expect(searchTriggers[0]?.getAttribute("aria-expanded")).toBe("false");
+    expect(searchTriggers[1]?.getAttribute("aria-expanded")).toBe("true");
+    setSearchQuery("secret needle");
+    await Bun.sleep(20);
+    expect(searchTriggers[0]?.getAttribute("aria-expanded")).toBe("true");
+    setSearchQuery("");
+    await Bun.sleep(15);
+    expect(searchTriggers[0]?.getAttribute("aria-expanded")).toBe("false");
+    expect(searchTriggers[1]?.getAttribute("aria-expanded")).toBe("false");
+
+    // #89 items 6 & 7: ApprovalCard avoids duplicate cwd in amendment scope and clarifies Allow session
+    const apRoot = mount(() => (
+      <ApprovalCard
+        approval={{
+          rpcId: 901,
+          params: {
+            kind: "tool",
+            tool: "bash",
+            cwd: "/workspace",
+            command: "git status",
+            proposed_amendment: { argv: ["git"], cwd: "/workspace" },
+          },
+        }}
+        onAnswer={() => {}}
+      />
+    ));
+    await Bun.sleep(10);
+    const cwdMatches = (apRoot.textContent ?? "").match(/cwd:\s*\/workspace/g) ?? [];
+    expect(cwdMatches.length).toBe(1);
+    expect(apRoot.textContent).toContain("Allow matching requests in this session only");
+
+    // #89 item 8: Subagent Steer form closes cleanly when subagent status leaves running
+    const [subStatus, setSubStatus] = createSignal<"running" | "completed">("running");
+    const saTlRoot = mount(() => (
+      <TimelineEntryView
+        entry={{
+          kind: "assistant",
+          id: "asst-sa",
+          blocks: [
+            {
+              type: "tool_call",
+              toolCallId: "tc-sa",
+              name: "subagent_spawn",
+              argumentsText: "{}",
+              arguments: {},
+              status: "completed",
+              output: "",
+              outputByteOffset: 0,
+              details: { subagent_id: "sa-w3" },
+            },
+          ],
+          streaming: false,
+        }}
+        subagents={[
+          { subagent_id: "sa-w3", label: "Worker", status: subStatus(), parent_session_id: "s1" },
+        ]}
+        onSteerSubagent={async () => {}}
+      />
+    ));
+    await Bun.sleep(15);
+    const steerBtn = Array.from(saTlRoot.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim() === "Steer",
+    ) as HTMLButtonElement;
+    steerBtn.click();
+    await Bun.sleep(10);
+    expect(saTlRoot.querySelector("form.subagent-steer-form input")).not.toBeNull();
+    setSubStatus("completed");
+    await Bun.sleep(15);
+    expect(saTlRoot.querySelector("form.subagent-steer-form input")).toBeNull();
+
+    // #78: Sidebar Escape clears/blurs filter and New thread clears filter
+    let createCalls = 0;
+    const sbRoot = mount(() => (
+      <Sidebar
+        open={true}
+        sessions={[{ session_id: "s1", name: "Main Thread", cwd: "/repo", loaded: true }]}
+        onSelect={() => {}}
+        onCreate={() => {
+          createCalls += 1;
+        }}
+        onFork={() => {}}
+        onDelete={() => {}}
+      />
+    ));
+    const sbFilter = sbRoot.querySelector('input[aria-label="Search sessions"]') as HTMLInputElement;
+    sbFilter.focus();
+    sbFilter.value = "zzz";
+    sbFilter.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    expect(sbRoot.textContent).toContain("No matching sessions");
+    sbFilter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await Bun.sleep(10);
+    expect(sbFilter.value).toBe("");
+    sbFilter.value = "zzz";
+    sbFilter.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    (sbRoot.querySelector('button[aria-label="New thread"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    expect(createCalls).toBe(1);
+    expect(sbFilter.value).toBe("");
+
+    // #76 & #91 & #74 & #75 & #56 & #81 & #82 & #84 & #98: App integration checks
+    localStorage.setItem("mare:appearance-override", "light");
+    window.location.hash = "#/settings";
+    let appSent: any[] = [];
+    class W3AppWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      private reply(id: unknown, result: unknown) {
+        queueMicrotask(() => {
+          const payload = JSON.stringify({ jsonrpc: "2.0", id, result });
+          this.listeners.get("message")?.forEach((fn) => fn({ data: payload }));
+        });
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        appSent.push(msg);
+        if (msg.method === "initialize") {
+          this.reply(msg.id, {
+            protocol_version: "3.2",
+            server: { name: "mare", version: "1.0.0" },
+            capabilities: {
+              methods: ["session.list", "session.load", "ui.attach", "events.subscribe", "llm.list_models", "llm.get_model", "commands.list", "config.describe", "options.get", "options.set", "theme.get", "status.get", "permission.get", "usage.get"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep1", name: "Primary", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "theme.get") {
+          this.reply(msg.id, { appearance: "dark", preference: "auto", revision: 1, styles: { MareCodeBlock: { bg: "#111114" } } });
+        } else if (msg.method === "session.list") {
+          this.reply(msg.id, { data: [{ session_id: "s1", name: "Primary", cwd: "/repo", loaded: true }] });
+        } else if (msg.method === "session.load") {
+          this.reply(msg.id, { session_id: "s1", session_epoch: "ep1", baseline: [], items: [] });
+        } else if (msg.method === "llm.list_models") {
+          this.reply(msg.id, { data: [{ ref: "no-effort/model", name: "NoEffort", ready: true, efforts: [] }] });
+        } else if (msg.method === "llm.get_model") {
+          this.reply(msg.id, { model: { ref: "no-effort/model", name: "NoEffort", ready: true, efforts: [] }, effort: null });
+        } else if (msg.method === "config.describe") {
+          this.reply(msg.id, {
+            options: {
+              "proxy.token": { type: "string", sensitive: true, redacted: false, description: "Proxy token" },
+              "auth.api_key": { type: "string", sensitive: true, redacted: true, effective: "[REDACTED]", description: "API Key" },
+            },
+            warnings: [],
+          });
+        } else if (msg.method === "options.get") {
+          this.reply(msg.id, { "proxy.token": "abc", "auth.api_key": "[REDACTED]" });
+        } else if (msg.method === "ui.attach") {
+          this.reply(msg.id, { session_id: "s1", session_epoch: "ep1", responder: true, snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          this.reply(msg.id, { mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "status.get") {
+          this.reply(msg.id, { state: "idle", cwd: "/repo", seq: 1 });
+        } else {
+          this.reply(msg.id, { data: [] });
+        }
+      }
+      close() {}
+    }
+
+    const origW = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 900, configurable: true, writable: true });
+    let appWs!: W3AppWs;
+    const appStore = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => (appWs = new W3AppWs()) });
+    try {
+      const appRoot = mount(() => <App store={appStore} />);
+      await Bun.sleep(0);
+      appWs.open();
+      await Bun.sleep(50);
+
+      // #74: Persisted appearanceOverride stays "light" even after theme.get reports "dark"
+      expect(document.documentElement.dataset.mareAppearance).toBe("light");
+
+      // #75: Initial location hash #/settings loads SettingsView directly
+      expect(appRoot.querySelector('[data-component="settings-view"]')).not.toBeNull();
+
+      // #91: sensitive && !redacted is editable, while redacted is read-only
+      const optInputs = Array.from(appRoot.querySelectorAll('[data-component="settings-view"] input[type="text"]')) as HTMLInputElement[];
+      expect(optInputs.some((inp) => inp.getAttribute("aria-label") === "Option proxy.token")).toBe(true);
+      expect(appRoot.querySelector('[data-component="settings-view"]')?.textContent).toContain("Redacted (read-only)");
+
+      // #76: Filter Escape clears/blurs without leaving Settings, and unsaved draft prompts confirmation dialog
+      const settingsFilter = appRoot.querySelector('input[aria-label="Filter settings"]') as HTMLInputElement;
+      settingsFilter.focus();
+      settingsFilter.value = "proxy";
+      settingsFilter.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(10);
+      settingsFilter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Bun.sleep(10);
+      expect(settingsFilter.value).toBe("");
+      expect(appRoot.querySelector('[data-component="settings-view"]')).not.toBeNull();
+
+      const proxyInput = appRoot.querySelector('input[aria-label="Option proxy.token"]') as HTMLInputElement;
+      proxyInput.value = "edited-secret";
+      proxyInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(10);
+      (appRoot.querySelector('button[aria-label="Back to thread"]') as HTMLButtonElement).click();
+      await Bun.sleep(20);
+      expect(document.body.querySelector('[data-component="unsaved-settings-dialog"]')).not.toBeNull();
+      (Array.from(document.body.querySelectorAll('[data-component="unsaved-settings-dialog"] button')).find((b) =>
+        b.textContent?.includes("Discard changes"),
+      ) as HTMLButtonElement).click();
+      await Bun.sleep(20);
+      expect(appRoot.querySelector('[data-component="settings-view"]')).toBeNull();
+
+      // #84: Second skip link points to #composer-input
+      expect(appRoot.querySelector('a.skip-link[href="#composer-input"]')).not.toBeNull();
+
+      // #82: Alt+. when model has no effort levels notifies user cleanly
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", altKey: true, bubbles: true }));
+      await Bun.sleep(10);
+      expect(appStore.toasts().some((t) => t.text.includes("does not support reasoning effort"))).toBe(true);
+
+      // #56: At 900px width, opening Inspector collapses Sidebar cleanly; #98 Escape inside inspector closes it on desktop
+      const inspToggle = appRoot.querySelector('button[aria-label="Toggle workbench inspector"]') as HTMLButtonElement;
+      inspToggle.click();
+      await Bun.sleep(20);
+      expect(appRoot.querySelector("#workbench-inspector")?.classList.contains("collapsed")).toBe(false);
+      expect(appRoot.querySelector("#sessions-sidebar")?.classList.contains("collapsed")).toBe(true);
+
+      Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true, writable: true });
+      window.dispatchEvent(new Event("resize"));
+      await Bun.sleep(20);
+      const inspEl = appRoot.querySelector("#workbench-inspector") as HTMLElement;
+      const inspClose = inspEl.querySelector(".inspector-close-btn") as HTMLButtonElement;
+      inspClose.focus();
+      inspClose.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Bun.sleep(15);
+      expect(inspEl.classList.contains("collapsed")).toBe(true);
+    } finally {
+      appStore.stop();
+      Object.defineProperty(window, "innerWidth", { value: origW, configurable: true, writable: true });
+      window.location.hash = "";
+      localStorage.clear();
+      sessionStorage.clear();
+    }
   });
 });

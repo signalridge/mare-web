@@ -1,7 +1,17 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { createTwoFilesPatch } from "diff";
+import { applyPatch, createTwoFilesPatch } from "diff";
 import { BidiLabel, BidiText } from "./BidiText";
 import { stripBidiControls } from "./core/bidi";
+
+/** Apply a unified diff patch to `text`, returning the patched string or `null` if it fails to apply. */
+export function applyUnifiedPatch(text: string, unified: string): string | null {
+  try {
+    const res = applyPatch(text, unified);
+    return typeof res === "string" ? res : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface DiffViewProps {
   unified?: string;
@@ -148,8 +158,10 @@ export function DiffView(props: DiffViewProps) {
       <div class="diff-view" data-component="diff-view">
         <Show when={!props.hideHeader || (props.onFullDiffViewed && !reviewed())}>
           <div class="diff-header">
-            <BidiLabel text={props.path ?? "diff"} />
-            <span style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+            <span class="diff-header-path" title={stripBidiControls(props.path ?? "diff")}>
+              <BidiLabel text={props.path ?? "diff"} />
+            </span>
+            <span class="diff-header-meta" style={{ display: "flex", "align-items": "center", gap: "8px" }}>
               <span>
                 +{stats().adds} / -{stats().dels}
               </span>

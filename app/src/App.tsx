@@ -30,6 +30,15 @@ import { resolvePanelProvenance } from "./components/panel-helpers";
 import { Sidebar, type StudioView } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
+import { Button } from "./components/ui/button";
+import {
+  AppDialog,
+  AppDialogBody,
+  AppDialogDescription,
+  AppDialogFooter,
+  AppDialogHeader,
+  AppDialogTitle,
+} from "./components/ui/dialog";
 import {
   aggregateTimelineFileChanges,
   collectTimelineToolCalls,
@@ -37,13 +46,73 @@ import {
 } from "./components/tool-registry";
 import { resolveSessionDisplayTitle } from "./state/composerDrafts";
 import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
-import { focusElementSafely, isComposingKeyEvent, isUsableFocusElement } from "./lib/utils";
+import {
+  focusElementSafely,
+  isComposingKeyEvent,
+  isProtocolAtLeast,
+  isUsableFocusElement,
+  isWebAvailableCommand,
+} from "./lib/utils";
 import { CommandPalette, type PaletteItem } from "./surfaces/CommandPalette";
 import { OverlaySurface } from "./surfaces/OverlaySurface";
 import { measureViewport } from "./surfaces/viewport";
 import { WidgetArea } from "./surfaces/WidgetArea";
 
 const SHELL_THEME_STORAGE_KEY = "mare:shell-theme";
+const APPEARANCE_STORAGE_KEY = "mare:appearance-override";
+
+const LIGHT_PANEL_FALLBACK_STYLES = {
+  Normal: { fg: "#141413", bg: "#ffffff" },
+  MarePanel: { fg: "#141413", bg: "#f7f7f5" },
+  MarePanelAlt: { fg: "#141413", bg: "#ededeb" },
+  MareText: { fg: "#141413", bg: "#ffffff" },
+  MareSurface: { bg: "#f7f7f5" },
+  MareMuted: { fg: "#5c5b57" },
+  MareDim: { fg: "#595954" },
+  MareBorder: { fg: "#dcdcd8" },
+  MareAccent: { fg: "#1d4ed8" },
+  MareCodeBlock: { fg: "#141413", bg: "#f1f1ee" },
+  MareSelection: { bg: "#e8eefc" },
+  MarePrimary: { fg: "#1d4ed8" },
+  MareSecondary: { fg: "#4f46e5" },
+} as const;
+
+const DARK_PANEL_FALLBACK_STYLES = {
+  Normal: { fg: "#ededef", bg: "#0c0d0f" },
+  MarePanel: { fg: "#ededef", bg: "#121417" },
+  MarePanelAlt: { fg: "#ededef", bg: "#17191e" },
+  MareText: { fg: "#ededef", bg: "#0c0d0f" },
+  MareSurface: { bg: "#121417" },
+  MareMuted: { fg: "#a8acb5" },
+  MareDim: { fg: "#9a9ea8" },
+  MareBorder: { fg: "#2a2d35" },
+  MareAccent: { fg: "#60a5fa" },
+  MareCodeBlock: { fg: "#ededef", bg: "#17191e" },
+  MareSelection: { bg: "#1e293b" },
+  MarePrimary: { fg: "#60a5fa" },
+  MareSecondary: { fg: "#818cf8" },
+} as const;
+
+function readStoredAppearanceOverride(): "dark" | "light" | null {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(APPEARANCE_STORAGE_KEY);
+      if (raw === "dark" || raw === "light") return raw;
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+  return null;
+}
+
+function readViewFromLocation(): StudioView {
+  if (typeof window === "undefined") return "thread";
+  const hash = window.location.hash.toLowerCase();
+  if (hash === "#/plugins") return "plugins";
+  if (hash === "#/mcp") return "mcp";
+  if (hash === "#/settings") return "settings";
+  return "thread";
+}
 
 function selectVisibleQueueItem<T extends { ownerSessionId?: string | null }>(
   items: T[],
@@ -98,6 +167,9 @@ export function App(props: AppProps) {
   const [isNarrowViewport, setIsNarrowViewport] = createSignal(
     typeof window !== "undefined" && window.innerWidth <= 760,
   );
+  const [isCompactViewport, setIsCompactViewport] = createSignal(
+    typeof window !== "undefined" && window.innerWidth <= 1024,
+  );
   const narrowViewport = isNarrowViewport;
   const setNarrowViewport = setIsNarrowViewport;
   const [sidebarOpen, setSidebarOpen] = createSignal(!isNarrowViewport());
@@ -107,7 +179,12 @@ export function App(props: AppProps) {
     { path: string; seq: number } | undefined
   >(undefined);
   const [focusedSubagentId, setFocusedSubagentId] = createSignal<string | null>(null);
-  const [activeView, setActiveView] = createSignal<StudioView>("thread");
+  const [activeView, setActiveView] = createSignal<StudioView>(readViewFromLocation());
+  const [settingsPendingEdits, setSettingsPendingEdits] = createSignal(0);
+  const [pendingViewExit, setPendingViewExit] = createSignal<{
+    execute: () => void;
+    cancel?: () => void;
+  } | null>(null);
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [searchFocusSeq, setSearchFocusSeq] = createSignal(0);
   const [paletteOpen, setPaletteOpen] = createSignal(false);
@@ -116,9 +193,33 @@ export function App(props: AppProps) {
   const [expandSignal, setExpandSignal] = createSignal({ seq: 0, expanded: false });
   const [renaming, setRenaming] = createSignal(false);
   const [renameDraft, setRenameDraft] = createSignal("");
-  const [appearanceOverride, setAppearanceOverride] = createSignal<"dark" | "light" | null>(null);
+  const [appearanceOverride, setAppearanceOverride] = createSignal<"dark" | "light" | null>(
+    readStoredAppearanceOverride(),
+  );
+  const [systemPrefersLight, setSystemPrefersLight] = createSignal(
+    typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: light)").matches,
+  );
   const [shellTheme, setShellTheme] = createSignal<"studio" | "tui">(readStoredShellTheme());
   const [appearanceOverrideRev, setAppearanceOverrideRev] = createSignal(0);
+  let prevThemeKeyForOverride: string | undefined;
+  createEffect(() => {
+    const t = store.theme();
+    if (!t) return;
+    const key = `${t.active ?? ""}\0${t.appearance ?? ""}\0${t.preference ?? ""}`;
+    if (prevThemeKeyForOverride !== undefined && prevThemeKeyForOverride !== key) {
+      setAppearanceOverride(null);
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.removeItem(APPEARANCE_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage access failures
+      }
+    }
+    prevThemeKeyForOverride = key;
+  });
   const [mainPanelTriggerEl, setMainPanelTriggerEl] = createSignal<HTMLElement | null>(null);
   const [selectedScope, setSelectedScope] = createSignal<ModelTargetScope>("global");
 
@@ -187,7 +288,8 @@ export function App(props: AppProps) {
   let inspectorToggleRef: HTMLButtonElement | undefined;
   let sessionTitleBtnRef: HTMLButtonElement | undefined;
   let renameInputRef: HTMLInputElement | undefined;
-  let sidebarApi: { focusFirst: () => void; openArchived: () => void } | undefined;
+  let sidebarApi: { focusFirst: () => void; openArchived: () => void; clearFilter?: () => void } | undefined;
+  let settingsApi: { discardDrafts: () => void; pendingCount: () => number } | undefined;
   let statusTriggers: { openModel: () => void; openPermission: () => void } | undefined;
   let composerApi:
     | {
@@ -271,8 +373,18 @@ export function App(props: AppProps) {
     }
   });
 
-  const effectiveAppearance = createMemo<"dark" | "light">(() => {
+  const resolvedAppearanceOverride = createMemo<"dark" | "light" | null>(() => {
     const manual = appearanceOverride();
+    if (manual) return manual;
+    const t = store.theme();
+    if (systemPrefersLight() && (!t || t.preference === "auto")) {
+      return "light";
+    }
+    return null;
+  });
+
+  const effectiveAppearance = createMemo<"dark" | "light">(() => {
+    const manual = resolvedAppearanceOverride();
     if (manual) return manual;
     const t = store.theme();
     if (t) return resolveThemeAppearance(t);
@@ -286,6 +398,13 @@ export function App(props: AppProps) {
   const toggleAppearance = () => {
     const next = effectiveAppearance() === "dark" ? "light" : "dark";
     const baseRev = store.theme()?.revision ?? 0;
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(APPEARANCE_STORAGE_KEY, next);
+      }
+    } catch {
+      // Ignore storage access failures
+    }
     batch(() => {
       setAppearanceOverrideRev((prev) => Math.max(prev, baseRev) + 1);
       setAppearanceOverride(next);
@@ -294,12 +413,21 @@ export function App(props: AppProps) {
 
   const effectivePanelTheme = createMemo(() => {
     const base = store.theme();
-    const manual = appearanceOverride();
-    if (!manual) return base;
-    const rev = Math.max(base?.revision ?? 0, appearanceOverrideRev());
+    const eff = effectiveAppearance();
+    const baseApp = base ? resolveThemeAppearance(base) : "dark";
+    const manual = resolvedAppearanceOverride();
+    if (!manual && eff === baseApp) return base;
+    const rev = Math.max(base?.revision ?? 0, appearanceOverrideRev(), systemPrefersLight() ? 1 : 0);
+    const styles =
+      eff === baseApp && base?.styles
+        ? base.styles
+        : eff === "light"
+          ? LIGHT_PANEL_FALLBACK_STYLES
+          : DARK_PANEL_FALLBACK_STYLES;
     return {
-      ...(base ?? { styles: {} }),
-      appearance: manual,
+      ...(base ?? {}),
+      styles,
+      appearance: eff,
       revision: rev,
     };
   });
@@ -337,6 +465,54 @@ export function App(props: AppProps) {
     if (approvalDockLayerRef) approvalDockLayerRef.inert = drawerCoveringElevated();
   });
 
+  const syncHistoryForView = (view: StudioView, mode: "push" | "replace" = "push") => {
+    if (typeof window === "undefined" || typeof window.history === "undefined") return;
+    if (readViewFromLocation() === view) return;
+    const baseUrl = `${window.location.pathname}${window.location.search}`;
+    const targetUrl = view === "thread" ? baseUrl : `${baseUrl}#/${view}`;
+    try {
+      if (mode === "replace") {
+        window.history.replaceState({ mareView: view }, "", targetUrl);
+      } else {
+        window.history.pushState({ mareView: view }, "", targetUrl);
+      }
+    } catch {
+      // Ignore history restrictions in sandboxed environments
+    }
+  };
+
+  const commitViewChange = (
+    next: StudioView,
+    after?: () => void,
+    historyMode: "push" | "replace" = "push",
+  ) => {
+    setActiveView(next);
+    if (next !== "settings") {
+      setSettingsPendingEdits(0);
+    }
+    syncHistoryForView(next, historyMode);
+    after?.();
+  };
+
+  const requestViewChange = (
+    next: StudioView,
+    after?: () => void,
+    opts?: { historyMode?: "push" | "replace"; onCancel?: () => void },
+  ) => {
+    if (activeView() === "settings" && next !== "settings" && settingsPendingEdits() > 0) {
+      setPendingViewExit({
+        execute: () => {
+          settingsApi?.discardDrafts();
+          setSettingsPendingEdits(0);
+          commitViewChange(next, after, opts?.historyMode);
+        },
+        cancel: opts?.onCancel,
+      });
+      return;
+    }
+    commitViewChange(next, after, opts?.historyMode);
+  };
+
   const closeSidebarIfNarrow = () => {
     if (isNarrowViewport()) {
       setSidebarOpen(false);
@@ -344,19 +520,25 @@ export function App(props: AppProps) {
     }
   };
 
+  const closeInspector = () => {
+    setInspectorOpen(false);
+    queueMicrotask(() => inspectorToggleRef?.focus());
+  };
+
   const closeInspectorIfNarrow = () => {
     if (isNarrowViewport()) {
-      setInspectorOpen(false);
-      queueMicrotask(() => inspectorToggleRef?.focus());
+      closeInspector();
     }
   };
 
   const toggleSidebar = () => {
     const next = !sidebarOpen();
     setSidebarOpen(next);
-    if (next && narrowViewport()) {
+    if (next && (narrowViewport() || isCompactViewport())) {
       setInspectorOpen(false);
-      queueMicrotask(() => sidebarApi?.focusFirst());
+      if (narrowViewport()) {
+        queueMicrotask(() => sidebarApi?.focusFirst());
+      }
     } else if (!next && narrowViewport()) {
       queueMicrotask(() => sidebarToggleRef?.focus());
     }
@@ -365,7 +547,7 @@ export function App(props: AppProps) {
   const toggleInspector = () => {
     setInspectorOpen((v) => {
       const next = !v;
-      if (next && narrowViewport()) setSidebarOpen(false);
+      if (next && (narrowViewport() || isCompactViewport())) setSidebarOpen(false);
       return next;
     });
   };
@@ -373,25 +555,25 @@ export function App(props: AppProps) {
   const openInspectorTab = (tab: InspectorTab) => {
     setInspectorTab(tab);
     setInspectorOpen(true);
-    if (narrowViewport()) setSidebarOpen(false);
+    if (narrowViewport() || isCompactViewport()) setSidebarOpen(false);
   };
 
   const navigateView = (view: StudioView) => {
-    setActiveView(view);
-    closeSidebarIfNarrow();
+    requestViewChange(view, () => closeSidebarIfNarrow());
   };
 
   let pendingPeekTarget: { sessionId: string; subagentId: string } | null = null;
   const peekSubagent = (subagentId: string, parentSessionId?: string) => {
-    setActiveView("thread");
-    openInspectorTab("tasks");
-    if (parentSessionId && parentSessionId !== store.activeSession()?.session_id) {
-      pendingPeekTarget = { sessionId: parentSessionId, subagentId };
-      setFocusedSubagentId(null);
-      return;
-    }
-    pendingPeekTarget = null;
-    setFocusedSubagentId(subagentId);
+    requestViewChange("thread", () => {
+      openInspectorTab("tasks");
+      if (parentSessionId && parentSessionId !== store.activeSession()?.session_id) {
+        pendingPeekTarget = { sessionId: parentSessionId, subagentId };
+        setFocusedSubagentId(null);
+        return;
+      }
+      pendingPeekTarget = null;
+      setFocusedSubagentId(subagentId);
+    });
   };
 
   let prevActiveSessionId: string | undefined;
@@ -421,11 +603,12 @@ export function App(props: AppProps) {
   );
 
   const openInspectorChanges = (filePath?: string) => {
-    setActiveView("thread");
-    openInspectorTab("changes");
-    if (filePath) {
-      setFocusedInspectPath((prev) => ({ path: filePath, seq: (prev?.seq ?? 0) + 1 }));
-    }
+    requestViewChange("thread", () => {
+      openInspectorTab("changes");
+      if (filePath) {
+        setFocusedInspectPath((prev) => ({ path: filePath, seq: (prev?.seq ?? 0) + 1 }));
+      }
+    });
   };
 
   const workspaceFilesFromTimeline = createMemo<string[]>(() => {
@@ -470,7 +653,10 @@ export function App(props: AppProps) {
 
   const stepEffort = (delta: -1 | 1) => {
     const efforts = store.currentModel()?.efforts ?? [];
-    if (efforts.length === 0) return;
+    if (efforts.length === 0) {
+      store.notify("Current model does not support reasoning effort levels.", "info");
+      return;
+    }
     const cur = store.currentEffort();
     const idx = cur ? efforts.indexOf(cur) : 0;
     const nextIdx = Math.max(0, Math.min(efforts.length - 1, idx + delta));
@@ -490,8 +676,7 @@ export function App(props: AppProps) {
         title: "New session",
         shortcut: "Ctrl+Shift+O",
         run: () => {
-          setActiveView("thread");
-          void store.createSession();
+          requestViewChange("thread", () => void store.createSession());
         },
       },
       {
@@ -559,20 +744,24 @@ export function App(props: AppProps) {
         shortcut: "Alt+M",
         run: () => cycleModel(),
       },
-      {
-        id: "action:effort-up",
-        category: "Action",
-        title: "Raise reasoning effort",
-        shortcut: "Alt+.",
-        run: () => stepEffort(1),
-      },
-      {
-        id: "action:effort-down",
-        category: "Action",
-        title: "Lower reasoning effort",
-        shortcut: "Alt+,",
-        run: () => stepEffort(-1),
-      },
+      ...((store.currentModel()?.efforts?.length ?? 0) > 0
+        ? [
+            {
+              id: "action:effort-up",
+              category: "Action" as const,
+              title: "Raise reasoning effort",
+              shortcut: "Alt+.",
+              run: () => stepEffort(1),
+            },
+            {
+              id: "action:effort-down",
+              category: "Action" as const,
+              title: "Lower reasoning effort",
+              shortcut: "Alt+,",
+              run: () => stepEffort(-1),
+            },
+          ]
+        : []),
       {
         id: "action:permission-picker",
         category: "Action",
@@ -609,8 +798,7 @@ export function App(props: AppProps) {
         category: "Action",
         title: "Focus message input",
         run: () => {
-          setActiveView("thread");
-          queueMicrotask(() => composerApi?.focus());
+          requestViewChange("thread", () => queueMicrotask(() => composerApi?.focus()));
         },
       },
     ];
@@ -624,6 +812,7 @@ export function App(props: AppProps) {
       });
     }
     for (const cmd of store.commands()) {
+      if (!isWebAvailableCommand(cmd)) continue;
       items.push({
         id: `cmd:${cmd.name}`,
         category: "Command",
@@ -712,7 +901,9 @@ export function App(props: AppProps) {
   onMount(() => {
     store.start();
     const syncNarrow = () => {
-      setIsNarrowViewport(typeof window !== "undefined" && window.innerWidth <= 760);
+      if (typeof window === "undefined") return;
+      setIsNarrowViewport(window.innerWidth <= 760);
+      setIsCompactViewport(window.innerWidth <= 1024);
     };
     const syncViewportNow = () => {
       syncNarrow();
@@ -721,6 +912,9 @@ export function App(props: AppProps) {
       }
     };
     syncViewportNow();
+    if (isCompactViewport() && sidebarOpen() && inspectorOpen()) {
+      setInspectorOpen(false);
+    }
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleViewportSync = () => {
       if (resizeTimer) clearTimeout(resizeTimer);
@@ -728,7 +922,9 @@ export function App(props: AppProps) {
     };
     const onWindowResize = () => {
       const nowNarrow = window.innerWidth <= 760;
+      const nowCompact = window.innerWidth <= 1024;
       const wasNarrow = narrowViewport();
+      const wasCompact = isCompactViewport();
       if (nowNarrow !== wasNarrow) {
         setNarrowViewport(nowNarrow);
         if (nowNarrow) {
@@ -736,7 +932,29 @@ export function App(props: AppProps) {
           setInspectorOpen(false);
         }
       }
+      if (nowCompact !== wasCompact) {
+        setIsCompactViewport(nowCompact);
+        if (nowCompact && sidebarOpen() && inspectorOpen()) {
+          setInspectorOpen(false);
+        }
+      }
       scheduleViewportSync();
+    };
+    const colorSchemeMq =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: light)")
+        : null;
+    const onColorSchemeChange = (ev: MediaQueryListEvent) => {
+      setSystemPrefersLight(ev.matches);
+    };
+    colorSchemeMq?.addEventListener?.("change", onColorSchemeChange);
+    const onLocationRouteChange = () => {
+      const nextView = readViewFromLocation();
+      if (nextView === activeView()) return;
+      requestViewChange(nextView, undefined, {
+        historyMode: "replace",
+        onCancel: () => syncHistoryForView("settings", "push"),
+      });
     };
     const observer =
       typeof ResizeObserver !== "undefined" && mainColRef
@@ -815,8 +1033,10 @@ export function App(props: AppProps) {
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && lower === "o") {
         if (hasModal) return;
         e.preventDefault();
-        setActiveView("thread");
-        void store.createSession();
+        requestViewChange("thread", () => {
+          sidebarApi?.clearFilter?.();
+          void store.createSession();
+        });
         return;
       }
       if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && lower === "o") {
@@ -851,9 +1071,13 @@ export function App(props: AppProps) {
       if (e.key === "Escape" && !hasModal) {
         const activeTarget =
           target ?? (document.activeElement instanceof Element ? document.activeElement : null);
-        if (inspectorOpen() && isNarrowViewport() && !activeTarget?.closest(".approval-dock")) {
+        if (
+          inspectorOpen() &&
+          (isNarrowViewport() || Boolean(activeTarget?.closest("#workbench-inspector"))) &&
+          !activeTarget?.closest(".approval-dock")
+        ) {
           e.preventDefault();
-          closeInspectorIfNarrow();
+          closeInspector();
           return;
         }
         if (sidebarOpen() && isNarrowViewport() && !activeTarget?.closest(".approval-dock")) {
@@ -863,8 +1087,7 @@ export function App(props: AppProps) {
         }
         if (activeView() !== "thread" && !activeTarget?.closest(".approval-dock")) {
           e.preventDefault();
-          setActiveView("thread");
-          queueMicrotask(() => focusComposerOrView());
+          requestViewChange("thread", () => queueMicrotask(() => focusComposerOrView()));
           return;
         }
         if (!hasApproval) {
@@ -904,14 +1127,19 @@ export function App(props: AppProps) {
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     window.addEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("popstate", onLocationRouteChange);
+    window.addEventListener("hashchange", onLocationRouteChange);
     document.addEventListener("visibilitychange", onVisibility);
     onCleanup(() => {
       if (resizeTimer) clearTimeout(resizeTimer);
       observer?.disconnect();
+      colorSchemeMq?.removeEventListener?.("change", onColorSchemeChange);
       window.removeEventListener("resize", onWindowResize);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("keydown", onGlobalKeyDown);
+      window.removeEventListener("popstate", onLocationRouteChange);
+      window.removeEventListener("hashchange", onLocationRouteChange);
       document.removeEventListener("visibilitychange", onVisibility);
       if (!props.store) store.stop();
     });
@@ -1057,7 +1285,7 @@ export function App(props: AppProps) {
   const overlayActive = () => Boolean(store.overlay()?.open && store.overlay()?.node != null);
 
   return (
-    <MareThemeProvider theme={store.theme()} appearanceOverride={appearanceOverride()}>
+    <MareThemeProvider theme={store.theme()} appearanceOverride={resolvedAppearanceOverride()}>
       <div
         class="app-layout"
         data-component="mare-app"
@@ -1069,6 +1297,9 @@ export function App(props: AppProps) {
       >
         <a href="#main-timeline" class="skip-link">
           Skip to conversation
+        </a>
+        <a href="#composer-input" class="skip-link">
+          Skip to message input
         </a>
         <Show when={sidebarOpen() && isNarrowViewport()}>
           <div
@@ -1105,23 +1336,26 @@ export function App(props: AppProps) {
           loadingMore={store.loadingMoreSessions()}
           creatingSession={store.creatingSession()}
           onSelect={(sid) => {
-            pendingPeekTarget = null;
-            setActiveView("thread");
-            void store.switchSession(sid);
-            closeSidebarIfNarrow();
+            requestViewChange("thread", () => {
+              pendingPeekTarget = null;
+              void store.switchSession(sid);
+              closeSidebarIfNarrow();
+            });
           }}
           onPeekSubagent={peekSubagent}
           onCreate={() => {
-            pendingPeekTarget = null;
-            setActiveView("thread");
-            void store.createSession();
-            closeSidebarIfNarrow();
+            requestViewChange("thread", () => {
+              pendingPeekTarget = null;
+              void store.createSession();
+              closeSidebarIfNarrow();
+            });
           }}
           onFork={(sid) => {
-            pendingPeekTarget = null;
-            setActiveView("thread");
-            void store.forkSession(sid);
-            closeSidebarIfNarrow();
+            requestViewChange("thread", () => {
+              pendingPeekTarget = null;
+              void store.forkSession(sid);
+              closeSidebarIfNarrow();
+            });
           }}
           onArchive={(sid) => void store.archiveSession(sid)}
           onUnarchive={(sid) => void store.unarchiveSession(sid)}
@@ -1308,7 +1542,7 @@ export function App(props: AppProps) {
                   <div>
                     <strong>Not authenticated.</strong>{" "}
                     <Show
-                      when={protoVer()?.startsWith("3.1")}
+                      when={isProtocolAtLeast(protoVer(), 3, 1)}
                       fallback={
                         <Show
                           when={protoVer() === "3.0"}
@@ -1356,7 +1590,7 @@ export function App(props: AppProps) {
                   <div>
                     Connection lost ({store.connectionDetail() || "retrying automatically"}).{" "}
                     <Show
-                      when={protoVer()?.startsWith("3.1")}
+                      when={isProtocolAtLeast(protoVer(), 3, 1)}
                       fallback={
                         <Show
                           when={protoVer() === "3.0"}
@@ -1409,18 +1643,26 @@ export function App(props: AppProps) {
                     <Show when={activeView() === "plugins"}>
                       <PluginsView
                         store={store}
-                        onBack={() => setActiveView("thread")}
+                        onBack={() => requestViewChange("thread")}
                         onOpenSlashPlugins={() => {
-                          setActiveView("thread");
-                          void store.sendPrompt("/plugins", "prompt");
+                          requestViewChange("thread", () => {
+                            void store.sendPrompt("/plugins", "prompt");
+                          });
                         }}
                       />
                     </Show>
                     <Show when={activeView() === "mcp"}>
-                      <McpView store={store} onBack={() => setActiveView("thread")} />
+                      <McpView store={store} onBack={() => requestViewChange("thread")} />
                     </Show>
                     <Show when={activeView() === "settings"}>
-                      <SettingsView store={store} onBack={() => setActiveView("thread")} />
+                      <SettingsView
+                        store={store}
+                        onBack={() => requestViewChange("thread")}
+                        onPendingEditsChange={setSettingsPendingEdits}
+                        onRegisterApi={(api) => {
+                          settingsApi = api;
+                        }}
+                      />
                     </Show>
                   </div>
                 }
@@ -1435,6 +1677,7 @@ export function App(props: AppProps) {
                       <Timeline
                         entries={store.timeline()}
                         loading={store.sessionLoading()}
+                        busy={store.busy()}
                         workspaceCwd={store.activeSession()?.cwd}
                         widthCols={store.viewport().width}
                         presentations={store.markdownPresentations()}
@@ -1443,6 +1686,7 @@ export function App(props: AppProps) {
                           const sid = store.activeSession()?.session_id;
                           if (sid) void store.forkSession(sid, itemId);
                         }}
+                        onRetryTurn={() => void store.sendPrompt("/retry", "prompt")}
                         onInspectChanges={openInspectorChanges}
                         subagents={store.subagents()}
                         onPeekSubagent={peekSubagent}
@@ -1559,11 +1803,8 @@ export function App(props: AppProps) {
                   />
                   <Composer
                     sessionId={store.activeSession()?.session_id}
-                    disabled={
-                      store.connectionState() !== "connected" ||
-                      !store.activeSession() ||
-                      store.sessionLoading()
-                    }
+                    disabled={store.connectionState() !== "connected" || store.creatingSession()}
+                    canSubmit={Boolean(store.activeSession()) && !store.sessionLoading()}
                     busy={store.busy()}
                     queue={store.queue()}
                     commands={store.commands()}
@@ -1630,7 +1871,7 @@ export function App(props: AppProps) {
               open={inspectorOpen()}
               activeTab={inspectorTab()}
               onTabChange={setInspectorTab}
-              onClose={closeInspectorIfNarrow}
+              onClose={closeInspector}
               focusFilePath={focusedInspectPath()}
               focusedSubagentId={focusedSubagentId()}
               onFocusSubagent={setFocusedSubagentId}
@@ -1758,6 +1999,11 @@ export function App(props: AppProps) {
                 onFocusOut={() => store.resumeToast(t.id)}
               >
                 <span class="toast-text"><BidiText text={t.text} /></span>
+                <Show when={(t.count ?? 1) > 1}>
+                  <span class="toast-count-badge" aria-label={`Repeated ${t.count} times`}>
+                    ×{t.count}
+                  </span>
+                </Show>
                 <button
                   type="button"
                   class="btn btn-ghost btn-sm btn-icon-sm toast-dismiss"
@@ -1779,7 +2025,56 @@ export function App(props: AppProps) {
               </div>
             )}
           </For>
+          <Show when={store.toastOverflowCount() > 0}>
+            <div class="toast-overflow-note" role="status">
+              +{store.toastOverflowCount()} more queued
+            </div>
+          </Show>
         </div>
+        <AppDialog
+          open={Boolean(pendingViewExit())}
+          onOpenChange={(open) => {
+            if (!open) {
+              const p = pendingViewExit();
+              setPendingViewExit(null);
+              p?.cancel?.();
+            }
+          }}
+          role="alertdialog"
+          dataComponent="unsaved-settings-dialog"
+        >
+          <AppDialogHeader>
+            <AppDialogTitle>Discard unsaved settings overrides?</AppDialogTitle>
+            <AppDialogDescription>
+              You have {settingsPendingEdits()} unapplied runtime{" "}
+              {settingsPendingEdits() === 1 ? "override" : "overrides"} in Settings. Leaving this view will discard those edits.
+            </AppDialogDescription>
+          </AppDialogHeader>
+          <AppDialogFooter>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                const p = pendingViewExit();
+                setPendingViewExit(null);
+                p?.cancel?.();
+              }}
+            >
+              Keep editing
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => {
+                const p = pendingViewExit();
+                setPendingViewExit(null);
+                p?.execute();
+              }}
+            >
+              Discard changes
+            </Button>
+          </AppDialogFooter>
+        </AppDialog>
         <CommandPalette
           open={paletteOpen()}
           onClose={() => setPaletteOpen(false)}

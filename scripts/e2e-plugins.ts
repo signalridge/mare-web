@@ -1001,7 +1001,7 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
 
 async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType<typeof startMareWebHarness>>, pageErrors: string[]) {
   console.log("[e2e:plugins] A. capturing premium-after-{dark,light}-{desktop,mobile}.png...");
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => pageErrors.push(e.message));
 
@@ -1104,7 +1104,7 @@ async function runPluginScenario(
   scenario: PluginScenario,
   pageErrors: string[],
 ) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => pageErrors.push(`[${scenario.plugin}] ${e.message}`));
 

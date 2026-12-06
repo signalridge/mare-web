@@ -32,6 +32,13 @@ export function AppDialog(props: AppDialogProps) {
 
   const tryRestoreFocus = (target: HTMLElement | null) => {
     if (typeof document === "undefined" || props.open) return;
+    if (
+      document.querySelector(
+        '[role="dialog"][aria-modal="true"]:not([data-closed]), [role="alertdialog"][aria-modal="true"]:not([data-closed])',
+      )
+    ) {
+      return;
+    }
     const cur = document.activeElement;
     if (isUsableFocusElement(cur) && !cur.closest('[role="dialog"], [role="alertdialog"]')) {
       return;

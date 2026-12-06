@@ -293,3 +293,28 @@
 .mare-checklist-row.active .mare-checklist-glyph {
   color: var(--mare-MareWarning-fg, var(--warning));
 }
+
+.diff-header-path {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-header-meta {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+mark.search-highlight {
+  background: color-mix(in srgb, var(--warning, #fbbf24) 36%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+mark.search-highlight.search-highlight-current {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 44%, transparent);
+  outline: 1.5px solid var(--accent, #3b82f6);
+}

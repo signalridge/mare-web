@@ -1,6 +1,8 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-export { countDiffLines } from "@mare-web/node-renderer";
+import { stripBidiControls } from "@mare-web/node-renderer";
+import type { CommandInfo } from "../rpc/types";
+export { applyUnifiedPatch, countDiffLines } from "@mare-web/node-renderer";
 
 /** Merge conditional Tailwind class names following the shadcn/solid convention. */
 export function cn(...inputs: ClassValue[]): string {
@@ -172,4 +174,47 @@ export function focusElementSafely(el: unknown, opts?: FocusOptions): boolean {
   if (!isUsableFocusElement(el)) return false;
   el.focus(opts);
   return typeof document === "undefined" ? true : document.activeElement === el;
+}
+
+/**
+ * Strip `workspaceCwd` prefix from `rawPath` when `rawPath` lies inside `workspaceCwd`,
+ * returning a clean workspace-relative path for compact UI display.
+ */
+export function formatWorkspaceRelativePath(rawPath: string, workspaceCwd?: string): string {
+  const cleanPath = stripBidiControls(rawPath);
+  if (!workspaceCwd) return cleanPath;
+  const cleanCwd = stripBidiControls(workspaceCwd).replace(/[\\/]+$/, "");
+  if (!cleanCwd) return cleanPath;
+  if (cleanPath === cleanCwd) return ".";
+  const normPath = cleanPath.replace(/\\/g, "/");
+  const normCwd = cleanCwd.replace(/\\/g, "/");
+  if (normPath === normCwd) return ".";
+  if (normPath.startsWith(`${normCwd}/`)) {
+    return cleanPath.slice(cleanCwd.length + 1) || ".";
+  }
+  return cleanPath;
+}
+
+/** Semantic major/minor comparison for RPC protocol versions (e.g. `"3.2"` >= `3.1`). */
+export function isProtocolAtLeast(
+  version: string | null | undefined,
+  minMajor: number,
+  minMinor: number,
+): boolean {
+  if (!version) return false;
+  const m = /^(\d+)\.(\d+)/.exec(version.trim());
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
+
+/** Return true when a host command is executable in the Web UI (excludes TUI-only & local-only commands). */
+export function isWebAvailableCommand(
+  cmd: Pick<CommandInfo, "local_only" | "availability">,
+): boolean {
+  if (cmd.local_only) return false;
+  if (cmd.availability === "tui") return false;
+  if (Array.isArray(cmd.availability) && cmd.availability.includes("tui")) return false;
+  return true;
 }

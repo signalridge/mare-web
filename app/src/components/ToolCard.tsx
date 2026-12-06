@@ -17,7 +17,7 @@ import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer"
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
-import { resolveToolPresenter } from "./tool-registry";
+import { getToolPath, resolveToolPresenter } from "./tool-registry";
 import { Button } from "./ui/button";
 import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
 
@@ -44,8 +44,38 @@ function ToolTypeIcon(props: { name: string }) {
   return <Wrench size={13} class="text-dim-foreground shrink-0" aria-hidden="true" />;
 }
 
+export function toolMatchesSearchQuery(
+  tool: ToolCallView,
+  rawQuery: string | undefined,
+  workspaceCwd?: string,
+): boolean {
+  const q = rawQuery?.trim().toLowerCase() ?? "";
+  if (!q) return false;
+  const summary = resolveToolPresenter(tool.name).summarize(tool, workspaceCwd).toLowerCase();
+  if (summary.includes(q) || tool.name.toLowerCase().includes(q)) return true;
+  if (tool.argumentsText.toLowerCase().includes(q)) return true;
+  if ((tool.resultText ?? tool.output ?? "").toLowerCase().includes(q)) return true;
+  if (tool.arguments) {
+    try {
+      if (JSON.stringify(tool.arguments).toLowerCase().includes(q)) return true;
+    } catch {
+      // Ignore unserializable args
+    }
+  }
+  if (tool.details) {
+    try {
+      if (JSON.stringify(tool.details).toLowerCase().includes(q)) return true;
+    } catch {
+      // Ignore unserializable details
+    }
+  }
+  return false;
+}
+
 export function ToolCard(props: {
   tool: ToolCallView;
+  workspaceCwd?: string;
+  searchQuery?: string;
   expandSignal?: { seq: number; expanded: boolean };
   defaultExpanded?: boolean;
 }) {
@@ -53,6 +83,7 @@ export function ToolCard(props: {
   const [open, setOpen] = createSignal(
     Boolean(props.defaultExpanded) || props.tool.status === "error" || props.tool.status === "denied",
   );
+  let autoExpandedBySearch = false;
   const diffProps = createMemo(() => (open() ? (presenter().extractDiff?.(props.tool) ?? null) : null));
   const [showFullOutput, setShowFullOutput] = createSignal(false);
   const [showRaw, setShowRaw] = createSignal(false);
@@ -60,9 +91,32 @@ export function ToolCard(props: {
   createEffect(() => {
     const sig = props.expandSignal;
     if (sig && sig.seq > 0) {
+      autoExpandedBySearch = false;
       setOpen(sig.expanded);
     }
   });
+
+  const searchMatched = createMemo(() => {
+    const q = props.searchQuery?.trim();
+    if (!q) return false;
+    return toolMatchesSearchQuery(props.tool, q, props.workspaceCwd);
+  });
+
+  createEffect(() => {
+    const matched = searchMatched();
+    if (matched && !open()) {
+      autoExpandedBySearch = true;
+      setOpen(true);
+    } else if (!matched && autoExpandedBySearch) {
+      autoExpandedBySearch = false;
+      setOpen(false);
+    }
+  });
+
+  const handleOpenChange = (next: boolean) => {
+    autoExpandedBySearch = false;
+    setOpen(next);
+  };
 
   const rawBodyText = createMemo(() => (open() ? (props.tool.resultText ?? props.tool.output ?? "") : ""));
   const isTruncatedOutput = createMemo(
@@ -99,13 +153,20 @@ export function ToolCard(props: {
         Boolean(props.tool.images && props.tool.images.length > 0)),
   );
   const customBody = createMemo(() =>
-    open() && !showRaw() && presenter().renderBody ? presenter().renderBody!(props.tool) ?? null : null,
+    open() && !showRaw() && presenter().renderBody
+      ? presenter().renderBody!(props.tool, props.workspaceCwd) ?? null
+      : null,
   );
+  const summaryText = createMemo(() => presenter().summarize(props.tool, props.workspaceCwd));
+  const rawPathTooltip = createMemo(() => {
+    const p = getToolPath(props.tool);
+    return p ? stripBidiControls(p) : undefined;
+  });
 
   return (
     <AppCollapsible
       open={open()}
-      onOpenChange={setOpen}
+      onOpenChange={handleOpenChange}
       variant="tool"
       dataComponent="tool-card"
     >
@@ -113,7 +174,9 @@ export function ToolCard(props: {
         <span class="collapsible-trigger-left">
           <span class={`status-dot dot-${props.tool.status}`} aria-hidden="true" />
           <ToolTypeIcon name={props.tool.name} />
-          <span class="collapsible-title"><BidiLabel text={presenter().summarize(props.tool)} /></span>
+          <span class="collapsible-title" title={rawPathTooltip()}>
+            <BidiLabel text={summaryText()} />
+          </span>
         </span>
         <span class="inline-flex items-center gap-1.5 text-[13px] text-dim-foreground tabular-nums shrink-0">
           <span>

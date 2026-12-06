@@ -680,6 +680,7 @@ export function StatusBar(props: StatusBarProps) {
                 onClick={async () => {
                   setPermOpen(false);
                   permTriggerRef?.focus();
+                  await Promise.resolve();
                   try {
                     await props.onSelectPermission(opt.name);
                   } catch {

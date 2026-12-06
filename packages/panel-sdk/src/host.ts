@@ -62,6 +62,7 @@ const CANONICAL_SEQ_RE = /^(?:0|[1-9]\d*)$/;
 export interface PanelHostBridgeOptions {
   container?: HTMLElement | null;
   iframe?: HTMLIFrameElement;
+  iframeTitle?: string;
   entryUrl: string;
   exactParentOrigin: string;
   binding: PanelBinding;
@@ -162,6 +163,13 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   iframe.setAttribute("sandbox", "allow-scripts");
   iframe.setAttribute("referrerpolicy", "no-referrer");
   iframe.referrerPolicy = "no-referrer";
+  const resolvedTitle =
+    typeof options.iframeTitle === "string" && options.iframeTitle.trim()
+      ? options.iframeTitle.trim()
+      : `${binding.plugin}/${binding.panel_id}`;
+  if (!iframe.getAttribute("title") || (typeof options.iframeTitle === "string" && options.iframeTitle.trim())) {
+    iframe.setAttribute("title", resolvedTitle);
+  }
 
   let state: PanelHostState = "handshaking";
   let nonce: string | null = generatePanelNonce(win.crypto);

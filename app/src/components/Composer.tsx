@@ -11,7 +11,7 @@ import {
 } from "lucide-solid";
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
-import { focusElementSafely, isComposingKeyEvent } from "../lib/utils";
+import { focusElementSafely, isComposingKeyEvent, isWebAvailableCommand } from "../lib/utils";
 import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
 import type { SessionComposerDraft } from "../state/composerDrafts";
 import type { ComposerAttachment } from "../state/store";
@@ -24,6 +24,7 @@ export interface ComposerToolbarControls {
 export interface ComposerProps {
   sessionId?: string;
   disabled: boolean;
+  canSubmit?: boolean;
   busy: boolean;
   queue: QueuedInput[];
   commands: CommandInfo[];
@@ -203,6 +204,7 @@ export function Composer(props: ComposerProps) {
     setRemoteFiles([]);
     if (prevSessionId && prevSessionId !== nextSid) {
       persistCurrentDraft(prevSessionId);
+      setQueuedSubmitBeforeReady(null);
     }
     if (nextSid && prevSessionId !== nextSid) {
       sessionGeneration += 1;
@@ -213,8 +215,10 @@ export function Composer(props: ComposerProps) {
         untrack(() => props.getSessionDraft?.(nextSid)) ??
         localDrafts.get(nextSid) ??
         null;
-      const nextText = saved?.text ?? "";
-      const nextAtts = saved?.attachments ? [...saved.attachments] : [];
+      const preTypedText = !prevSessionId ? untrack(text) : "";
+      const preTypedAtts = !prevSessionId ? untrack(attachments) : [];
+      const nextText = saved?.text ? saved.text : preTypedText;
+      const nextAtts = saved?.attachments?.length ? [...saved.attachments] : [...preTypedAtts];
       const nextHist = saved?.history ? [...saved.history] : [];
       setHistory(nextHist);
       setText(nextText);
@@ -260,9 +264,18 @@ export function Composer(props: ComposerProps) {
   const matchingCommands = createMemo(() => {
     const prefix = slashPrefix();
     if (prefix === null || slashDismissed()) return [];
-    return props.commands
-      .filter((c) => c.name.toLowerCase().includes(prefix))
-      .slice(0, 12);
+    const matches = props.commands
+      .filter((c) => isWebAvailableCommand(c) && c.name.toLowerCase().includes(prefix));
+    if (!prefix) return matches.slice(0, 12);
+    return matches
+      .map((cmd, idx) => {
+        const lower = cmd.name.toLowerCase();
+        const rank = lower === prefix ? 0 : lower.startsWith(prefix) ? 1 : 2;
+        return { cmd, rank, idx };
+      })
+      .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx))
+      .slice(0, 12)
+      .map((entry) => entry.cmd);
   });
 
   const activeMention = createMemo(() => {
@@ -480,29 +493,20 @@ export function Composer(props: ComposerProps) {
     queueMicrotask(() => focusElementSafely(textareaRef));
   };
 
-  const submit = async (mode: "prompt" | "steer") => {
-    const val = text().trim();
-    const currentAttachments = attachments();
-    if ((!val && currentAttachments.length === 0) || props.disabled || sending()) return;
-    const gen = sessionGeneration;
-    const targetSid = props.sessionId;
+  const [queuedSubmitBeforeReady, setQueuedSubmitBeforeReady] = createSignal<{
+    val: string;
+    mode: "prompt" | "steer";
+    attachments: ComposerAttachment[];
+  } | null>(null);
+
+  const dispatchSend = async (
+    val: string,
+    mode: "prompt" | "steer",
+    currentAttachments: ComposerAttachment[],
+    gen: number,
+    targetSid: string | undefined,
+  ) => {
     setSending(true);
-    if (val) {
-      setHistory((prev) => (prev[0] === val ? prev : [val, ...prev.slice(0, 49)]));
-    }
-    setHistoryCursor(-1);
-    setDraftBeforeHistory("");
-    setText("");
-    props.onDraftChange?.("");
-    setCaretPos(0);
-    setAttachments([]);
-    persistCurrentDraft(targetSid);
-    setSlashDismissed(false);
-    setMentionDismissed(false);
-    queueMicrotask(() => {
-      autoResize();
-      focusElementSafely(textareaRef);
-    });
     try {
       if (currentAttachments.length > 0) {
         await props.onSend(val, mode, currentAttachments);
@@ -528,6 +532,61 @@ export function Composer(props: ComposerProps) {
         });
       }
     }
+  };
+
+  createEffect(() => {
+    const queued = queuedSubmitBeforeReady();
+    if (!queued) return;
+    if (props.disabled) {
+      setQueuedSubmitBeforeReady(null);
+      if (!text()) {
+        setText(queued.val);
+        props.onDraftChange?.(queued.val);
+        setCaretPos(queued.val.length);
+        setAttachments(queued.attachments);
+        queueMicrotask(autoResize);
+      }
+      return;
+    }
+    if (props.canSubmit !== false && !sending()) {
+      setQueuedSubmitBeforeReady(null);
+      void dispatchSend(
+        queued.val,
+        queued.mode,
+        queued.attachments,
+        sessionGeneration,
+        props.sessionId,
+      );
+    }
+  });
+
+  const submit = async (mode: "prompt" | "steer") => {
+    const val = text().trim();
+    const currentAttachments = attachments();
+    if ((!val && currentAttachments.length === 0) || props.disabled || sending()) return;
+    const gen = sessionGeneration;
+    const targetSid = props.sessionId;
+    if (val) {
+      setHistory((prev) => (prev[0] === val ? prev : [val, ...prev.slice(0, 49)]));
+    }
+    setHistoryCursor(-1);
+    setDraftBeforeHistory("");
+    setText("");
+    props.onDraftChange?.("");
+    setCaretPos(0);
+    setAttachments([]);
+    persistCurrentDraft(targetSid);
+    setSlashDismissed(false);
+    setMentionDismissed(false);
+    queueMicrotask(() => {
+      autoResize();
+      focusElementSafely(textareaRef);
+    });
+    if (props.canSubmit === false) {
+      setQueuedSubmitBeforeReady({ val, mode, attachments: currentAttachments });
+      return;
+    }
+    await dispatchSend(val, mode, currentAttachments, gen, targetSid);
   };
 
   const handlePaste = (ev: ClipboardEvent) => {
@@ -710,7 +769,10 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const canSend = () => !props.disabled && !sending() && (Boolean(text().trim()) || attachments().length > 0);
+  const canSend = () =>
+    !props.disabled &&
+    !sending() &&
+    (Boolean(text().trim()) || attachments().length > 0);
 
   const attachButton = (
     <button
@@ -975,8 +1037,7 @@ export function Composer(props: ComposerProps) {
                   <span class="text-dim-foreground shrink-0 tabular-nums">{formatBytes(att.size)}</span>
                   <button
                     type="button"
-                    class="btn btn-ghost btn-sm"
-                    style={{ padding: "0 2px" }}
+                    class="btn btn-ghost btn-sm composer-attachment-remove"
                     aria-label={`Remove attachment ${stripBidiControls(att.name)}`}
                     onClick={() => removeAttachment(att.id)}
                   >
@@ -990,6 +1051,7 @@ export function Composer(props: ComposerProps) {
 
         <textarea
           ref={textareaRef}
+          id="composer-input"
           class="composer-textarea"
           role="combobox"
           aria-label="Message input"
@@ -1039,6 +1101,7 @@ export function Composer(props: ComposerProps) {
           ref={fileInputRef}
           type="file"
           multiple
+          tabIndex={-1}
           class="sr-only"
           aria-label="Attach files or images"
           onChange={(e) => {

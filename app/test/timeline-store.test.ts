@@ -10,6 +10,7 @@ import {
   type TimelineEntry,
 } from "../src/state/timeline";
 import { formatSessionPreviewText, resolveSessionDisplayTitle } from "../src/state/composerDrafts";
+import { isProtocolAtLeast, isWebAvailableCommand } from "../src/lib/utils";
 
 describe("timeline state reducer", () => {
   test("reconstructs user, assistant, reasoning, and tool_call results from baseline entries", () => {
@@ -8781,6 +8782,206 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
         hollowErr = err instanceof Error ? err.message : String(err);
       }
       expect(hollowErr.toLowerCase()).toContain("attachment");
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  test("W3 (#72, #73, #81, #88, #94, #100): toast dedup/queue/auto-expire, compact events, web slash fallbacks, /retry llm.get_model coalescing, and helpers", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+
+    // #81: Semantic protocol comparisons >= 3.1
+    expect(isProtocolAtLeast("3.1", 3, 1)).toBe(true);
+    expect(isProtocolAtLeast("3.2", 3, 1)).toBe(true);
+    expect(isProtocolAtLeast("3.10", 3, 1)).toBe(true);
+    expect(isProtocolAtLeast("4.0", 3, 1)).toBe(true);
+    expect(isProtocolAtLeast("3.0", 3, 1)).toBe(false);
+
+    // #73: Web-available command filtering
+    expect(isWebAvailableCommand({ availability: "tui" })).toBe(false);
+    expect(isWebAvailableCommand({ availability: "all" })).toBe(true);
+    expect(isWebAvailableCommand({ local_only: true })).toBe(false);
+
+    const ws = new SessionMockWs();
+    let getModelCount = 0;
+    ws.onSend = (msg, emit) => {
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.2",
+          server: { name: "mare", version: "1.0.0" },
+          capabilities: {
+            methods: [
+              "session.list",
+              "session.load",
+              "ui.attach",
+              "events.subscribe",
+              "llm.get_model",
+              "llm.list_models",
+              "commands.run",
+              "commands.list",
+              "usage.get",
+              "status.get",
+            ],
+            callbacks: { callbacks: true, ui: true, approvals: true },
+          },
+          session: { session_id: "s1", session_epoch: "ep-s1", name: "Primary Thread", cwd: "/repo", loaded: true },
+        });
+        return;
+      }
+      if (msg.method === "session.list") {
+        reply({ data: [{ session_id: "s1", name: "Primary Thread", cwd: "/repo", loaded: true }] });
+        return;
+      }
+      if (msg.method === "session.load") {
+        reply({ session_id: "s1", session_epoch: "ep-s1", baseline: [], items: [] });
+        return;
+      }
+      if (msg.method === "ui.attach") {
+        reply({ session_id: "s1", session_epoch: "ep-s1", responder: true, snapshot: { widgets: [], statuses: [], overlays: [] } });
+        return;
+      }
+      if (msg.method === "events.subscribe") {
+        reply({ mode: "live", session_epoch: "ep-s1", seq: 1 });
+        return;
+      }
+      if (msg.method === "llm.get_model") {
+        getModelCount += 1;
+        reply({ model: { ref: "openai/gpt-5", name: "GPT-5" }, effort: "medium" });
+        return;
+      }
+      if (msg.method === "commands.run") {
+        const line = String(msg.params?.line ?? "").trim();
+        if (line === "/exit") {
+          reply({ result: "" });
+          return;
+        }
+        if (line === "/mermaid") {
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              error: { code: -32602, message: "Usage: /mermaid <on|off>" },
+              id: msg.id,
+            }),
+          );
+          return;
+        }
+        if (line === "/retry") {
+          queueMicrotask(() => {
+            emit({ jsonrpc: "2.0", method: "event", params: { type: "model/changed", session_id: "s1", data: { ref: "openai/gpt-5" } } });
+            emit({ jsonrpc: "2.0", method: "event", params: { type: "model/changed", session_id: "s1", data: { ref: "openai/gpt-5" } } });
+            emit({ jsonrpc: "2.0", id: msg.id, result: { result: "Retried" } });
+          });
+          return;
+        }
+      }
+      reply({ data: [] });
+    };
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+    });
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(50);
+
+      // #72 & #88: Toast deduplication, ui.notify id in-place update, and overflow queue >5
+      store.notify("Duplicate notice", "warning");
+      store.notify("Duplicate notice", "warning");
+      const dupToast = store.toasts().find((t) => t.text === "Duplicate notice");
+      expect(dupToast?.count).toBe(2);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.notify",
+        params: { id: "sync-status", text: "Step 1", level: "info" },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.notify",
+        params: { id: "sync-status", text: "Step 2", level: "success" },
+      });
+      await Bun.sleep(10);
+      expect(store.toasts().some((t) => t.text === "Step 1")).toBe(false);
+      expect(store.toasts().some((t) => t.text === "Step 2" && t.level === "success")).toBe(true);
+
+      // Fill beyond 5 visible toasts -> overflow queue captures displaced items & restores on dismiss
+      for (let i = 0; i < 6; i++) {
+        store.notify(`Unique alert ${i}`, "info");
+      }
+      expect(store.toasts().length).toBe(5);
+      expect(store.toastOverflowCount()).toBeGreaterThanOrEqual(2);
+      const beforeOverflow = store.toastOverflowCount();
+      store.dismissToast(store.toasts()[0]!.id);
+      expect(store.toasts().length).toBe(5);
+      expect(store.toastOverflowCount()).toBe(beforeOverflow - 1);
+
+      // #94: compact/started + compact/completed update timeline & trigger toast
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/started",
+          session_id: "s1",
+          data: { compact_id: "cmp-1", reason: "manual", messages: 12 },
+        },
+      });
+      await Bun.sleep(10);
+      expect(
+        store.timeline().some((e) => e.kind === "compaction" && e.summary.includes("Compacting conversation")),
+      ).toBe(true);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/completed",
+          session_id: "s1",
+          data: {
+            compact_id: "cmp-1",
+            status: "completed",
+            summary: "Condensed history",
+            tokens_before: 4200,
+            tokens_after: 1100,
+          },
+        },
+      });
+      await Bun.sleep(15);
+      expect(
+        store.timeline().some((e) => e.kind === "compaction" && e.tokensBefore === 4200 && e.tokensAfter === 1100),
+      ).toBe(true);
+      expect(
+        store.toasts().some((t) => t.text.includes("Compacted conversation")),
+      ).toBe(true);
+
+      // #94: /archive cleans raw .jsonl + TUI shortcut text; /exit & bare /mermaid provide helpful web feedback
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.notify",
+        params: { text: "Archived s1.jsonl (/resume, Ctrl+A lists archived sessions)", level: "info" },
+      });
+      await Bun.sleep(10);
+      const archToast = store.toasts().find((t) => t.text.startsWith("Archived "));
+      expect(archToast?.text).not.toContain(".jsonl");
+      expect(archToast?.text).not.toContain("Ctrl+A");
+
+      await store.sendPrompt("/exit");
+      expect(store.toasts().some((t) => t.text.toLowerCase().includes("close this browser tab"))).toBe(true);
+
+      await store.sendPrompt("/mermaid").catch(() => {});
+      expect(store.toasts().some((t) => t.text.includes("/mermaid <on|off>"))).toBe(true);
+
+      // #100: Rapid model/changed events during /retry coalesce llm.get_model into <= 1 RPC call
+      const modelCallsBeforeRetry = getModelCount;
+      await store.sendPrompt("/retry");
+      await Bun.sleep(20);
+      expect(getModelCount - modelCallsBeforeRetry).toBeLessThanOrEqual(1);
     } finally {
       store.stop();
       localStorage.clear();

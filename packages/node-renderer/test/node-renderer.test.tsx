@@ -3,8 +3,12 @@ import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import {
   applyThemeToDocument,
+  applyUnifiedPatch,
+  BidiLabel,
   buildThemeStylesheet,
+  CodeBlock,
   countDiffLines,
+  DiffView,
   formatDurationMs,
   hexToOklch,
   Markdown,
@@ -12,6 +16,7 @@ import {
   NodeView,
   resolveThemeAppearance,
   resolveWireStyle,
+  SearchHighlightProvider,
   splitBidiBalancedRuns,
   stripBidiControls,
   type ThemeSnapshot,
@@ -678,5 +683,108 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(root.querySelectorAll('[data-component="presented-block"]').length).toBe(0);
     expect(root.querySelector("blockquote pre")?.textContent).toContain("bq-code");
     expect(root.querySelector("li pre")?.textContent).toContain("list-code");
+  });
+
+  test("W3 (#67, #71, #86, #89, #98): inline search marks, applyUnifiedPatch, WCAG AA theme contrast, scrollable codeBlock focus, streaming table guard, and DiffView header structure", async () => {
+    // #67: SearchHighlightProvider highlights inside Markdown and BidiLabel
+    const [q, setQ] = createSignal("alpha");
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    cleanupFns.push(
+      render(
+        () => (
+          <SearchHighlightProvider query={q}>
+            <div>
+              <BidiLabel text={"Run alpha check\u202e"} />
+              <Markdown text={"Paragraph with Alpha token."} streaming={false} renderNode={(n) => <NodeView node={n} />} />
+            </div>
+          </SearchHighlightProvider>
+        ),
+        root,
+      ),
+    );
+    await Bun.sleep(15);
+    expect(root.querySelectorAll("mark.search-highlight").length).toBeGreaterThanOrEqual(2);
+    setQ("token");
+    await Bun.sleep(15);
+    const marks = Array.from(root.querySelectorAll("mark.search-highlight"));
+    expect(marks.length).toBe(1);
+    expect(marks[0]?.textContent?.toLowerCase()).toBe("token");
+
+    // #71: applyUnifiedPatch replays standard hunks accurately
+    const patched = applyUnifiedPatch(
+      "one\ntwo\nthree\n",
+      "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n",
+    );
+    expect(patched).toBe("one\nTWO\nthree\n");
+
+    // #86: buildThemeStylesheet enforces WCAG AA contrast on MareDim/MareMuted in dark & light themes
+    const darkLowCss = buildThemeStylesheet({
+      appearance: "dark",
+      revision: 1,
+      styles: {
+        MareCodeBlock: { bg: "#0b0b0d" },
+        MareDim: { fg: "#303038" },
+        MareMuted: { fg: "#454550" },
+      },
+    });
+    expect(darkLowCss).not.toContain("--mare-dim: #303038");
+    const lightLowCss = buildThemeStylesheet({
+      appearance: "light",
+      revision: 2,
+      styles: {
+        MareCodeBlock: { bg: "#ffffff" },
+        MareDim: { fg: "#cccccc" },
+        MareMuted: { fg: "#aaaaaa" },
+      },
+    });
+    expect(lightLowCss).not.toContain("--mare-dim: #cccccc");
+
+    // #89 item 2: overflowing CodeBlock <pre> gets tabIndex=0 and aria-label
+    const cbRoot = document.createElement("div");
+    document.body.appendChild(cbRoot);
+    cleanupFns.push(render(() => <CodeBlock code={"const x = 1; " + "y".repeat(200)} lang="ts" />, cbRoot));
+    const pre = cbRoot.querySelector("pre") as HTMLPreElement;
+    Object.defineProperty(pre, "scrollWidth", { value: 1200, configurable: true });
+    Object.defineProperty(pre, "clientWidth", { value: 320, configurable: true });
+    window.dispatchEvent(new Event("resize"));
+    await Bun.sleep(15);
+    expect(pre.getAttribute("tabindex")).toBe("0");
+    expect(pre.getAttribute("aria-label")).toBe("ts block");
+
+    // #89 item 4: incomplete trailing |---| separator suppressed mid-stream, rendered cleanly on completion
+    const [streaming, setStreaming] = createSignal(true);
+    const mdRoot = document.createElement("div");
+    document.body.appendChild(mdRoot);
+    cleanupFns.push(
+      render(
+        () => (
+          <Markdown
+            text={"| ColA | ColB |\n|---|---|\n| 1 | 2 |".slice(0, streaming() ? 22 : undefined)}
+            streaming={streaming()}
+            renderNode={(n) => <NodeView node={n} />}
+          />
+        ),
+        mdRoot,
+      ),
+    );
+    await Bun.sleep(15);
+    expect(mdRoot.textContent).not.toContain("---");
+    setStreaming(false);
+    await Bun.sleep(15);
+    expect(mdRoot.querySelector("table")).not.toBeNull();
+
+    // #98: DiffView renders .diff-header-path + .diff-header-meta
+    const diffRoot = document.createElement("div");
+    document.body.appendChild(diffRoot);
+    cleanupFns.push(
+      render(
+        () => <DiffView unified={"@@ -1,1 +1,1 @@\n-a\n+b\n"} path="very/deep/nested/file.ts" />,
+        diffRoot,
+      ),
+    );
+    await Bun.sleep(10);
+    expect(diffRoot.querySelector(".diff-header-path")?.getAttribute("title")).toBe("very/deep/nested/file.ts");
+    expect(diffRoot.querySelector(".diff-header-meta")?.textContent).toContain("+1");
   });
 });

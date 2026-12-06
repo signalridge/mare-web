@@ -1,7 +1,7 @@
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
 import { For, Show, type JSX } from "solid-js";
-import { countDiffLines } from "../../lib/utils";
+import { countDiffLines, formatWorkspaceRelativePath } from "../../lib/utils";
 import type { ToolCallView } from "../../state/timeline";
 import { DiffView, type DiffViewProps } from "../DiffView";
 import { CodeBlock, isSafeHref, Markdown } from "../Markdown";
@@ -133,13 +133,14 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
                   <span
                     class={
                       status === "completed"
-                        ? "line-through text-muted-foreground flex-1"
-                        : "text-foreground flex-1"
+                        ? "line-through text-muted-foreground flex-1 min-w-0 break-words"
+                        : "text-foreground flex-1 min-w-0 break-words"
                     }
+                    style={{ "overflow-wrap": "anywhere" }}
                   >
                     <BidiText text={label} />
                   </span>
-                  <span class="tool-meta-inline">{status.replace("_", " ")}</span>
+                  <span class="tool-meta-inline shrink-0">{status.replace("_", " ")}</span>
                 </li>
               );
             }}
@@ -747,17 +748,18 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
   );
 }
 
-function compactDisplayPath(path: string | undefined): string {
+function compactDisplayPath(path: string | undefined, workspaceCwd?: string): string {
   if (!path) return "file";
-  const clean = stripBidiControls(path);
-  const parts = clean.split("/").filter(Boolean);
-  if (parts.length <= 3) return clean;
+  const rel = formatWorkspaceRelativePath(path, workspaceCwd);
+  const parts = rel.split("/").filter(Boolean);
+  if (parts.length <= 3) return rel;
   return `…/${parts.slice(-3).join("/")}`;
 }
 
 export function FileToolView(props: {
   tool: ToolCallView;
   diff?: DiffViewProps | null;
+  workspaceCwd?: string;
 }): JSX.Element | null {
   const details = asRecord(parseToolPayload(props.tool));
   const path =
@@ -792,7 +794,7 @@ export function FileToolView(props: {
         <div class="flex items-center gap-2 min-w-0">
           <span class="file-path-chip" title={path ? stripBidiControls(path) : undefined}>
             <Icon size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
-            <BidiLabel class="truncate" text={compactDisplayPath(path)} />
+            <BidiLabel class="truncate" text={compactDisplayPath(path, props.workspaceCwd)} />
           </span>
           <Show when={lang !== "text"}>
             <span class="tool-meta-inline">{lang}</span>

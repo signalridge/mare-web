@@ -29,9 +29,33 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     props.overlay && props.overlay.open && props.overlay.node != null ? props.overlay : null;
   const isOpen = createMemo(() => Boolean(active()));
   const [keymap, setKeymap] = createSignal<KeymapSnapshot | null>(null);
+  const [bodyScrollable, setBodyScrollable] = createSignal(false);
   const titleId = createUniqueId();
   let panelRef: HTMLDivElement | undefined;
+  let bodyRef: HTMLDivElement | undefined;
   let prevPendingApproval = Boolean(props.hasPendingApproval);
+
+  const syncBodyScrollable = () => {
+    const el = bodyRef;
+    if (!el || !el.isConnected) {
+      setBodyScrollable(false);
+      return;
+    }
+    setBodyScrollable(el.scrollHeight > el.clientHeight + 1);
+  };
+
+  createEffect(() => {
+    void active();
+    queueMicrotask(syncBodyScrollable);
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", syncBodyScrollable);
+      onCleanup(() => window.removeEventListener("resize", syncBodyScrollable));
+    }
+    if (typeof ResizeObserver === "undefined" || !bodyRef) return;
+    const ro = new ResizeObserver(syncBodyScrollable);
+    ro.observe(bodyRef);
+    onCleanup(() => ro.disconnect());
+  });
 
   const isApprovalEventTarget = (target: EventTarget | null): boolean =>
     Boolean(target instanceof Element && target.closest('[data-component="approval-card"]'));
@@ -270,6 +294,23 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
         context: ov.context,
         key,
       });
+      return;
+    }
+    if (bodyRef && bodyRef.scrollHeight > bodyRef.clientHeight) {
+      const pageStep = Math.max(40, bodyRef.clientHeight - 40);
+      if (e.key === "PageDown") {
+        e.preventDefault();
+        bodyRef.scrollTop += pageStep;
+      } else if (e.key === "PageUp") {
+        e.preventDefault();
+        bodyRef.scrollTop -= pageStep;
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        bodyRef.scrollTop = 0;
+      } else if (e.key === "End") {
+        e.preventDefault();
+        bodyRef.scrollTop = bodyRef.scrollHeight;
+      }
     }
   };
 
@@ -291,7 +332,13 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
           <X size={14} aria-hidden="true" />
         </Button>
       </div>
-      <div class="overlay-body">
+      <div
+        ref={bodyRef}
+        class="overlay-body"
+        tabIndex={bodyScrollable() ? 0 : undefined}
+        role={bodyScrollable() ? "region" : undefined}
+        aria-label={bodyScrollable() ? `${ov.title || "Overlay"} content` : undefined}
+      >
         <NodeView node={ov.node as WireNode} widthCols={props.widthCols} />
       </div>
       <Show when={contextActions().length > 0}>
