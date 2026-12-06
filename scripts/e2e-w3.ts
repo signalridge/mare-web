@@ -184,6 +184,44 @@ const fauxScript = [
   {
     text: "Turn 2 conversation message after editing demo.txt.",
   },
+  {
+    text: "Inspecting and updating src/existing.ts across three edits...",
+    tool_calls: [
+      {
+        name: "read",
+        arguments: {
+          path: "src/existing.ts",
+        },
+      },
+      {
+        name: "edit",
+        arguments: {
+          path: "src/existing.ts",
+          old_string: "a = 1",
+          new_string: "a = 10",
+        },
+      },
+      {
+        name: "edit",
+        arguments: {
+          path: "src/existing.ts",
+          old_string: "b = 2",
+          new_string: "b = 20",
+        },
+      },
+      {
+        name: "edit",
+        arguments: {
+          path: "src/existing.ts",
+          old_string: "c = 3",
+          new_string: "c = 30",
+        },
+      },
+    ],
+  },
+  {
+    text: "Turn 3 completed updates to existing module.",
+  },
 ];
 
 async function scanWcagContrast(page: Page, contextLabel: string): Promise<void> {
@@ -464,6 +502,11 @@ async function runRealMareW3Suite() {
     mkdirSync(join(harness.wsDir, "src/deeply/nested/workspace"), { recursive: true });
     writeFileSync(join(harness.wsDir, "attach-note.txt"), "Attachment payload for target sizing\n", "utf8");
     writeFileSync(join(harness.wsDir, "demo.txt"), "before line\n", "utf8");
+    writeFileSync(
+      join(harness.wsDir, "src/existing.ts"),
+      "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n",
+      "utf8",
+    );
 
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -778,6 +821,112 @@ async function runRealMareW3Suite() {
     assert(secondMarkActive, "#67: clicking Next did not advance search-highlight-current to 2nd mark");
     await page.keyboard.press("Escape");
 
+    // Submit Turn 3 (1 read + 3 edits on src/existing.ts) & verify #66/#67 split-path search parity
+    await textarea.fill("Update src/existing.ts");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("Turn 3 completed updates to existing module.") &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
+      null,
+      { timeout: 15_000 },
+    );
+
+    await textarea.focus();
+    await page.keyboard.press("Control+f");
+    await searchInput.waitFor({ state: "visible", timeout: 5_000 });
+    await searchInput.fill("src/existing.ts");
+    await page.waitForFunction(
+      () => {
+        const txt = document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() ?? "";
+        const m = /^1 of (\d+)$/.exec(txt);
+        if (!m) return false;
+        const primaryMarks = document.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)").length;
+        return Number(m[1]) >= 8 && primaryMarks === Number(m[1]);
+      },
+      null,
+      { timeout: 5_000 },
+    );
+    const splitPathAudit = await page.evaluate(() => {
+      const txt = document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() ?? "";
+      const total = Number(/^1 of (\d+)$/.exec(txt)?.[1] ?? "0");
+      const primaryMarks = document.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)").length;
+      const splitStarts = document.querySelectorAll('.change-path-dir mark[data-split-hl="start"]').length;
+      const splitConts = document.querySelectorAll('.change-path-file mark.search-highlight-cont[data-split-hl="cont"]').length;
+      return { txt, total, primaryMarks, splitStarts, splitConts };
+    });
+    assert(
+      splitPathAudit.total >= 8 &&
+        splitPathAudit.primaryMarks === splitPathAudit.total &&
+        splitPathAudit.splitStarts === 4 &&
+        splitPathAudit.splitConts === 4,
+      `#66/#67 src/existing.ts split-path highlight mismatch: ${JSON.stringify(splitPathAudit)}`,
+    );
+    for (let step = 2; step <= splitPathAudit.total; step += 1) {
+      await page.locator('button[aria-label="Next match"]').click();
+      await page.waitForFunction(
+        (expected) => document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() === expected,
+        `${step} of ${splitPathAudit.total}`,
+        { timeout: 3_000 },
+      );
+      const curCheck = await page.evaluate((idx) => {
+        const primaries = Array.from(document.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"));
+        const active = primaries.filter((m) => m.classList.contains("search-highlight-current"));
+        const target = primaries[idx] as HTMLElement | undefined;
+        let contActive = true;
+        if (target?.dataset.splitHl === "start") {
+          const fileEl = target.closest("[data-split-dir]")?.nextElementSibling;
+          const cont = fileEl?.querySelector('mark.search-highlight-cont[data-split-hl="cont"]');
+          contActive = Boolean(cont?.classList.contains("search-highlight-current"));
+        }
+        return active.length === 1 && active[0] === target && contActive;
+      }, step - 1);
+      assert(curCheck, `#66/#67 Next match stalled or missed split continuation at step ${step}`);
+    }
+    await page.keyboard.press("Escape");
+
+    // #72: Assert .toast-stack / .toast-item never overlap inspector header or composer Send across viewports
+    const assertToastNoOverlap = async (label: string) => {
+      const prevVal = await textarea.inputValue();
+      await textarea.fill("trial-check");
+      const sendBtn = page.locator('button[aria-label="Send"]:not([disabled])');
+      await sendBtn.waitFor({ state: "visible", timeout: 3_000 });
+      const overlap = await page.evaluate(() => {
+        const rectsOverlap = (a: DOMRect, b: DOMRect) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const toastEls = [
+          document.querySelector(".toast-stack"),
+          ...Array.from(document.querySelectorAll(".toast-item")),
+        ].filter((el): el is HTMLElement => Boolean(el));
+        const targets = [
+          document.querySelector("#workbench-inspector .inspector-header"),
+          document.querySelector("#workbench-inspector .inspector-close-btn"),
+          document.querySelector("#workbench-inspector .segmented-tabs"),
+          document.querySelector(".composer-box"),
+          document.querySelector('button[aria-label="Send"]'),
+        ].filter((el): el is HTMLElement => Boolean(el));
+        const hits: Array<{ toast: string; target: string }> = [];
+        for (const tEl of toastEls) {
+          const tr = tEl.getBoundingClientRect();
+          if (tr.width <= 0 || tr.height <= 0) continue;
+          for (const gEl of targets) {
+            const gr = gEl.getBoundingClientRect();
+            if (rectsOverlap(tr, gr)) {
+              hits.push({ toast: tEl.className, target: gEl.className || gEl.tagName });
+            }
+          }
+        }
+        return { toastCount: document.querySelectorAll(".toast-item").length, hits };
+      });
+      assert(
+        overlap.toastCount >= 1 && overlap.hits.length === 0,
+        `#72 toast overlap in ${label}: ${JSON.stringify(overlap)}`,
+      );
+      await sendBtn.click({ trial: true });
+      await textarea.fill(prevVal);
+    };
+
     // #88 & #72: FIFO toast bursts (6 & 8 toasts) + /theme nonexistent_xyz single upgraded error toast
     const clearAllToasts = async () => {
       while ((await page.locator(".toast-item .toast-dismiss").count()) > 0) {
@@ -790,6 +939,26 @@ async function runRealMareW3Suite() {
     await textarea.fill("/w3-burst6");
     await page.locator('button[aria-label="Send"]:not([disabled])').click();
     await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: 5_000 });
+    await inspToggle.click();
+    await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    await assertToastNoOverlap("Part A 1440x900 with inspector open");
+    await page.setViewportSize({ width: 820, height: 800 });
+    await page.waitForTimeout(100);
+    if (await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"))) {
+      await inspToggle.click();
+      await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    }
+    await assertToastNoOverlap("Part A 820x800 with inspector open");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(100);
+    if (!(await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed")))) {
+      await page.locator("#workbench-inspector .inspector-close-btn").click();
+      await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    }
+    if (await page.evaluate(() => document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"))) {
+      await page.getByRole("button", { name: "Toggle sessions sidebar" }).click();
+      await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    }
     const burst6Texts = await page.evaluate(() =>
       Array.from(document.querySelectorAll(".toast-item .toast-text")).map((el) => el.textContent?.trim()),
     );
@@ -1125,6 +1294,7 @@ async function runRealMareW3Suite() {
       null,
       { timeout: 8_000 },
     );
+    await clearAllToasts();
     await textarea.fill("/compact");
     await page.locator('button[aria-label="Send"]:not([disabled])').click();
     await page.waitForFunction(
@@ -1134,6 +1304,16 @@ async function runRealMareW3Suite() {
         Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.toLowerCase().includes("compact")),
       null,
       { timeout: 10_000 },
+    );
+    await page.waitForTimeout(250);
+    const compactToasts = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".toast-item .toast-text"))
+        .map((t) => t.textContent?.trim() ?? "")
+        .filter((txt) => /compact/i.test(txt)),
+    );
+    assert(
+      compactToasts.length === 1,
+      `#94/#72: /compact in real mare emitted ${compactToasts.length} compaction toasts (expected 1): ${JSON.stringify(compactToasts)}`,
     );
 
     await textarea.fill("/archive");
@@ -1171,9 +1351,14 @@ async function runRealMareW3Suite() {
     await page.locator('button[aria-label="Back to thread"]').click();
     await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
 
-    // #100 & #79 mobile 390x844: attachment remove target >= 44px & zero horizontal overflow
+    // #100 & #79 mobile 390x844: attachment remove target >= 44px, zero horizontal overflow, and toast clears header/composer
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(100);
+    await textarea.fill("/exit");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length >= 1, null, { timeout: 5_000 });
+    await assertToastNoOverlap("Part A 390x844 mobile");
+    await clearAllToasts();
     await page.setInputFiles('input[type="file"].sr-only', join(harness.wsDir, "attach-note.txt"));
     const rmMobileRect = await page.locator(".composer-attachment-remove").first().boundingBox();
     assert(
@@ -1502,19 +1687,32 @@ async function runMockedW3Suite() {
     }
     await page.waitForFunction(() => document.querySelector(".toast-count-badge")?.textContent?.includes("×3"), null, { timeout: 3_000 });
     const toastOverlap = await page.evaluate(() => {
-      const stack = document.querySelector(".toast-stack") as HTMLElement | null;
-      const closeBtn = document.querySelector("#workbench-inspector .inspector-close-btn") as HTMLElement | null;
-      const tabs = document.querySelector("#workbench-inspector .segmented-tabs") as HTMLElement | null;
-      if (!stack) return false;
-      const sr = stack.getBoundingClientRect();
-      const hits = (el: HTMLElement | null) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && sr.left < r.right && sr.right > r.left && sr.top < r.bottom && sr.bottom > r.top;
-      };
-      return hits(closeBtn) || hits(tabs);
+      const toastEls = [
+        document.querySelector(".toast-stack"),
+        ...Array.from(document.querySelectorAll(".toast-item")),
+      ].filter((el): el is HTMLElement => Boolean(el));
+      const targets = [
+        document.querySelector("#workbench-inspector .inspector-header"),
+        document.querySelector("#workbench-inspector .inspector-close-btn"),
+        document.querySelector("#workbench-inspector .segmented-tabs"),
+        document.querySelector(".composer-box"),
+        document.querySelector('button[aria-label="Send"]'),
+      ].filter((el): el is HTMLElement => Boolean(el));
+      const overlaps = (a: DOMRect, b: DOMRect) =>
+        a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      for (const tEl of toastEls) {
+        const sr = tEl.getBoundingClientRect();
+        for (const el of targets) {
+          if (overlaps(sr, el.getBoundingClientRect())) return true;
+        }
+      }
+      return false;
     });
-    assert(!toastOverlap, "#72: toast-stack overlapped inspector close button or tabs");
+    assert(!toastOverlap, "#72: toast-stack/toast-item overlapped inspector header or composer Send");
+    await page.locator("textarea#composer-input").fill("check-send-trial");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click({ trial: true });
+    await page.locator("textarea#composer-input").fill("");
 
     // #94: compact/started -> compact/completed surfaces compaction banner & toast
     ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "compact/started", session_id: "w3-mock", data: { compact_id: "c1" } } }));

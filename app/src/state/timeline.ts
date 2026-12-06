@@ -1290,7 +1290,14 @@ export function applyTimelineEvent(
       typeof data.compact_id === "string" && data.compact_id ? data.compact_id : `compact-${ev.seq}`;
     const idx = entries.findIndex((e) => e.kind === "compaction" && e.id === compactId);
     const hasChanges = Boolean(data.changed) || data.status === "completed";
-    if (!hasChanges && (data.cancelled || data.error || data.status === "failed" || data.status === "cancelled")) {
+    if (
+      !hasChanges &&
+      (data.cancelled ||
+        data.error ||
+        data.status === "failed" ||
+        data.status === "cancelled" ||
+        typeof data.summary !== "string")
+    ) {
       if (idx >= 0) entries.splice(idx, 1);
     } else if (hasChanges || typeof data.summary === "string") {
       const nextEntry = compactionEntryFromRecord(compactId, {

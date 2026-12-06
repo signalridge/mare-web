@@ -28,6 +28,70 @@ export interface SearchHighlightSegment {
   matched: boolean;
 }
 
+export interface SplitSearchHighlightSegment extends SearchHighlightSegment {
+  splitRole?: "start" | "cont";
+}
+
+/**
+ * Split a `(dir, file)` pair into highlighted segments while matching `rawQuery`
+ * across the combined `dir + file` boundary.
+ */
+export function splitDualSearchHighlightSegments(
+  dir: string,
+  file: string,
+  rawQuery: string | undefined | null,
+): { dirSegments: SplitSearchHighlightSegment[]; fileSegments: SplitSearchHighlightSegment[] } {
+  const q = rawQuery?.trim() ?? "";
+  const combined = dir + file;
+  if (!q || !combined) {
+    return {
+      dirSegments: dir ? [{ text: dir, matched: false }] : [],
+      fileSegments: file ? [{ text: file, matched: false }] : [],
+    };
+  }
+  const lowerCombined = combined.toLowerCase();
+  const lowerQuery = q.toLowerCase();
+  const splitAt = dir.length;
+  const dirSegments: SplitSearchHighlightSegment[] = [];
+  const fileSegments: SplitSearchHighlightSegment[] = [];
+
+  const pushRange = (start: number, end: number, matched: boolean) => {
+    if (start >= end) return;
+    if (end <= splitAt) {
+      dirSegments.push({ text: combined.slice(start, end), matched });
+    } else if (start >= splitAt) {
+      fileSegments.push({ text: combined.slice(start, end), matched });
+    } else {
+      dirSegments.push({
+        text: combined.slice(start, splitAt),
+        matched,
+        ...(matched ? { splitRole: "start" as const } : {}),
+      });
+      fileSegments.push({
+        text: combined.slice(splitAt, end),
+        matched,
+        ...(matched ? { splitRole: "cont" as const } : {}),
+      });
+    }
+  };
+
+  let pos = 0;
+  while (pos < combined.length) {
+    const idx = lowerCombined.indexOf(lowerQuery, pos);
+    if (idx < 0) {
+      pushRange(pos, combined.length, false);
+      break;
+    }
+    if (idx > pos) {
+      pushRange(pos, idx, false);
+    }
+    pushRange(idx, idx + q.length, true);
+    pos = idx + q.length;
+  }
+
+  return { dirSegments, fileSegments };
+}
+
 /** Split `text` into literal and case-insensitive matched segments for inline `<mark>` rendering. */
 export function splitSearchHighlightSegments(
   text: string,
@@ -152,5 +216,55 @@ export function BidiLabel(props: {
     <bdi class={props.class} title={props.title ? stripBidiControls(props.title) : undefined}>
       {renderHighlightedSegments(safe(), q())}
     </bdi>
+  );
+}
+
+function renderSplitHighlightSegments(segments: SplitSearchHighlightSegment[]): JSX.Element {
+  return (
+    <For each={segments}>
+      {(seg) =>
+        seg.matched ? (
+          <mark
+            class={seg.splitRole === "cont" ? "search-highlight search-highlight-cont" : "search-highlight"}
+            data-split-hl={seg.splitRole}
+          >
+            {seg.text}
+          </mark>
+        ) : (
+          seg.text
+        )
+      }
+    </For>
+  );
+}
+
+/**
+ * Render a `(dir, file)` path pair as two `<bdi>` siblings while matching search
+ * highlights across the combined `dir + file` string.
+ */
+export function SplitHighlightPath(props: {
+  dir: string;
+  file: string;
+  dirClass?: string;
+  fileClass?: string;
+  highlightQuery?: string;
+}) {
+  const ctxQuery = useSearchHighlight();
+  const q = () => props.highlightQuery ?? ctxQuery();
+  const safeDir = () => stripBidiControls(props.dir);
+  const safeFile = () => stripBidiControls(props.file);
+  const split = () => splitDualSearchHighlightSegments(safeDir(), safeFile(), q());
+
+  return (
+    <>
+      {safeDir() ? (
+        <bdi class={props.dirClass} data-split-dir="">
+          {renderSplitHighlightSegments(split().dirSegments)}
+        </bdi>
+      ) : null}
+      <bdi class={props.fileClass} data-split-file="">
+        {renderSplitHighlightSegments(split().fileSegments)}
+      </bdi>
+    </>
   );
 }

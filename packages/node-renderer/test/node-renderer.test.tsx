@@ -18,7 +18,9 @@ import {
   resolveThemeAppearance,
   resolveWireStyle,
   SearchHighlightProvider,
+  SplitHighlightPath,
   splitBidiBalancedRuns,
+  splitDualSearchHighlightSegments,
   stripBidiControls,
   type ThemeSnapshot,
   type WireNode,
@@ -858,5 +860,63 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(marks2.length).toBe(1);
     expect(marks2[0]?.textContent).toBe("a = 1");
     expect(marks2[0]?.querySelectorAll("span[style]").length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("#66 & #67: SplitHighlightPath and DiffView highlight matches spanning dir/file boundary", async () => {
+    const segs = splitDualSearchHighlightSegments("ab/a", "b.ts", "ab");
+    expect(segs.dirSegments).toEqual([
+      { text: "ab", matched: true },
+      { text: "/", matched: false },
+      { text: "a", matched: true, splitRole: "start" },
+    ]);
+    expect(segs.fileSegments).toEqual([
+      { text: "b", matched: true, splitRole: "cont" },
+      { text: ".ts", matched: false },
+    ]);
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    cleanupFns.push(
+      render(
+        () => (
+          <SearchHighlightProvider query="src/existing.ts">
+            <DiffView
+              path="src/existing.ts"
+              unified={"--- a/src/existing.ts\n+++ b/src/existing.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n"}
+            />
+          </SearchHighlightProvider>
+        ),
+        root,
+      ),
+    );
+    await Bun.sleep(10);
+    const dirMark = root.querySelector(".diff-header-dir mark.search-highlight");
+    const fileMark = root.querySelector(".diff-header-file mark.search-highlight.search-highlight-cont");
+    expect(dirMark?.textContent).toBe("src/");
+    expect(dirMark?.getAttribute("data-split-hl")).toBe("start");
+    expect(fileMark?.textContent).toBe("existing.ts");
+    expect(fileMark?.getAttribute("data-split-hl")).toBe("cont");
+
+    const splitRoot = document.createElement("div");
+    document.body.appendChild(splitRoot);
+    cleanupFns.push(
+      render(
+        () => (
+          <SplitHighlightPath
+            dir="Edit(src/"
+            file="existing.ts)"
+            dirClass="change-path-dir"
+            fileClass="change-path-file"
+            highlightQuery="src/existing.ts"
+          />
+        ),
+        splitRoot,
+      ),
+    );
+    await Bun.sleep(10);
+    expect(splitRoot.querySelector(".change-path-dir mark")?.textContent).toBe("src/");
+    expect(splitRoot.querySelector(".change-path-file mark.search-highlight-cont")?.textContent).toBe(
+      "existing.ts",
+    );
   });
 });

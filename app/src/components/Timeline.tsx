@@ -1230,11 +1230,16 @@ export function Timeline(props: {
       if (!props.searchOpen || !cur || !q) return;
       const row = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`);
       if (!row) return;
-      const marks = Array.from(row.querySelectorAll("mark.search-highlight"));
+      const marks = Array.from(row.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"));
       if (marks.length === 0) return;
-      const target = marks[Math.min(cur.occurrenceInEntry, marks.length - 1)];
+      const target = marks[Math.min(cur.occurrenceInEntry, marks.length - 1)] as HTMLElement | undefined;
       if (target) {
         target.classList.add("search-highlight-current");
+        if (target.dataset.splitHl === "start") {
+          const fileEl = target.closest("[data-split-dir]")?.nextElementSibling;
+          const cont = fileEl?.querySelector('mark.search-highlight-cont[data-split-hl="cont"]');
+          if (cont) cont.classList.add("search-highlight-current");
+        }
         target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       }
     };

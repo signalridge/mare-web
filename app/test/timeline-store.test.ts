@@ -9215,6 +9215,85 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       ).toBe(true);
       while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
 
+      // 7. #94 & #72: Core ui.notify ("Compaction skipped: ...") + compact/completed emits ONLY 1 toast regardless of arrival order
+      // Order A: ui.notify first, then compact/completed
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.notify",
+        params: { text: "Compaction skipped: nothing to compact", level: "warning" },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/completed",
+          session_id: "s-toast",
+          data: {
+            compact_id: "c-dup-a",
+            status: "failed",
+            changed: false,
+            error: { code: "compact.not_compacted", message: "nothing to compact" },
+          },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.toasts().map((t) => t.text)).toEqual(["Compaction skipped: nothing to compact"]);
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      // Order B: compact/completed first, then ui.notify replaces fallback toast cleanly
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/completed",
+          session_id: "s-toast",
+          data: {
+            compact_id: "c-dup-b",
+            status: "failed",
+            changed: false,
+            error: { code: "compact.not_compacted", message: "nothing to compact" },
+          },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "ui.notify",
+        params: { text: "Compaction skipped: nothing to compact", level: "warning" },
+      });
+      await Bun.sleep(10);
+      expect(store.toasts().map((t) => t.text)).toEqual(["Compaction skipped: nothing to compact"]);
+      expect(store.toasts().some((t) => t.text === "Nothing to compact right now.")).toBe(false);
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      // #94: compact/started + status-only no-op compact/completed (status: "skipped", changed: false) removes "Compacting conversation..."
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/started",
+          session_id: "s-toast",
+          data: { compact_id: "c-skip-tl" },
+        },
+      });
+      await Bun.sleep(10);
+      expect(
+        store.timeline().some((e) => e.kind === "compaction" && e.id === "c-skip-tl"),
+      ).toBe(true);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/completed",
+          session_id: "s-toast",
+          data: { compact_id: "c-skip-tl", status: "skipped", changed: false },
+        },
+      });
+      await Bun.sleep(10);
+      expect(
+        store.timeline().some((e) => e.kind === "compaction" && e.id === "c-skip-tl"),
+      ).toBe(false);
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
       await store.sendPrompt("/mermaid");
       expect(
         store.toasts().some(

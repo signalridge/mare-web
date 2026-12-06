@@ -719,6 +719,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     notifyId?: string;
     count?: number;
   }> = [];
+  const COMPACTION_CORE_NOTICE_RE = /^Compaction (?:skipped|failed):/i;
+  let lastCompactionCoreNoticeAt = 0;
+  let lastCompactionFallbackToast: { at: number; text: string; kind: "skipped" | "failed" } | null = null;
   let pendingArchiveLabel: string | null = null;
   const inflightModelUsage = new Map<string, Promise<void>>();
   let nextPanelInstanceSeq = 1;
@@ -1728,6 +1731,42 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     toastTimers.clear();
     toastOverflowQueue.length = 0;
     setToastOverflowCount(0);
+    lastCompactionCoreNoticeAt = 0;
+    lastCompactionFallbackToast = null;
+  }
+
+  function dismissQueuedOrVisibleToastByText(text: string): boolean {
+    const visible = toasts().find((t) => t.text === text);
+    if (visible) {
+      clearToastTimer(visible.id);
+      setToasts((prev) => prev.filter((t) => t.id !== visible.id));
+      return true;
+    }
+    const qIdx = toastOverflowQueue.findIndex((q) => q.text === text);
+    if (qIdx >= 0) {
+      toastOverflowQueue.splice(qIdx, 1);
+      setToastOverflowCount(toastOverflowQueue.length);
+      return true;
+    }
+    return false;
+  }
+
+  function pushNoticeToast(
+    text: string,
+    level: ToastNotice["level"],
+    opts?: { notifyId?: string | null },
+  ): void {
+    if (COMPACTION_CORE_NOTICE_RE.test(text)) {
+      const noticeKind = /^Compaction skipped:/i.test(text) ? "skipped" : "failed";
+      const removedFallback =
+        lastCompactionFallbackToast !== null &&
+        lastCompactionFallbackToast.kind === noticeKind &&
+        Date.now() - lastCompactionFallbackToast.at < 2_000 &&
+        dismissQueuedOrVisibleToastByText(lastCompactionFallbackToast.text);
+      lastCompactionFallbackToast = null;
+      lastCompactionCoreNoticeAt = removedFallback ? 0 : Date.now();
+    }
+    pushToast(text, level, opts);
   }
 
   function clearUiSurfaces(keepPinnedStatus = false): void {
@@ -2007,7 +2046,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     const fallbackLabel =
       pendingArchiveLabel ??
       (activeSession() ? resolveSessionDisplayTitle(activeSession()!, sessionPreviews()) : null);
-    pushToast(formatUiNotificationText(params.text, fallbackLabel), lvl, {
+    pushNoticeToast(formatUiNotificationText(params.text, fallbackLabel), lvl, {
       notifyId: params.id,
     });
   });
@@ -2943,10 +2982,21 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           );
         } else {
           const errText = formatErrorText(data.error);
-          if (!errText || /not_compacted/i.test(errText)) {
-            pushToast("Nothing to compact right now.", "info");
+          const fallbackText =
+            !errText || /not_compacted/i.test(errText)
+              ? "Nothing to compact right now."
+              : errText;
+          const fallbackLevel: ToastNotice["level"] =
+            fallbackText === "Nothing to compact right now." ? "info" : "error";
+          if (lastCompactionCoreNoticeAt > 0 && Date.now() - lastCompactionCoreNoticeAt < 2_000) {
+            lastCompactionCoreNoticeAt = 0;
           } else {
-            pushToast(errText, "error");
+            lastCompactionFallbackToast = {
+              at: Date.now(),
+              text: fallbackText,
+              kind: fallbackLevel === "info" ? "skipped" : "failed",
+            };
+            pushToast(fallbackText, fallbackLevel);
           }
         }
       }
@@ -2956,7 +3006,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           ? data.level
           : "info";
       const notifyId = typeof data.id === "string" && data.id ? data.id : undefined;
-      pushToast(data.text, lvl, notifyId ? { notifyId } : undefined);
+      pushNoticeToast(data.text, lvl, notifyId ? { notifyId } : undefined);
     } else if (ev.type === "theme/changed") {
       const candidate =
         data && typeof data === "object" && "snapshot" in data

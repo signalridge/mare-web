@@ -9306,4 +9306,117 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       (globalThis as any).ResizeObserver = OrigRO;
     }
   });
+
+  test("#66 & #67: searching path query spanning '/' ('src/existing.ts') keeps 1:1 count parity across ToolCard headers and DiffView and advances Next cleanly", async () => {
+    const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+    const OrigRO = globalThis.ResizeObserver;
+    (globalThis as any).ResizeObserver = class MockResizeObserver {
+      private rec: { cb: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: new Set() };
+        observers.push(this.rec);
+      }
+      observe(el: Element) {
+        this.rec.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.rec.targets.delete(el);
+      }
+      disconnect() {}
+    };
+
+    try {
+      const makeEditTool = (id: string, oldStr: string, newStr: string): ToolCallView => ({
+        type: "tool_call",
+        id,
+        name: "edit",
+        status: "completed",
+        argumentsText: JSON.stringify({ path: "/repo/src/existing.ts", old_string: oldStr, new_string: newStr }),
+        arguments: { path: "/repo/src/existing.ts", old_string: oldStr, new_string: newStr },
+        output: `Edited src/existing.ts`,
+        resultText: `Edited src/existing.ts`,
+      });
+      const entries: TimelineEntry[] = [
+        {
+          kind: "assistant",
+          id: "a-split-path",
+          entryId: "e-split-path",
+          streaming: false,
+          blocks: [
+            {
+              type: "tool_call",
+              id: "tc-read-split",
+              name: "read",
+              status: "completed",
+              argumentsText: JSON.stringify({ path: "/repo/src/existing.ts" }),
+              arguments: { path: "/repo/src/existing.ts" },
+              output: "export const v = 1;\n",
+              resultText: "export const v = 1;\n",
+            },
+            makeEditTool("tc-edit-1", "export const v = 1;", "export const v = 2;"),
+            makeEditTool("tc-edit-2", "export const v = 2;", "export const v = 3;"),
+            makeEditTool("tc-edit-3", "export const v = 3;", "export const v = 4;"),
+          ],
+        },
+      ];
+      const tlRoot = mount(() => (
+        <Timeline searchOpen={true} workspaceCwd="/repo" entries={entries} />
+      ));
+      const scrollEl = tlRoot.querySelector(".timeline-scroll") as HTMLElement;
+      Object.defineProperty(scrollEl, "clientWidth", { value: 900, configurable: true });
+      Object.defineProperty(scrollEl, "clientHeight", { value: 700, configurable: true });
+      for (const obs of observers) {
+        if (obs.targets.has(scrollEl)) {
+          obs.cb([{ target: scrollEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+      await Bun.sleep(20);
+
+      const searchInput = tlRoot.querySelector('input[aria-label="Search transcript"]') as HTMLInputElement;
+      searchInput.value = "src/existing.ts";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(40);
+
+      const countText = tlRoot.querySelector('[data-component="search-match-count"]')?.textContent?.trim() ?? "";
+      const matchTotal = /^1 of (\d+)$/.exec(countText)?.[1];
+      expect(matchTotal).toBe("11");
+
+      const primaryMarks = Array.from(
+        tlRoot.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"),
+      );
+      const contMarks = Array.from(tlRoot.querySelectorAll("mark.search-highlight-cont"));
+      expect(primaryMarks.length).toBe(11);
+      expect(contMarks.length).toBe(4);
+
+      const splitDirs = Array.from(tlRoot.querySelectorAll('.change-path-dir mark[data-split-hl="start"]'));
+      const splitFiles = Array.from(tlRoot.querySelectorAll('.change-path-file mark[data-split-hl="cont"]'));
+      expect(splitDirs.map((m) => m.textContent)).toEqual(["src/", "src/", "src/", "src/"]);
+      expect(splitFiles.map((m) => m.textContent)).toEqual([
+        "existing.ts",
+        "existing.ts",
+        "existing.ts",
+        "existing.ts",
+      ]);
+
+      // First match is the Read(src/existing.ts) split header -> both halves carry search-highlight-current
+      expect(splitDirs[0]?.classList.contains("search-highlight-current")).toBe(true);
+      expect(splitFiles[0]?.classList.contains("search-highlight-current")).toBe(true);
+
+      const nextBtn = tlRoot.querySelector('button[aria-label="Next match"]') as HTMLButtonElement;
+      for (let idx = 1; idx < 11; idx += 1) {
+        nextBtn.click();
+        await Bun.sleep(15);
+        expect(tlRoot.querySelector('[data-component="search-match-count"]')?.textContent?.trim()).toBe(
+          `${idx + 1} of 11`,
+        );
+        const activePrimaries = primaryMarks.filter((m) =>
+          m.classList.contains("search-highlight-current"),
+        );
+        expect(activePrimaries.length).toBe(1);
+        expect(activePrimaries[0]).toBe(primaryMarks[idx]);
+      }
+    } finally {
+      (globalThis as any).ResizeObserver = OrigRO;
+    }
+  });
 });

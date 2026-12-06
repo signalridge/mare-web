@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { applyPatch, createTwoFilesPatch } from "diff";
-import { BidiLabel, BidiText } from "./BidiText";
+import { BidiText, SplitHighlightPath } from "./BidiText";
 import { stripBidiControls } from "./core/bidi";
 
 /** Apply a unified diff patch to `text`, returning the patched string or `null` if it fails to apply. */
@@ -174,16 +174,12 @@ export function DiffView(props: DiffViewProps) {
         <Show when={!props.hideHeader || (props.onFullDiffViewed && !reviewed())}>
           <div class="diff-header">
             <span class="diff-header-path" title={stripBidiControls(props.path ?? "diff")}>
-              <Show when={splitHeaderPath().dir}>
-                {(dir) => (
-                  <span class="diff-header-dir">
-                    <BidiLabel text={dir()} />
-                  </span>
-                )}
-              </Show>
-              <span class="diff-header-file">
-                <BidiLabel text={splitHeaderPath().file} />
-              </span>
+              <SplitHighlightPath
+                dir={splitHeaderPath().dir}
+                file={splitHeaderPath().file}
+                dirClass="diff-header-dir"
+                fileClass="diff-header-file"
+              />
             </span>
             <span class="diff-header-meta" style={{ display: "flex", "align-items": "center", gap: "8px" }}>
               <span>

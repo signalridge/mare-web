@@ -3,8 +3,11 @@ export {
   BidiLabel,
   BidiText,
   SearchHighlightProvider,
+  SplitHighlightPath,
+  splitDualSearchHighlightSegments,
   splitSearchHighlightSegments,
   useSearchHighlight,
+  type SplitSearchHighlightSegment,
 } from "./BidiText";
 export {
   DiffView,

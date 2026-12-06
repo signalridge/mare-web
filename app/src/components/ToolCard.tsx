@@ -13,7 +13,7 @@ import {
   Workflow,
   Wrench,
 } from "lucide-solid";
-import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
+import { BidiLabel, BidiText, SplitHighlightPath, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
@@ -201,10 +201,12 @@ export function ToolCard(props: {
               fallback={<BidiLabel text={summaryText()} />}
             >
               {(parts) => (
-                <>
-                  <BidiLabel class="change-path-dir" text={parts().dir} />
-                  <BidiLabel class="change-path-file" text={parts().file} />
-                </>
+                <SplitHighlightPath
+                  dir={parts().dir}
+                  file={parts().file}
+                  dirClass="change-path-dir"
+                  fileClass="change-path-file"
+                />
               )}
             </Show>
           </span>
