@@ -18,7 +18,7 @@ import type {
   UiSelectItem,
   UiSelectParams,
 } from "../rpc/types";
-import { focusElementSafely, isComposingKeyEvent } from "../lib/utils";
+import { focusElementSafely, isComposingKeyEvent, isUsableFocusElement } from "../lib/utils";
 import type { PendingDialog } from "../state/store";
 import { Button } from "./ui/button";
 import {
@@ -292,15 +292,36 @@ export function InteractionDialog(props: InteractionDialogProps) {
   const [elicitError, setElicitError] = createSignal<string | null>(null);
   let lastDialogKey: string | null = null;
   let prevSelectParams: UiSelectParams | null = null;
+  let dialogContentRef: HTMLDivElement | undefined;
   let primaryFieldRef: HTMLElement | undefined;
   let selectFilterRef: HTMLInputElement | undefined;
   let selectBodyRef: HTMLDivElement | undefined;
   let discardKeepBtnRef: HTMLButtonElement | undefined;
   let lastPointerPos: { x: number; y: number } | null = null;
   let pointerMovedSinceKeyboard = false;
+  let lastFocusWasInSelectList = false;
+
+  const findFirstDialogFocusable = (): HTMLElement | undefined => {
+    const content = dialogContentRef?.isConnected
+      ? dialogContentRef
+      : typeof document !== "undefined"
+        ? ((document.querySelector('.dialog-content[data-dialog-layer="top"]:not([data-closed])') as HTMLElement | null) ??
+            (document.querySelector(".dialog-content:not([data-closed])") as HTMLElement | null))
+        : null;
+    if (!content?.isConnected) return undefined;
+    const candidates = content.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+    );
+    for (const el of candidates) {
+      if (isUsableFocusElement(el) && el.getAttribute("aria-hidden") !== "true") {
+        return el;
+      }
+    }
+    return content;
+  };
 
   const focusDialogPrimaryTarget = (): HTMLElement | undefined => {
-    const focusTarget =
+    let focusTarget: HTMLElement | undefined =
       props.dialog?.kind === "select"
         ? selectDialog()?.params.allow_search === false || selectHasPlainKey()
           ? (document.getElementById(`select-opt-${activeSelectIdx()}`) ??
@@ -310,6 +331,9 @@ export function InteractionDialog(props: InteractionDialogProps) {
         : primaryFieldRef?.isConnected
           ? primaryFieldRef
           : undefined;
+    if (!focusTarget || !isUsableFocusElement(focusTarget)) {
+      focusTarget = findFirstDialogFocusable();
+    }
     if (focusTarget) {
       focusTarget.focus({ preventScroll: true });
       if (selectBodyRef?.isConnected) {
@@ -334,6 +358,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
       prevSelectParams = null;
       lastPointerPos = null;
       pointerMovedSinceKeyboard = false;
+      lastFocusWasInSelectList = false;
       setConfirmDiscardEditor(false);
       setQuestionsError(null);
       setElicitTouched(new Set<string>());
@@ -347,6 +372,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
     if (!isSameDialog) {
       lastPointerPos = null;
       pointerMovedSinceKeyboard = false;
+      lastFocusWasInSelectList = false;
       setConfirmDiscardEditor(false);
       setQuestionsError(null);
       if (prevDialogKey !== null) {
@@ -361,6 +387,10 @@ export function InteractionDialog(props: InteractionDialogProps) {
     if (d.kind === "select") {
       const tabs = d.params.tabs ?? [];
       if (isSameDialog) {
+        const wasInList =
+          lastFocusWasInSelectList ||
+          (typeof document !== "undefined" &&
+            Boolean(document.activeElement?.closest("#select-options-list")));
         // Preserve activeTab and filterText while re-mapping selections by stable item identity across ui.select.update.
         const curTab = untrack(activeTab);
         const nextTab = tabs.length > 0 ? Math.min(curTab, tabs.length - 1) : 0;
@@ -401,6 +431,17 @@ export function InteractionDialog(props: InteractionDialogProps) {
           return remapped;
         });
         prevSelectParams = d.params;
+        if (wasInList) {
+          queueMicrotask(() => {
+            if (`${props.dialog?.kind}:${String(props.dialog?.rpcId)}` !== dialogKeyStr) return;
+            const target =
+              document.getElementById(`select-opt-${activeSelectIdx()}`) ??
+              document.getElementById("select-options-list");
+            if (target && document.activeElement !== target) {
+              target.focus({ preventScroll: true });
+            }
+          });
+        }
         return;
       }
       const selectedTabIdx = tabs.findIndex((t) => t.selected === true);
@@ -1158,6 +1199,9 @@ export function InteractionDialog(props: InteractionDialogProps) {
       open={Boolean(props.dialog)}
       onOpenChange={(open) => !open && requestDialogCancel()}
       layer="top"
+      contentRef={(el) => {
+        dialogContentRef = el;
+      }}
       fallbackFocus={props.fallbackFocus}
       onEscapeKeyDown={handleDialogEscapeKeyDown}
       onKeyDown={handleDialogKeyDown}
@@ -1430,6 +1474,9 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                 : "Filter options…"
                           }
                           value={filterText()}
+                          onFocus={() => {
+                            lastFocusWasInSelectList = false;
+                          }}
                           onInput={(e) => {
                             pointerMovedSinceKeyboard = false;
                             setSelectionClearedByUpdate(false);
@@ -1441,9 +1488,21 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         <div
                           id="select-options-list"
                           role={selectDialog()?.params.multi ? "group" : "listbox"}
-                          tabIndex={selectDialog()?.params.allow_search === false || selectHasPlainKey() ? -1 : undefined}
+                          tabIndex={-1}
                           aria-label={selectDialog()?.params.title || "Options"}
                           style={{ display: "flex", "flex-direction": "column", gap: "4px" }}
+                          onFocus={() => {
+                            lastFocusWasInSelectList = true;
+                          }}
+                          onFocusIn={() => {
+                            lastFocusWasInSelectList = true;
+                          }}
+                          onFocusOut={(e) => {
+                            const next = e.relatedTarget;
+                            if (next instanceof Element && !next.closest("#select-options-list")) {
+                              lastFocusWasInSelectList = false;
+                            }
+                          }}
                           onMouseMove={(e) => {
                             if (!lastPointerPos) {
                               lastPointerPos = { x: e.clientX, y: e.clientY };
@@ -1496,6 +1555,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                     }
                                   }}
                                   onFocus={() => {
+                                    lastFocusWasInSelectList = true;
                                     if (isSelectableSelectItem(item)) {
                                       setSelectionClearedByUpdate(false);
                                       setSelectedIdx(idx);

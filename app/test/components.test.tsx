@@ -8305,5 +8305,156 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(toolBdis.every((el) => !el.textContent?.includes("\u202e") || el.textContent.includes("\u202c"))).toBe(true);
     expect(bidiToolsRoot.querySelector(".tool-pre")?.textContent).toBe("Raw plan output \u202efdp\u202c");
     expect(bidiToolsRoot.querySelector(".tool-pre bdi")?.textContent).toBe("\u202efdp\u202c");
+
+    // 8. Multi-level forked sessions (Parent -> Fork1 -> Fork2) remain visible, searchable, active-highlighted, and cycle-safe in Sidebar
+    const deepSelected: string[] = [];
+    const deepSb = mount(() => (
+      <Sidebar
+        open={true}
+        activeSessionId="s-deep-fork2"
+        sessions={[
+          { session_id: "s-deep-parent", name: "RootParent", cwd: "/repo", loaded: false, updated_at: 100 },
+          { session_id: "s-deep-fork1", parent_session_id: "s-deep-parent", name: "Fork Level 1", cwd: "/repo", loaded: false, updated_at: 95 },
+          { session_id: "s-deep-fork2", parent_session_id: "s-deep-fork1", name: "Fork Level 2", cwd: "/repo", loaded: true, updated_at: 90 },
+          { session_id: "s-cyc-a", parent_session_id: "s-cyc-b", name: "Cycle A", cwd: "/repo", loaded: false, updated_at: 80 },
+          { session_id: "s-cyc-b", parent_session_id: "s-cyc-a", name: "Cycle B", cwd: "/repo", loaded: false, updated_at: 79 },
+        ]}
+        subagents={[
+          { subagent_id: "sa-under-fork1", parent_session_id: "s-deep-fork1", name: "SubUnderFork1", status: "running", started_at_ms: 10 },
+        ]}
+        onSelect={(sid) => deepSelected.push(sid)}
+        onCreate={() => {}}
+        onFork={() => {}}
+        onDelete={() => {}}
+      />
+    ));
+    await Bun.sleep(10);
+    const deepFork2Btn = deepSb.querySelector('button[aria-label="Open forked session Fork Level 2"]') as HTMLButtonElement;
+    expect(deepFork2Btn).not.toBeNull();
+    expect(deepFork2Btn.classList.contains("active")).toBe(true);
+    expect(deepFork2Btn.getAttribute("aria-current")).toBe("true");
+    expect(deepFork2Btn.getAttribute("data-tree-depth")).toBe("2");
+    expect(deepSb.querySelector('button[aria-label="Open forked session Fork Level 1"]')).not.toBeNull();
+    expect(deepSb.querySelector('button[aria-label="Peek child SubUnderFork1"]')).not.toBeNull();
+    // Cycle-guarded sessions remain visible as roots
+    expect(deepSb.textContent).toContain("Cycle A");
+    expect(deepSb.textContent).toContain("Cycle B");
+    deepFork2Btn.click();
+    expect(deepSelected).toContain("s-deep-fork2");
+    // Search matches 2nd-level descendant
+    const deepSearch = deepSb.querySelector('input[aria-label="Search sessions"]') as HTMLInputElement;
+    deepSearch.value = "Fork Level 2";
+    deepSearch.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    expect(deepSb.querySelector('button[aria-label="Open forked session Fork Level 2"]')).not.toBeNull();
+
+    // 9. InteractionDialog dynamic focus transitions:
+    //    (a) queued select -> confirm -> elicitation keeps focus inside .dialog-content
+    //    (b) ui.select.update preserves focus in #select-options-list
+    //    (c) empty tab via ]/[ with allow_search=true & no plain keys focuses #select-options-list
+    const qConfirmRes: unknown[] = [];
+    const qElicitRes: unknown[] = [];
+    const updSelRes: unknown[] = [];
+    const [dynDlg, setDynDlg] = createSignal<PendingDialog | undefined>({
+      kind: "select",
+      rpcId: "dyn-1",
+      params: {
+        title: "Dynamic Tab Select",
+        tabs: [
+          { label: "Main", items: [{ label: "Alpha" }, { label: "Beta" }] },
+          { label: "Empty", items: [] },
+        ],
+      },
+      resolve: (r) => updSelRes.push(r),
+    });
+    mount(() => <InteractionDialog dialog={dynDlg()} />);
+    await Bun.sleep(25);
+    const optAlpha = document.getElementById("select-opt-0") as HTMLButtonElement;
+    expect(optAlpha).not.toBeNull();
+    optAlpha.focus();
+    expect(document.activeElement).toBe(optAlpha);
+    // (c) ']' from #select-opt-0 into empty tab focuses #select-options-list (not document.body)
+    optAlpha.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true }));
+    await Bun.sleep(20);
+    expect(document.activeElement?.id).toBe("select-options-list");
+    // ']' again switches back to Main tab and focuses #select-opt-0
+    document.getElementById("select-options-list")!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true }),
+    );
+    await Bun.sleep(20);
+    expect(document.activeElement?.id).toBe("select-opt-0");
+
+    // (b) ui.select.update reorders options while #select-opt-1 has focus
+    setDynDlg({
+      kind: "select",
+      rpcId: "dyn-upd",
+      params: {
+        title: "Updatable Select",
+        keys: [{ key: "w", label: "workspace" }],
+        items: [
+          { id: "i1", label: "First" },
+          { id: "i2", label: "Second" },
+        ],
+      },
+      resolve: (r) => updSelRes.push(r),
+    });
+    await Bun.sleep(25);
+    const optSecond = document.getElementById("select-opt-1") as HTMLButtonElement;
+    optSecond.focus();
+    expect(document.activeElement?.id).toBe("select-opt-1");
+    setDynDlg({
+      kind: "select",
+      rpcId: "dyn-upd",
+      params: {
+        title: "Updatable Select",
+        keys: [{ key: "w", label: "workspace" }],
+        items: [
+          { id: "i0", label: "Zero" },
+          { id: "i1", label: "First" },
+          { id: "i2", label: "Second" },
+        ],
+      },
+      resolve: (r) => updSelRes.push(r),
+    });
+    await Bun.sleep(25);
+    expect(document.activeElement?.id).toBe("select-opt-2");
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+    await Bun.sleep(15);
+    expect(updSelRes[0]).toMatchObject({ index: 2, item_id: "i2" });
+
+    // (a) Queued select -> confirm -> elicitation focuses inside .dialog-content and keeps shortcuts working
+    setDynDlg({
+      kind: "confirm",
+      rpcId: "dyn-confirm",
+      params: { prompt: "Proceed with action?" },
+      resolve: (r) => qConfirmRes.push(r),
+    });
+    await Bun.sleep(25);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.closest(".dialog-content")).not.toBeNull();
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "y", bubbles: true, cancelable: true }),
+    );
+    await Bun.sleep(15);
+    expect(qConfirmRes[0]).toEqual({ confirmed: true });
+
+    setDynDlg({
+      kind: "elicitation",
+      rpcId: "dyn-elicit",
+      params: {
+        server: "srv",
+        message: "Provide token",
+        requested_schema: { type: "object", properties: { token: { type: "string", title: "Token" } } },
+      },
+      resolve: (r) => qElicitRes.push(r),
+    });
+    await Bun.sleep(25);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.closest(".dialog-content")).not.toBeNull();
+    expect((document.activeElement as HTMLElement)?.id).toBe("elicit-token");
+    setDynDlg(undefined);
+    await Bun.sleep(20);
   });
 });

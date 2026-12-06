@@ -1,5 +1,5 @@
 import { Dialog } from "@kobalte/core/dialog";
-import { createEffect, type JSX } from "solid-js";
+import { createRenderEffect, type JSX } from "solid-js";
 import { cn, focusElementSafely, isUsableFocusElement } from "../../lib/utils";
 
 export interface AppDialogProps {
@@ -8,6 +8,7 @@ export interface AppDialogProps {
   role?: "dialog" | "alertdialog";
   contentClass?: string;
   overlayClass?: string;
+  contentRef?: (el: HTMLDivElement) => void;
   dataComponent?: string;
   /** Allow an elevated ApprovalCard to stay interactive without dismissing this dialog (used by RPC InteractionDialog). */
   allowApprovalCoexistence?: boolean;
@@ -40,7 +41,7 @@ export function AppDialog(props: AppDialogProps) {
     }
   };
 
-  createEffect(() => {
+  createRenderEffect(() => {
     const isOpen = props.open;
     if (isOpen && !wasOpen && typeof document !== "undefined") {
       const active = document.activeElement;
@@ -64,6 +65,8 @@ export function AppDialog(props: AppDialogProps) {
         />
         <div class={cn("dialog-positioner", isTopLayer() && "dialog-layer-top")}>
           <Dialog.Content
+            ref={props.contentRef}
+            tabIndex={-1}
             role={props.role}
             class={cn("dialog-content", props.contentClass)}
             data-component={props.dataComponent}

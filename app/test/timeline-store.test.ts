@@ -8655,6 +8655,39 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       expect(store.archivedSessions().some((s) => s.session_id === "arch-1")).toBe(false);
       expect(store.sessions().some((s) => s.session_id === "arch-1")).toBe(true);
 
+      // #53: /archive on unsaved empty session where Core refuses ("Nothing saved to archive") stays on active session and does NOT broadcast session-archived
+      await store.createSession();
+      await Bun.sleep(20);
+      const unsavedSid = store.activeSession()?.session_id ?? "";
+      expect(unsavedSid).not.toBe("");
+      const prevSyncVal = localStorage.getItem("mare:web:session-sync-event");
+      const origOnSendUnsaved = ws.onSend;
+      ws.onSend = (msg, emit) => {
+        if (msg.method === "commands.run" && String(msg.params?.line ?? "").trim() === "/archive") {
+          queueMicrotask(() => {
+            emit({
+              jsonrpc: "2.0",
+              method: "event",
+              params: { type: "ui.notify", session_id: unsavedSid, data: { message: "Nothing saved to archive", level: "info" } },
+            });
+            emit({ jsonrpc: "2.0", id: msg.id, result: { result: "Nothing saved to archive" } });
+          });
+          return;
+        }
+        origOnSendUnsaved?.(msg, emit);
+      };
+      await store.sendPrompt("/archive");
+      await Bun.sleep(30);
+      ws.onSend = origOnSendUnsaved;
+      expect(store.activeSession()?.session_id).toBe(unsavedSid);
+      expect(store.toasts().some((t) => t.text.includes("Nothing saved to archive"))).toBe(true);
+      const afterSyncVal = localStorage.getItem("mare:web:session-sync-event");
+      if (afterSyncVal && afterSyncVal !== prevSyncVal) {
+        expect(JSON.parse(afterSyncVal).kind).not.toBe("session-archived");
+      }
+      await store.switchSession("s1");
+      await Bun.sleep(20);
+
       // #53: /archive on active session closes/switches smoothly to another active session and updates lists
       await store.sendPrompt("/archive");
       await Bun.sleep(30);

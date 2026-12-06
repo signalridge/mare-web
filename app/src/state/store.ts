@@ -3844,14 +3844,14 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     );
   }
 
-  async function refreshSessions(): Promise<void> {
+  async function fetchAndApplySessions(): Promise<SessionSummary[] | null> {
     const fetchGen = ++sessionsFetchGen;
     try {
       const res = await rpc.call<{ data: SessionSummary[]; next_cursor?: string | null }>(
         "session.list",
         { limit: 50 },
       );
-      if (fetchGen !== sessionsFetchGen) return;
+      if (fetchGen !== sessionsFetchGen) return null;
       const list = (res.data ?? [])
         .map(normalizeSessionSummary)
         .filter((s) => !recentlyDeletedSessionIds.has(s.session_id));
@@ -3872,9 +3872,14 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       }
       setSessions(mergeLiveSession(list, activeSession()));
       void prefetchLoadedSessionPreviews(list);
+      return list;
     } catch {
-      // Non-fatal
+      return null;
     }
+  }
+
+  async function refreshSessions(): Promise<void> {
+    await fetchAndApplySessions();
   }
 
   let archivedFetchGen = 0;
@@ -4698,6 +4703,25 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     return switchingSession || pendingSwitchSessionId !== null || sessionLoading();
   }
 
+  function isSessionLikelyUnsaved(
+    wasActive: boolean,
+    targetSummary?: SessionSummary,
+  ): boolean {
+    if (wasActive) {
+      return (
+        timeline().every((e) => e.kind !== "user" && e.kind !== "assistant") &&
+        !targetSummary?.leaf_entry_id &&
+        !targetSummary?.leaf_id
+      );
+    }
+    return Boolean(
+      targetSummary &&
+        !targetSummary.leaf_entry_id &&
+        !targetSummary.leaf_id &&
+        (!targetSummary.path || targetSummary.ephemeral),
+    );
+  }
+
   async function deleteSession(sessionId: string): Promise<void> {
     if (isSessionTransitionInFlight()) {
       pushToast("Please wait for the current session transition to finish before deleting.", "warning");
@@ -4712,16 +4736,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     const targetSummary =
       sessions().find((s) => s.session_id === sessionId) ??
       archivedSessions().find((s) => s.session_id === sessionId);
-    const wasLikelyUnsaved = wasActive
-      ? timeline().every((e) => e.kind !== "user" && e.kind !== "assistant") &&
-        !targetSummary?.leaf_entry_id &&
-        !targetSummary?.leaf_id
-      : Boolean(
-          targetSummary &&
-            !targetSummary.leaf_entry_id &&
-            !targetSummary.leaf_id &&
-            (!targetSummary.path || targetSummary.ephemeral),
-        );
+    const wasLikelyUnsaved = isSessionLikelyUnsaved(wasActive, targetSummary);
     const myTransGen = wasActive ? beginSessionTransition() : sessionTransitionGen;
     let deletingPending = false;
     let closedBeforeDelete = false;
@@ -4785,16 +4800,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     const prevActive = activeSession();
     const wasActive = prevActive?.session_id === sessionId;
     const targetSummary = sessions().find((s) => s.session_id === sessionId);
-    const wasLikelyUnsaved = wasActive
-      ? timeline().every((e) => e.kind !== "user" && e.kind !== "assistant") &&
-        !targetSummary?.leaf_entry_id &&
-        !targetSummary?.leaf_id
-      : Boolean(
-          targetSummary &&
-            !targetSummary.leaf_entry_id &&
-            !targetSummary.leaf_id &&
-            (!targetSummary.path || targetSummary.ephemeral),
-        );
+    const wasLikelyUnsaved = isSessionLikelyUnsaved(wasActive, targetSummary);
     if (wasLikelyUnsaved) {
       pushToast("Only saved threads with conversation history can be archived.", "warning");
       return;
@@ -5125,6 +5131,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           pushToast("Use the sidebar or Command Palette (Ctrl+K) to switch sessions in Web.", "info");
           return;
         }
+        const prevSummary = sessions().find((item) => item.session_id === s.session_id);
+        const wasLikelyUnsaved = isSessionLikelyUnsaved(true, prevSummary);
         const prevToastSeq = toastActivitySeq;
         const prevOverlaySeq = overlayActivitySeq;
         const res = await rpc.call<{ result?: unknown }>("commands.run", {
@@ -5147,16 +5155,25 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           pendingSwitchSessionId = "__archiving__";
           setSessionLoading(true);
           try {
-            await refreshSessions();
+            const [rawActiveList] = await Promise.all([
+              fetchAndApplySessions(),
+              refreshArchivedSessions(),
+            ]);
             if (myTransGen !== sessionTransitionGen) return;
-            const stillActive = sessions().some(
-              (item) => item.session_id === s.session_id && !item.archived,
-            );
-            if (!stillActive || /^\/archive\s*$/.test(trimmed)) {
+            const stillInServerActive = rawActiveList
+              ? rawActiveList.some((item) => item.session_id === s.session_id && !item.archived)
+              : sessions().some((item) => item.session_id === s.session_id && !item.archived);
+            const inArchivedList = archivedSessions().some((item) => item.session_id === s.session_id);
+            const didArchiveActive =
+              inArchivedList ||
+              (!stillInServerActive && !wasLikelyUnsaved && /^\/archive\s*$/.test(trimmed));
+            if (didArchiveActive) {
               broadcastSessionSync("session-archived", s.session_id);
               await retireSessionAndSelectNext(s.session_id, true, myTransGen, true);
             } else {
-              broadcastSessionSync("catalog-changed", s.session_id);
+              if (!wasLikelyUnsaved) {
+                broadcastSessionSync("catalog-changed", s.session_id);
+              }
               recoverFailedSessionTransition(s, myTransGen);
             }
           } finally {

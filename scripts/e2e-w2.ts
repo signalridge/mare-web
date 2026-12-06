@@ -79,6 +79,12 @@ const fauxScript = [
   {
     text: "Tab 2 follow-up after archive.",
   },
+  {
+    text: "Fork1 level turn completed.",
+  },
+  {
+    text: "Fork2 deep turn completed.",
+  },
 ];
 
 async function waitForConnected(page: Page) {
@@ -158,6 +164,7 @@ async function runRealMareW2Suite() {
     // Send first real turn on s1 -> creates prompt history (#80) + first-prompt preview (#93)
     console.log("[e2e:w2] 5. Sending Turn 1 + checking #80 history & #93 preview...");
     await textarea.fill("First alpha prompt for preview");
+    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 5_000 });
     await textarea.press("Enter");
     try {
       await page.waitForFunction(
@@ -573,6 +580,121 @@ async function runRealMareW2Suite() {
       throw new Error(`#95 unarchive failed; diag=${JSON.stringify(diag)}`);
     }
 
+    // #58/#93 (multi-level forks ParentS1 -> Fork1 -> Fork2) & #53 (/archive on unsaved empty session stays put)
+    console.log("[e2e:w2] 11b. Checking #58/#93 multi-level fork reload & #53 /archive on unsaved empty thread...");
+    const restoredParentRow = page.locator('.session-row:has-text("Renamed From Tab1")').first();
+    await restoredParentRow.locator("button.session-item-select").click();
+    await page.waitForFunction(
+      () => document.querySelector(".session-item.active")?.textContent?.includes("Renamed From Tab1") &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
+      null,
+      { timeout: 8_000 },
+    );
+    await textarea.fill("/clone");
+    await textarea.press("Enter");
+    await page.waitForFunction(
+      () =>
+        Boolean(document.querySelector(".sidebar-tree-child.active")) &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
+      null,
+      { timeout: 8_000 },
+    );
+    await textarea.fill("Persist Fork1 level turn");
+    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 5_000 });
+    await textarea.press("Enter");
+    await page.waitForFunction(
+      () => {
+        const items = Array.from(document.querySelectorAll(".msg-user, .msg-assistant"));
+        const last = items[items.length - 1];
+        return (
+          document.body.innerText.includes("Persist Fork1 level turn") &&
+          Boolean(last?.classList.contains("msg-assistant")) &&
+          document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false"
+        );
+      },
+      null,
+      { timeout: 10_000 },
+    );
+    await textarea.fill("/clone");
+    await textarea.press("Enter");
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('.sidebar-tree-child[data-tree-depth="2"].active').length === 1 &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
+      null,
+      { timeout: 8_000 },
+    );
+    await textarea.fill("Persist Fork2 deep turn");
+    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 5_000 });
+    await textarea.press("Enter");
+    try {
+      await page.waitForFunction(
+        () => {
+          const items = Array.from(document.querySelectorAll(".msg-user, .msg-assistant"));
+          const last = items[items.length - 1];
+          return (
+            document.body.innerText.includes("Persist Fork2 deep turn") &&
+            Boolean(last?.classList.contains("msg-assistant")) &&
+            document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false"
+          );
+        },
+        null,
+        { timeout: 10_000 },
+      );
+    } catch {
+      const diag = await page.evaluate(() => ({
+        val: document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")?.value,
+        busy: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy"),
+        sync: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state"),
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        msgs: Array.from(document.querySelectorAll(".msg-user, .msg-assistant")).map((m) => m.textContent?.slice(0, 60)),
+      }));
+      throw new Error(`Step 11b Fork2 turn timeout; diag=${JSON.stringify(diag)}`);
+    }
+
+    // #53: Create unsaved empty session -> /archive must warn "Nothing saved to archive" and stay on the empty session
+    await page.getByRole("button", { name: "New thread" }).click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector(".sidebar-tree-child.active") === null &&
+        !document.body.innerText.includes("Persist Fork2 deep turn") &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
+      null,
+      { timeout: 8_000 },
+    );
+    await textarea.fill("/archive");
+    await textarea.press("Enter");
+    await page.waitForFunction(
+      () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.includes("Nothing saved to archive")),
+      null,
+      { timeout: 8_000 },
+    );
+    await page.waitForTimeout(250);
+    const stayedUnsaved = await page.evaluate(() => ({
+      activeTitle: document.querySelector(".session-item.active")?.textContent ?? "",
+      hasDeepTurn: document.body.innerText.includes("Persist Fork2 deep turn"),
+      hasFork1Turn: document.body.innerText.includes("Persist Fork1 level turn"),
+    }));
+    assert(
+      !stayedUnsaved.activeTitle.includes("Renamed From Tab1") && !stayedUnsaved.hasDeepTurn && !stayedUnsaved.hasFork1Turn,
+      `#53: /archive on unsaved empty session must stay on empty thread, got ${JSON.stringify(stayedUnsaved)}`,
+    );
+
+    // Reload page -> expand Renamed From Tab1 -> both Fork1 and Fork2 (depth=2) are visible and clickable
+    await page.reload();
+    await waitForConnected(page);
+    const expandAfterReload = page.locator('button[aria-label^="Expand forked sessions for Renamed From Tab1"]').first();
+    await expandAfterReload.waitFor({ state: "visible", timeout: 8_000 });
+    await expandAfterReload.click();
+    const deepChildBtn = page.locator('.sidebar-tree-child[data-tree-depth="2"]').first();
+    await deepChildBtn.waitFor({ state: "visible", timeout: 5_000 });
+    await deepChildBtn.click();
+    await page.waitForFunction(
+      () => document.body.innerText.includes("Persist Fork2 deep turn"),
+      null,
+      { timeout: 8_000 },
+    );
+
     // #55, #60, #77, #87: Command Palette Alt+X toggle (from non-input -> closes while filter focused), backdrop focus, StatusBar picker focus, ui.confirm y/n, ui.editor Ctrl+Enter & dirty Escape
     console.log("[e2e:w2] 12. Checking #55/#60/#77 shortcuts & focus + #87 live ui.confirm / ui.editor...");
     const headerBtn = page.locator('[data-component="mare-app"] header button').first();
@@ -960,6 +1082,132 @@ async function runMockedW2DialogsAndSubagentsSuite() {
       JSON.stringify(rpcResponses.get(9514)?.result?.selected_indices) === "[1]",
       `#61: expected multi Ctrl+Space to select [1], got ${JSON.stringify(rpcResponses.get(9514))}`,
     );
+
+    // E) ui.select.update preserves DOM focus inside #select-options-list so 'w' / Enter still work
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9515,
+        method: "ui.select",
+        params: {
+          select_id: "sel-upd-1",
+          title: "Updatable focus select",
+          keys: [{ key: "w", label: "workspace" }],
+          items: [
+            { id: "a", label: "First" },
+            { id: "b", label: "Second" },
+          ],
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(30);
+    assert((await page.evaluate(() => document.activeElement?.id)) === "select-opt-1", "#61: expected focus on #select-opt-1 before update");
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "ui.select.update",
+        params: {
+          select_id: "sel-upd-1",
+          items: [
+            { id: "z", label: "Zero" },
+            { id: "a", label: "First" },
+            { id: "b", label: "Second" },
+          ],
+        },
+      }),
+    );
+    await page.waitForFunction(() => document.activeElement?.id === "select-opt-2", null, { timeout: 3_000 });
+    await page.keyboard.press("w");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    assert(
+      rpcResponses.get(9515)?.result?.index === 2 && rpcResponses.get(9515)?.result?.key === "w",
+      `#61: expected ui.select.update focus + 'w' to return index 2 key 'w', got ${JSON.stringify(rpcResponses.get(9515))}`,
+    );
+
+    // F) Empty tab via ']' in ui.select with allow_search=true & no plain keys keeps focus on #select-options-list
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9516,
+        method: "ui.select",
+        params: {
+          title: "Empty tab focus",
+          tabs: [
+            { label: "NonEmpty", items: [{ label: "Alpha" }] },
+            { label: "EmptyTab", items: [] },
+          ],
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(30);
+    assert((await page.evaluate(() => document.activeElement?.id)) === "select-opt-0", "#61: Tab must focus #select-opt-0");
+    await page.keyboard.press("]");
+    await page.waitForFunction(() => document.activeElement?.id === "select-options-list", null, { timeout: 3_000 });
+    await page.keyboard.press("]");
+    await page.waitForFunction(() => document.activeElement?.id === "select-opt-0", null, { timeout: 3_000 });
+    await page.keyboard.press("Escape");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+
+    // G) Queued ui.select -> ui.confirm -> mcp.elicitation keeps focus inside .dialog-content (never BODY)
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9521,
+        method: "ui.select",
+        params: { title: "Queued Select", allow_search: false, items: [{ label: "One" }] },
+      }),
+    );
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9522,
+        method: "ui.confirm",
+        params: { prompt: "Queued Confirm?" },
+      }),
+    );
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9523,
+        method: "mcp.elicitation",
+        params: {
+          server: "mock-mcp",
+          message: "Queued Elicitation",
+          requested_schema: { type: "object", properties: { secret: { type: "string", title: "Secret" } } },
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(
+      () => document.querySelector('.dialog-content:not([data-closed])')?.textContent?.includes("Queued Confirm?"),
+      null,
+      { timeout: 5_000 },
+    );
+    await page.waitForFunction(
+      () => Boolean(document.activeElement && document.activeElement !== document.body && document.activeElement.closest('.dialog-content:not([data-closed])')),
+      null,
+      { timeout: 3_000 },
+    );
+    await page.keyboard.press("y");
+    await page.waitForFunction(
+      () => document.querySelector('.dialog-content:not([data-closed])')?.textContent?.includes("Queued Elicitation"),
+      null,
+      { timeout: 5_000 },
+    );
+    assert(rpcResponses.get(9522)?.result?.confirmed === true, `#60: expected queued confirm resolved by 'y', got ${JSON.stringify(rpcResponses.get(9522))}`);
+    await page.waitForFunction(
+      () => Boolean(document.activeElement && document.activeElement !== document.body && document.activeElement.closest('.dialog-content:not([data-closed])')),
+      null,
+      { timeout: 3_000 },
+    );
+    await page.keyboard.press("Escape");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    assert(rpcResponses.get(9523)?.result?.action === "cancel", `#60: expected queued elicitation cancelled by Escape, got ${JSON.stringify(rpcResponses.get(9523))}`);
 
     // #63: ui.questions initial focus NOT on Skip & allow_skip=false blocks empty submit
     wsClient.send(

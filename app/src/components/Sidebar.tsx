@@ -82,6 +82,33 @@ export interface SidebarChildNode {
   status: string;
   metaText: string;
   tooltip: string;
+  depth?: number;
+  directParentId?: string;
+}
+
+function resolveRootParentId(
+  parentId: string | undefined,
+  map: Map<string, SessionSummary>,
+  selfId?: string,
+): { rootId: string; depth: number } | undefined {
+  if (!parentId || parentId === selfId || !map.has(parentId)) return undefined;
+  const visited = new Set<string>();
+  if (selfId) visited.add(selfId);
+  let cur: string = parentId;
+  let depth = 1;
+  while (!visited.has(cur)) {
+    visited.add(cur);
+    const nextParent = map.get(cur)?.parent_session_id;
+    if (!nextParent || !map.has(nextParent)) {
+      return { rootId: cur, depth };
+    }
+    if (visited.has(nextParent)) {
+      return nextParent === selfId ? undefined : { rootId: cur, depth };
+    }
+    cur = nextParent;
+    depth += 1;
+  }
+  return undefined;
 }
 
 export interface SidebarProps {
@@ -180,64 +207,69 @@ export function Sidebar(props: SidebarProps) {
   createEffect(() => {
     const activeSid = props.activeSessionId;
     if (!activeSid) return;
-    const active = sessionById().get(activeSid);
-    const parentId = active?.parent_session_id;
-    if (parentId && sessionById().has(parentId)) {
-      setExpandedParents((prev) => (prev[parentId] ? prev : { ...prev, [parentId]: true }));
+    const map = sessionById();
+    const active = map.get(activeSid);
+    const resolved = resolveRootParentId(active?.parent_session_id, map, activeSid);
+    if (resolved) {
+      setExpandedParents((prev) =>
+        prev[resolved.rootId] ? prev : { ...prev, [resolved.rootId]: true },
+      );
     }
   });
 
   const childrenByParent = createMemo(() => {
     const byParent = new Map<string, SidebarChildNode[]>();
     const map = sessionById();
-    const seenChildIds = new Map<string, Map<string, number>>();
+    const directChildren = new Map<string, SidebarChildNode[]>();
+    const seenByRoot = new Map<string, Map<string, SidebarChildNode>>();
 
-    const addChild = (parentId: string, node: SidebarChildNode) => {
-      let idxMap = seenChildIds.get(parentId);
-      if (!idxMap) {
-        idxMap = new Map();
-        seenChildIds.set(parentId, idxMap);
+    const addChild = (rootId: string, directParentId: string, node: SidebarChildNode) => {
+      let rootSeen = seenByRoot.get(rootId);
+      if (!rootSeen) {
+        rootSeen = new Map();
+        seenByRoot.set(rootId, rootSeen);
       }
-      const list = byParent.get(parentId) ?? [];
-      const existingIdx = idxMap.get(node.id);
-      if (existingIdx !== undefined) {
-        list[existingIdx] = {
-          ...list[existingIdx]!,
-          kind: node.kind,
-          label: node.label || list[existingIdx]!.label,
-          status: node.status,
-          metaText: node.metaText || list[existingIdx]!.metaText,
-          tooltip: node.tooltip || list[existingIdx]!.tooltip,
-        };
-      } else {
-        idxMap.set(node.id, list.length);
-        list.push(node);
-        byParent.set(parentId, list);
+      const existing = rootSeen.get(node.id);
+      if (existing) {
+        existing.kind = node.kind;
+        existing.label = node.label || existing.label;
+        existing.status = node.status;
+        existing.metaText = node.metaText || existing.metaText;
+        existing.tooltip = node.tooltip || existing.tooltip;
+        existing.directParentId = node.directParentId || existing.directParentId;
+        return;
       }
+      const entry: SidebarChildNode = { ...node, directParentId };
+      rootSeen.set(node.id, entry);
+      const list = directChildren.get(directParentId) ?? [];
+      list.push(entry);
+      directChildren.set(directParentId, list);
     };
 
     for (const s of props.sessions) {
-      if (s.parent_session_id && map.has(s.parent_session_id)) {
-        const label = resolveSessionDisplayTitle(s, props.sessionPreviews, true);
-        const status = s.status === "busy" ? "running" : "idle";
-        const knownSubagent = (props.subagents ?? []).some((sa) => sa.subagent_id === s.session_id);
-        addChild(s.parent_session_id, {
-          id: s.session_id,
-          kind: knownSubagent ? "subagent" : "session",
-          label,
-          status,
-          metaText: formatRelativeTime(sessionTimestampMs(s)) || status,
-          tooltip: `${label}\n${s.session_id}`,
-        });
-      }
+      const resolved = resolveRootParentId(s.parent_session_id, map, s.session_id);
+      if (!resolved) continue;
+      const label = resolveSessionDisplayTitle(s, props.sessionPreviews, true);
+      const status = s.status === "busy" ? "running" : "idle";
+      const knownSubagent = (props.subagents ?? []).some((sa) => sa.subagent_id === s.session_id);
+      addChild(resolved.rootId, s.parent_session_id!, {
+        id: s.session_id,
+        kind: knownSubagent ? "subagent" : "session",
+        label,
+        status,
+        metaText: formatRelativeTime(sessionTimestampMs(s)) || status,
+        tooltip: `${label}\n${s.session_id}`,
+      });
     }
 
     for (const sa of props.subagents ?? []) {
       const parentId = sa.parent_session_id ?? props.activeSessionId;
       if (!parentId || !map.has(parentId)) continue;
+      const resolved = resolveRootParentId(parentId, map);
+      const rootId = resolved ? resolved.rootId : parentId;
       const label = sa.label || sa.name || sa.task || sa.subagent_id.slice(0, 10);
       const elapsed = formatShortDuration(sa.started_at_ms, sa.ended_at_ms);
-      addChild(parentId, {
+      addChild(rootId, parentId, {
         id: sa.subagent_id,
         kind: "subagent",
         label,
@@ -245,6 +277,30 @@ export function Sidebar(props: SidebarProps) {
         metaText: elapsed || sa.status,
         tooltip: [label, sa.type ? `[${sa.type}]` : "", sa.status, sa.task || ""].filter(Boolean).join(" · "),
       });
+    }
+
+    for (const rootId of seenByRoot.keys()) {
+      const flat: SidebarChildNode[] = [];
+      const visited = new Set<string>([rootId]);
+      const visit = (parentId: string, depth: number) => {
+        for (const child of directChildren.get(parentId) ?? []) {
+          if (visited.has(child.id)) continue;
+          visited.add(child.id);
+          flat.push({ ...child, depth });
+          visit(child.id, depth + 1);
+        }
+      };
+      visit(rootId, 1);
+      for (const node of seenByRoot.get(rootId)!.values()) {
+        if (!visited.has(node.id)) {
+          visited.add(node.id);
+          flat.push({ ...node, depth: 1 });
+          visit(node.id, 2);
+        }
+      }
+      if (flat.length > 0) {
+        byParent.set(rootId, flat);
+      }
     }
 
     return byParent;
@@ -266,7 +322,7 @@ export function Sidebar(props: SidebarProps) {
   const filteredRoots = createMemo(() => {
     const map = sessionById();
     const roots = props.sessions.filter(
-      (s) => !(s.parent_session_id && map.has(s.parent_session_id)),
+      (s) => !resolveRootParentId(s.parent_session_id, map, s.session_id),
     );
     const q = query().trim().toLowerCase();
     if (!q) return roots;
@@ -562,6 +618,12 @@ export function Sidebar(props: SidebarProps) {
                                       <button
                                         type="button"
                                         class={`sidebar-tree-child ${child.kind === "session" ? "session-item" : ""} ${isFocused() ? "active" : ""}`}
+                                        data-tree-depth={child.depth ?? 1}
+                                        style={
+                                          (child.depth ?? 1) > 1
+                                            ? { "padding-left": `${8 + Math.min((child.depth ?? 1) - 1, 4) * 12}px` }
+                                            : undefined
+                                        }
                                         aria-current={isChildSessionActive() ? "true" : undefined}
                                         title={child.tooltip ? stripBidiControls(child.tooltip) : undefined}
                                         aria-label={
@@ -573,10 +635,11 @@ export function Sidebar(props: SidebarProps) {
                                           if (child.kind === "session") {
                                             props.onSelect(child.id);
                                           } else if (props.onPeekSubagent) {
-                                            if (session.session_id !== props.activeSessionId) {
-                                              props.onSelect(session.session_id);
+                                            const peekParentId = child.directParentId ?? session.session_id;
+                                            if (peekParentId !== props.activeSessionId) {
+                                              props.onSelect(peekParentId);
                                             }
-                                            props.onPeekSubagent(child.id, session.session_id);
+                                            props.onPeekSubagent(child.id, peekParentId);
                                           } else {
                                             props.onSelect(child.id);
                                           }
