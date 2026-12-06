@@ -8073,7 +8073,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
                 seq: 5,
                 baseline_id: "bl-part",
                 parts: ["entries"],
-                retained: { state: "idle" },
+                retained: { state: "idle", leaf_entry_id: "m-unfetched-tail" },
               },
             });
           });
@@ -8118,6 +8118,178 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       cleanup();
     });
     await dispose2;
+
+    // 4. Review #4: partial session.list_items pages retained on limit=1 failure, and first-page total failure still recovers into live partial notice
+    class PartialItemsFallbackWs extends StoreMockWs {
+      override send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        const reply = (res: unknown) =>
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.2.0" },
+            capabilities: {
+              methods: ["baseline.read", "session.list_items"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-pi", session_epoch: "ep-pi", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "events.subscribe") {
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-pi" } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s-pi",
+                session_epoch: "ep-pi",
+                seq: 7,
+                baseline_id: "bl-pi",
+                parts: ["entries"],
+                retained: { state: "idle", leaf_entry_id: "tail-unseen" },
+              },
+            });
+          });
+        } else if (msg.method === "baseline.read") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32000, message: "too large", data: { code: "baseline.item_too_large" } },
+            }),
+          );
+        } else if (msg.method === "session.list_items") {
+          if (msg.params?.limit === 1 && !msg.params?.cursor) {
+            reply({
+              data: [
+                {
+                  item_id: "pi-1",
+                  entry_id: "e-pi-1",
+                  type: "user_message",
+                  message: { role: "user", content: [{ type: "text", text: "Preserved page-1 item" }] },
+                },
+              ],
+              next_cursor: "pi-c2",
+            });
+          } else {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "node overflow", data: { code: "baseline.item_too_large" } },
+              }),
+            );
+          }
+        } else {
+          reply({ data: [] });
+        }
+      }
+    }
+    let ws3!: PartialItemsFallbackWs;
+    const dispose3 = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws3 = new PartialItemsFallbackWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws3.emitOpen();
+      await Bun.sleep(60);
+
+      expect(store.syncState()).toBe("live");
+      expect(JSON.stringify(store.timeline())).toContain("Preserved page-1 item");
+      expect(JSON.stringify(store.timeline())).toContain("Partial session history");
+      store.stop();
+      cleanup();
+    });
+    await dispose3;
+
+    // 5. Review #4: When page 1 item #1 fails across both baseline.read and session.list_items (idle, 0 entries), still enter live with Partial notice
+    class FirstItemTooLargeWs extends StoreMockWs {
+      override send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        const reply = (res: unknown) =>
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.2.0" },
+            capabilities: {
+              methods: ["baseline.read", "session.list_items"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-empty-ov", session_epoch: "ep-eo", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "events.subscribe") {
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-eo" } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s-empty-ov",
+                session_epoch: "ep-eo",
+                seq: 9,
+                baseline_id: "bl-eo",
+                parts: ["entries"],
+                retained: { state: "idle", leaf_entry_id: "only-huge" },
+              },
+            });
+          });
+        } else if (msg.method === "baseline.read" || msg.method === "session.list_items") {
+          queueMicrotask(() =>
+            this.emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32000, message: "item 1 too large", data: { code: "baseline.item_too_large" } },
+            }),
+          );
+        } else {
+          reply({ data: [] });
+        }
+      }
+    }
+    let ws4!: FirstItemTooLargeWs;
+    const dispose4 = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws4 = new FirstItemTooLargeWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws4.emitOpen();
+      await Bun.sleep(60);
+
+      expect(store.syncState()).toBe("live");
+      expect(store.timeline().length).toBe(1);
+      expect(store.timeline()[0]!.kind).toBe("notice");
+      expect(JSON.stringify(store.timeline())).toContain("Partial session history");
+      store.stop();
+      cleanup();
+    });
+    await dispose4;
+
+    // 6. Review #10: buildTimelineFromSessionItems maps compaction tokens_before/tokens_after
+    const compactedEntries = buildTimelineFromSessionItems([
+      {
+        item_id: "cmp-1",
+        type: "compaction",
+        summary: "Compacted 12k tokens",
+        tokens_before: 12000,
+        tokens_after: 1800,
+      },
+    ]);
+    expect(compactedEntries.length).toBe(1);
+    expect(compactedEntries[0]).toEqual({
+      kind: "compaction",
+      id: "cmp-1",
+      summary: "Compacted 12k tokens",
+      tokensBefore: 12000,
+      tokensAfter: 1800,
+    });
   });
 });
 

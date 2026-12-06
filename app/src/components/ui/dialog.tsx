@@ -80,6 +80,10 @@ export function AppDialog(props: AppDialogProps) {
             aria-modal="true"
             onOpenAutoFocus={props.onOpenAutoFocus}
             onCloseAutoFocus={(e) => {
+              if (props.open) {
+                e.preventDefault();
+                return;
+              }
               props.onCloseAutoFocus?.(e);
               const target = restoreFocusEl;
               restoreFocusEl = null;
@@ -91,7 +95,16 @@ export function AppDialog(props: AppDialogProps) {
                 !target.closest("[inert]")
               ) {
                 e.preventDefault();
-                queueMicrotask(() => target.focus());
+                queueMicrotask(() => {
+                  if (
+                    !props.open &&
+                    target.isConnected &&
+                    !target.closest("[data-closed]") &&
+                    !target.closest("[inert]")
+                  ) {
+                    target.focus();
+                  }
+                });
               }
             }}
             onEscapeKeyDown={(e) => {

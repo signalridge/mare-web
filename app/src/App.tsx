@@ -10,7 +10,14 @@ import {
   X,
 } from "lucide-solid";
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { BidiLabel, MareThemeProvider, resolveThemeAppearance, stripBidiControls } from "@mare-web/node-renderer";
+import { Portal } from "solid-js/web";
+import {
+  BidiLabel,
+  BidiText,
+  MareThemeProvider,
+  resolveThemeAppearance,
+  stripBidiControls,
+} from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
@@ -152,7 +159,8 @@ export function App(props: AppProps) {
           : null,
     ),
   );
-  const userModalOpen = () => paletteOpen() || statusDialogOpen() || sidebarDialogOpen();
+  const userModalOpen = () =>
+    paletteOpen() || statusDialogOpen() || sidebarDialogOpen() || Boolean(visibleDialog());
   const drawerCoveringElevated = () =>
     narrowViewport() &&
     (sidebarOpen() || inspectorOpen()) &&
@@ -161,9 +169,10 @@ export function App(props: AppProps) {
   const elevatedApproval = () =>
     !userModalOpen() &&
     (Boolean(store.overlay()?.open) ||
-      Boolean(visibleDialog()) ||
       activeView() !== "thread" ||
       (narrowViewport() && (sidebarOpen() || inspectorOpen())));
+  const desktopSidebarBesideElevated = () =>
+    !narrowViewport() && sidebarOpen() && activeView() !== "thread" && !store.overlay()?.open;
   const activeFlagsAttr = createMemo(() => {
     const flags = store.flags();
     const active = Object.keys(flags).filter((k) => flags[k]);
@@ -172,6 +181,7 @@ export function App(props: AppProps) {
   let mainColRef: HTMLDivElement | undefined;
   let topbarRef: HTMLElement | undefined;
   let workbenchCenterRef: HTMLDivElement | undefined;
+  let approvalDockLayerRef: HTMLDivElement | undefined;
   let sidebarToggleRef: HTMLButtonElement | undefined;
   let inspectorToggleRef: HTMLButtonElement | undefined;
   let sessionTitleBtnRef: HTMLButtonElement | undefined;
@@ -277,6 +287,7 @@ export function App(props: AppProps) {
     const lock = narrowViewport() && (sidebarOpen() || inspectorOpen());
     if (topbarRef) topbarRef.inert = lock;
     if (workbenchCenterRef) workbenchCenterRef.inert = lock;
+    if (approvalDockLayerRef) approvalDockLayerRef.inert = drawerCoveringElevated();
   });
 
   const closeSidebarIfNarrow = () => {
@@ -600,8 +611,8 @@ export function App(props: AppProps) {
       items.push({
         id: `session:${sess.session_id}`,
         category: "Session",
-        title: sess.name || "New thread",
-        subtitle: `${sess.cwd} · ${sess.session_id.slice(0, 8)}`,
+        title: stripBidiControls(sess.name || "New thread"),
+        subtitle: `${stripBidiControls(sess.cwd)} · ${sess.session_id.slice(0, 8)}`,
         run: () => void store.switchSession(sess.session_id),
       });
     }
@@ -1302,7 +1313,9 @@ export function App(props: AppProps) {
               <Show
                 when={activeView() === "thread"}
                 fallback={
-                  <div class="mgmt-scroll-wrap">
+                  <div
+                    class={`mgmt-scroll-wrap${elevatedApproval() && visibleApproval() ? " with-elevated-approval" : ""}`}
+                  >
                     <Show when={activeView() === "plugins"}>
                       <PluginsView
                         store={store}
@@ -1594,25 +1607,32 @@ export function App(props: AppProps) {
         />
         <Show when={elevatedApproval() && visibleApproval()}>
           {(approval) => (
-            <div
-              class={`approval-dock-layer${drawerCoveringElevated() ? " behind-drawer" : ""}`}
-              data-kb-top-layer=""
-            >
-              <ApprovalCard
-                approval={approval()}
-                queueCount={store.pendingApprovals().length}
-                sessions={store.sessions()}
-                activeSessionId={store.activeSession()?.session_id}
-                autoFocus={!drawerCoveringElevated() && !userModalOpen()}
-                onSwitchSession={(sid) => {
-                  setActiveView("thread");
-                  void store.switchSession(sid);
+            <Portal>
+              <div
+                ref={(el) => {
+                  approvalDockLayerRef = el;
+                  el.inert = drawerCoveringElevated();
                 }}
-                onAnswer={(decision, amendment, reason) =>
-                  store.answerApproval(approval().rpcId, decision, amendment, reason)
-                }
-              />
-            </div>
+                class={`approval-dock-layer${drawerCoveringElevated() ? " behind-drawer" : ""}${desktopSidebarBesideElevated() ? " desktop-sidebar-open" : ""}`}
+                data-kb-top-layer=""
+                inert={drawerCoveringElevated() || undefined}
+              >
+                <ApprovalCard
+                  approval={approval()}
+                  queueCount={store.pendingApprovals().length}
+                  sessions={store.sessions()}
+                  activeSessionId={store.activeSession()?.session_id}
+                  autoFocus={!drawerCoveringElevated() && !userModalOpen()}
+                  onSwitchSession={(sid) => {
+                    setActiveView("thread");
+                    void store.switchSession(sid);
+                  }}
+                  onAnswer={(decision, amendment, reason) =>
+                    store.answerApproval(approval().rpcId, decision, amendment, reason)
+                  }
+                />
+              </div>
+            </Portal>
           )}
         </Show>
         <InteractionDialog
@@ -1644,7 +1664,7 @@ export function App(props: AppProps) {
                 onFocusIn={() => store.pauseToast(t.id)}
                 onFocusOut={() => store.resumeToast(t.id)}
               >
-                <span class="toast-text">{t.text}</span>
+                <span class="toast-text"><BidiText text={t.text} /></span>
                 <button
                   type="button"
                   class="btn btn-ghost btn-sm btn-icon-sm toast-dismiss"

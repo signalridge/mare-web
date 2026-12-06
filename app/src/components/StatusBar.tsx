@@ -1,5 +1,5 @@
 import { Activity, ChevronDown, Gauge, Shield, X } from "lucide-solid";
-import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
+import { BidiLabel, isEmptyNode, NodeView, stripBidiControls, type WireNode } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show, type JSX } from "solid-js";
 import { formatCompactNum, formatWindowDuration } from "../lib/utils";
 import type {
@@ -65,6 +65,22 @@ export interface StatusBarProps {
   onDialogOpenChange?: (open: boolean) => void;
   onOpenRuntime?: () => void;
   onRegisterTriggers?: (api: { openModel: () => void; openPermission: () => void }) => void;
+}
+
+function handlePickerCloseAutoFocus(
+  e: Event,
+  stillOpen: () => boolean,
+  trigger: HTMLButtonElement | undefined,
+): void {
+  if (e.defaultPrevented || stillOpen() || !trigger?.isConnected || trigger.closest("[inert]")) {
+    return;
+  }
+  e.preventDefault();
+  queueMicrotask(() => {
+    if (!stillOpen() && trigger.isConnected && !trigger.closest("[inert]")) {
+      trigger.focus();
+    }
+  });
 }
 
 export function StatusBar(props: StatusBarProps) {
@@ -290,9 +306,12 @@ export function StatusBar(props: StatusBarProps) {
           </For>
 
           <Show when={isIntegrated() && props.workingLabel}>
-            <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
+            <span
+              class="status-telemetry-item"
+              title={props.workingDetail ? stripBidiControls(props.workingDetail) : undefined}
+            >
               <span class="status-dot dot-running" aria-hidden="true" />
-              <span>{hostStateText()}</span>
+              <span><BidiLabel text={hostStateText()} /></span>
             </span>
           </Show>
         </div>
@@ -358,12 +377,15 @@ export function StatusBar(props: StatusBarProps) {
                 )}
               </Show>
 
-              <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
+              <span
+                class="status-telemetry-item"
+                title={props.workingDetail ? stripBidiControls(props.workingDetail) : undefined}
+              >
                 <span
                   class={`status-dot ${props.busy || props.workingLabel ? "dot-running" : "dot-completed"}`}
                   aria-hidden="true"
                 />
-                <span>{hostStateText()}</span>
+                <span><BidiLabel text={hostStateText()} /></span>
               </span>
             </>
           }>
@@ -421,12 +443,7 @@ export function StatusBar(props: StatusBarProps) {
       <AppDialog
         open={modelOpen()}
         onOpenChange={setModelOpen}
-        onCloseAutoFocus={(e) => {
-          if (modelTriggerRef?.isConnected) {
-            e.preventDefault();
-            queueMicrotask(() => modelTriggerRef?.focus());
-          }
-        }}
+        onCloseAutoFocus={(e) => handlePickerCloseAutoFocus(e, modelOpen, modelTriggerRef)}
       >
         <AppDialogHeader>
           <AppDialogTitle>Model & reasoning effort</AppDialogTitle>
@@ -589,12 +606,7 @@ export function StatusBar(props: StatusBarProps) {
       <AppDialog
         open={permOpen()}
         onOpenChange={setPermOpen}
-        onCloseAutoFocus={(e) => {
-          if (permTriggerRef?.isConnected) {
-            e.preventDefault();
-            queueMicrotask(() => permTriggerRef?.focus());
-          }
-        }}
+        onCloseAutoFocus={(e) => handlePickerCloseAutoFocus(e, permOpen, permTriggerRef)}
       >
         <AppDialogHeader>
           <AppDialogTitle>Permission preset</AppDialogTitle>

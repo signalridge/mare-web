@@ -578,10 +578,12 @@ function MarkdownCodeSlot(props: {
 
   return (
     <Show
-      when={props.presentedNode() !== undefined && props.renderNode}
+      when={props.renderNode ? props.presentedNode() : undefined}
+      keyed
       fallback={
         <Show
           when={customRendered()}
+          keyed
           fallback={
             <CodeBlock
               code={props.code()}
@@ -591,13 +593,15 @@ function MarkdownCodeSlot(props: {
             />
           }
         >
-          {(custom) => custom()}
+          {(custom) => custom}
         </Show>
       }
     >
-      <div class="presented-block" data-component="presented-block">
-        {props.renderNode!(props.presentedNode()!)}
-      </div>
+      {(node) => (
+        <div class="presented-block" data-component="presented-block">
+          {props.renderNode!(node)}
+        </div>
+      )}
     </Show>
   );
 }
@@ -613,6 +617,8 @@ interface CodeMountState {
 
 interface ListItemRecord {
   hash: string;
+  lastTrailing: boolean;
+  appearance: ThemeAppearance | undefined;
   li: HTMLLIElement;
   children: BlockRecord[];
 }
@@ -620,6 +626,8 @@ interface ListItemRecord {
 interface BlockRecord {
   kind: string;
   hash: string;
+  lastTrailing?: boolean;
+  appearance?: ThemeAppearance | undefined;
   nodes: Node[];
   ordered?: boolean;
   start?: number;
@@ -627,6 +635,23 @@ interface BlockRecord {
   children?: BlockRecord[];
   items?: ListItemRecord[];
   codeMount?: CodeMountState;
+}
+
+function canReuseContainer(
+  prevHash: string,
+  prevTrailing: boolean | undefined,
+  prevAppearance: ThemeAppearance | undefined,
+  nextHash: string,
+  nextTrailing: boolean,
+  env: ReconcileEnv,
+): boolean {
+  return (
+    prevHash === nextHash &&
+    !nextTrailing &&
+    !prevTrailing &&
+    prevAppearance === env.appearance &&
+    env.presentedBlocks.length === 0
+  );
 }
 
 interface ReconcileEnv {
@@ -785,7 +810,15 @@ function buildStaticBlockRecord(
         trailing,
         env,
       );
-      return { kind: "blockquote", hash, nodes: [bq], container: bq, children };
+      return {
+        kind: "blockquote",
+        hash,
+        lastTrailing: trailing,
+        appearance: env.appearance,
+        nodes: [bq],
+        container: bq,
+        children,
+      };
     }
     case "list": {
       const listTok = tok as Tokens.List;
@@ -803,7 +836,17 @@ function buildStaticBlockRecord(
         trailing,
         env,
       );
-      return { kind: "list", hash, nodes: [listEl], ordered, start, container: listEl, items };
+      return {
+        kind: "list",
+        hash,
+        lastTrailing: trailing,
+        appearance: env.appearance,
+        nodes: [listEl],
+        ordered,
+        start,
+        container: listEl,
+        items,
+      };
     }
     case "table": {
       const tTok = tok as Tokens.Table;
@@ -871,22 +914,38 @@ function reconcileListItems(
     const hash = computeListItemHash(item);
     const prev = prevItems[i];
 
-    if (prev && prev.hash === hash && !isTrailing && env.presentedBlocks.length === 0) {
+    if (prev && canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, isTrailing, env)) {
       nextRecords[i] = prev;
       continue;
     }
 
     if (prev) {
-      const children =
-        prev.hash === hash && env.presentedBlocks.length === 0
-          ? prev.children
-          : reconcileBlockEntries(prev.li, prev.children, item.tokens, itemSlice, isTrailing, env);
-      nextRecords[i] = { hash, li: prev.li, children };
+      const children = reconcileBlockEntries(
+        prev.li,
+        prev.children,
+        item.tokens,
+        itemSlice,
+        isTrailing,
+        env,
+      );
+      nextRecords[i] = {
+        hash,
+        lastTrailing: isTrailing,
+        appearance: env.appearance,
+        li: prev.li,
+        children,
+      };
     } else {
       const li = document.createElement("li");
       const children = reconcileBlockEntries(li, [], item.tokens, itemSlice, isTrailing, env);
       listEl.appendChild(li);
-      nextRecords[i] = { hash, li, children };
+      nextRecords[i] = {
+        hash,
+        lastTrailing: isTrailing,
+        appearance: env.appearance,
+        li,
+        children,
+      };
     }
   }
 
@@ -934,7 +993,7 @@ function reconcileBlockEntries(
     }
 
     if (prev && prev.kind === "blockquote" && tok.type === "blockquote" && prev.container) {
-      if (prev.hash === hash && !trailing && env.presentedBlocks.length === 0) {
+      if (canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, trailing, env)) {
         nextEntries[i] = prev;
         continue;
       }
@@ -947,6 +1006,8 @@ function reconcileBlockEntries(
         env,
       );
       prev.hash = hash;
+      prev.lastTrailing = trailing;
+      prev.appearance = env.appearance;
       prev.children = children;
       nextEntries[i] = prev;
       continue;
@@ -960,7 +1021,7 @@ function reconcileBlockEntries(
       Boolean(prev.ordered) === Boolean((tok as Tokens.List).ordered) &&
       (prev.start ?? 1) === ((tok as Tokens.List).start || 1)
     ) {
-      if (prev.hash === hash && !trailing && env.presentedBlocks.length === 0) {
+      if (canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, trailing, env)) {
         nextEntries[i] = prev;
         continue;
       }
@@ -973,6 +1034,8 @@ function reconcileBlockEntries(
         env,
       );
       prev.hash = hash;
+      prev.lastTrailing = trailing;
+      prev.appearance = env.appearance;
       prev.items = items;
       nextEntries[i] = prev;
       continue;

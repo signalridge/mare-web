@@ -1709,6 +1709,12 @@
   z-index: 38;
 }
 
+@media (min-width: 761px) {
+  .approval-dock-layer.desktop-sidebar-open {
+    left: var(--sidebar-width);
+  }
+}
+
 .approval-dock-layer .approval-dock {
   pointer-events: auto;
   margin: 0 16px;
@@ -3025,7 +3031,8 @@
   border-radius: 0;
 }
 
-.file-card .code-block pre {
+.file-card .code-block pre,
+.rich-tool-panel .code-block pre {
   max-height: 360px;
   overflow-y: auto;
 }
@@ -3649,6 +3656,10 @@
   padding: 24px 28px 40px;
 }
 
+.mgmt-scroll-wrap.with-elevated-approval {
+  padding-bottom: min(64dvh, 580px);
+}
+
 .mgmt-view {
   max-width: 820px;
   margin: 0 auto;
@@ -3897,6 +3908,9 @@
 @media (max-width: 760px) {
   .mgmt-scroll-wrap {
     padding: 14px 12px 28px;
+  }
+  .mgmt-scroll-wrap.with-elevated-approval {
+    padding-bottom: min(68dvh, 560px);
   }
   .mgmt-option-row {
     flex-direction: column;

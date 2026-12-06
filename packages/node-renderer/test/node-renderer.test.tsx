@@ -510,4 +510,129 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(root.querySelectorAll("code.md-inline-code").length).toBe(idx);
     expect(elapsedMs).toBeLessThan(2000);
   });
+
+  test("nested list and blockquote code/mermaid blocks unset defer when streaming completes or appearance changes", async () => {
+    const mdDoc1 = [
+      "- Step 1:",
+      "",
+      "  ```mermaid",
+      "  graph TD; A-->B;",
+      "  ```",
+      "",
+      "> ```ts",
+      "> const x: number = 1;",
+      "> ```",
+    ].join("\n");
+    const [text, setText] = createSignal(mdDoc1);
+    const [streaming, setStreaming] = createSignal(true);
+    const [appearance, setAppearance] = createSignal<"dark" | "light">("dark");
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    cleanupFns.push(
+      render(
+        () => (
+          <Markdown
+            text={text()}
+            streaming={streaming()}
+            appearance={appearance()}
+            renderCodeBlock={(code, lang, defer) => (
+              <div
+                data-custom-code="true"
+                data-lang={lang ?? ""}
+                data-defer={String(defer)}
+                data-len={String(code.length)}
+              />
+            )}
+          />
+        ),
+        root,
+      ),
+    );
+    await Bun.sleep(10);
+
+    // During streaming: first list item is non-trailing (defer=false), trailing blockquote code has defer=true
+    let slots = Array.from(root.querySelectorAll('[data-custom-code="true"]'));
+    expect(slots.length).toBe(2);
+    expect(slots[1]!.getAttribute("data-defer")).toBe("true");
+
+    // Appending a second list item stops item 1's fenced code from being trailing if list is trailing,
+    // and flipping streaming -> false MUST flush defer=false on nested blockquote/list code without text change.
+    setStreaming(false);
+    await Bun.sleep(10);
+    slots = Array.from(root.querySelectorAll('[data-custom-code="true"]'));
+    expect(slots.every((el) => el.getAttribute("data-defer") === "false")).toBe(true);
+
+    // Stream a list whose trailing item has nested mermaid code, then verify:
+    // (a) appending a second item flips item 1 from isTrailing: true -> false while still streaming
+    // (b) finishing streaming (true -> false) flips any remaining trailing item to defer=false
+    const listOnlyMermaid = "- Only item:\n\n  ```mermaid\n  graph LR; X-->Y;\n  ```";
+    const mRoot = document.createElement("div");
+    document.body.appendChild(mRoot);
+    const [mText, setMText] = createSignal(listOnlyMermaid);
+    cleanupFns.push(
+      render(
+        () => (
+          <Markdown
+            text={mText()}
+            streaming={true}
+            renderCodeBlock={(code, lang, defer) => (
+              <div data-custom-code="true" data-lang={lang ?? ""} data-defer={String(defer)} data-len={String(code.length)} />
+            )}
+          />
+        ),
+        mRoot,
+      ),
+    );
+    await Bun.sleep(10);
+    expect(mRoot.querySelector('[data-custom-code="true"]')?.getAttribute("data-defer")).toBe("true");
+
+    // Append second item while streaming -> first item is no longer trailing so defer flips to "false"
+    setMText(`${listOnlyMermaid}\n- Second item`);
+    await Bun.sleep(100);
+    expect(mRoot.querySelector('[data-custom-code="true"]')?.getAttribute("data-defer")).toBe("false");
+
+    // Mount fresh trailing list-mermaid and end streaming without modifying text
+    const mRoot2 = document.createElement("div");
+    document.body.appendChild(mRoot2);
+    const [mStream2, setMStream2] = createSignal(true);
+    cleanupFns.push(
+      render(
+        () => (
+          <Markdown
+            text={listOnlyMermaid}
+            streaming={mStream2()}
+            renderCodeBlock={(code, lang, defer) => (
+              <div data-custom-code="true" data-lang={lang ?? ""} data-defer={String(defer)} data-len={String(code.length)} />
+            )}
+          />
+        ),
+        mRoot2,
+      ),
+    );
+    await Bun.sleep(10);
+    expect(mRoot2.querySelector('[data-custom-code="true"]')?.getAttribute("data-defer")).toBe("true");
+    setMStream2(false);
+    await Bun.sleep(10);
+    expect(mRoot2.querySelector('[data-custom-code="true"]')?.getAttribute("data-defer")).toBe("false");
+
+    // Non-streaming appearance toggle propagates into nested list & blockquote code blocks
+    const bothRoot = document.createElement("div");
+    document.body.appendChild(bothRoot);
+    const [app2, setApp2] = createSignal<"dark" | "light">("dark");
+    cleanupFns.push(
+      render(() => <Markdown text={mdDoc1} streaming={false} appearance={app2()} />, bothRoot),
+    );
+    await Bun.sleep(40);
+    const listPreBefore = bothRoot.querySelector("li pre.shiki") ?? bothRoot.querySelector("li pre");
+    const bqPreBefore = bothRoot.querySelector("blockquote pre.shiki") ?? bothRoot.querySelector("blockquote pre");
+    expect(listPreBefore?.textContent).toContain("graph TD");
+    expect(bqPreBefore?.textContent).toContain("const x");
+    const htmlDark = bothRoot.innerHTML;
+
+    setApp2("light");
+    await Bun.sleep(50);
+    // Shiki re-highlights code blocks inside list & blockquote cleanly under light appearance
+    expect(bothRoot.innerHTML).not.toBe(htmlDark);
+  });
 });

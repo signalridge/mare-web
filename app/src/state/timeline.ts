@@ -551,13 +551,7 @@ function normalizeJournalEntries(
         }
       }
     } else if (raw.type === "compaction") {
-      entries.push({
-        kind: "compaction",
-        id,
-        summary: typeof raw.summary === "string" ? raw.summary : "Conversation compacted",
-        tokensBefore: typeof raw.tokens_before === "number" ? raw.tokens_before : undefined,
-        tokensAfter: typeof raw.tokens_after === "number" ? raw.tokens_after : undefined,
-      });
+      entries.push(compactionEntryFromRecord(id, raw));
     } else if (raw.type === "custom") {
       const entry = customEntryToTimelineEntry(id, raw);
       if (entry) entries.push(entry);
@@ -567,6 +561,20 @@ function normalizeJournalEntries(
     markUnresolvedToolCallsPending(entries, resolvedToolIds);
   }
   return entries;
+}
+
+function compactionEntryFromRecord(
+  id: string,
+  raw: Record<string, unknown>,
+  defaultSummary = "Conversation compacted",
+): Extract<TimelineEntry, { kind: "compaction" }> {
+  return {
+    kind: "compaction",
+    id,
+    summary: typeof raw.summary === "string" ? raw.summary : defaultSummary,
+    tokensBefore: typeof raw.tokens_before === "number" ? raw.tokens_before : undefined,
+    tokensAfter: typeof raw.tokens_after === "number" ? raw.tokens_after : undefined,
+  };
 }
 
 function customEntryToTimelineEntry(
@@ -675,11 +683,7 @@ export function buildTimelineFromSessionItems(
         entries.push({ kind: "tool_call", id: item.item_id, tool: view });
       }
     } else if (item.type === "compaction") {
-      entries.push({
-        kind: "compaction",
-        id: item.item_id,
-        summary: item.summary ?? "Conversation compacted",
-      });
+      entries.push(compactionEntryFromRecord(item.item_id, item));
     } else if (item.type === "custom") {
       const entry = customEntryToTimelineEntry(item.item_id, item);
       if (entry) entries.push(entry);
@@ -874,11 +878,7 @@ export function applyTimelineEvent(
       }
     } else if (item.type === "compaction") {
       if (!entries.some((e) => e.id === itemId)) {
-        entries.push({
-          kind: "compaction",
-          id: itemId,
-          summary: item.summary ?? "Compacting conversation...",
-        });
+        entries.push(compactionEntryFromRecord(itemId, item, "Compacting conversation..."));
       }
     } else if (item.type === "custom") {
       if (!entries.some((e) => e.id === itemId)) {
@@ -1173,11 +1173,7 @@ export function applyTimelineEvent(
       }
     } else if (item.type === "compaction") {
       const idx = entries.findIndex((e) => e.kind === "compaction" && e.id === itemId);
-      const next: TimelineEntry = {
-        kind: "compaction",
-        id: itemId,
-        summary: item.summary ?? "Conversation compacted",
-      };
+      const next: TimelineEntry = compactionEntryFromRecord(itemId, item);
       if (idx >= 0) entries[idx] = next;
       else entries.push(next);
     } else if (item.type === "custom") {

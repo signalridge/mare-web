@@ -51,6 +51,12 @@ function makeDeeplyNestedMarkdown(): string {
     quoteLines,
     "",
     listLines,
+    "",
+    "- Nested Mermaid item:",
+    "",
+    "  ```mermaid",
+    "  graph TD; A-->B;",
+    "  ```",
   ].join("\n");
 }
 
@@ -70,6 +76,18 @@ const harnessAScript = [
   },
   {
     text: "Wrote bidi script cleanly.",
+  },
+  {
+    text: "Listing workspace notes directory.",
+    tool_calls: [
+      {
+        name: "bash",
+        arguments: { command: "printf 'notes/report\\xe2\\x80\\xaefdp.sh ok\\n'" },
+      },
+    ],
+  },
+  {
+    text: "Listed notes cleanly.",
   },
 ];
 
@@ -295,21 +313,65 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     await page.locator('[data-component="overlay-surface"] button[aria-label="Close overlay"]').click();
     await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
 
-    // #68: Bidi isolation & control stripping in ApprovalCard
+    // #68 + Review #8: Bidi isolation, control stripping, and DiffView header target path in ApprovalCard
     const approvalBidi = await page.evaluate(() => {
       const card = document.querySelector('[data-component="approval-card"]');
       const text = card?.textContent ?? "";
+      const diffHeader = card?.querySelector(".diff-header bdi")?.textContent ?? "";
       const bdis = Array.from(card?.querySelectorAll("bdi") ?? []).map((el) => ({
         text: el.textContent ?? "",
         bidi: getComputedStyle(el).unicodeBidi,
       }));
-      return { text, bdis };
+      return { text, diffHeader, bdis };
     });
     assert(!approvalBidi.text.includes("\u202e"), "#68: ApprovalCard must strip U+202E bidi override");
+    assert(
+      approvalBidi.diffHeader.includes("notes/reportfdp.sh"),
+      `Review #8: Expected ApprovalCard DiffView header to show stripped target path, got ${JSON.stringify(approvalBidi.diffHeader)}`,
+    );
     assert(
       approvalBidi.bdis.some((b) => b.text.includes("reportfdp.sh") && b.bidi === "isolate"),
       `#68: Expected <bdi> with unicode-bidi: isolate around path in ApprovalCard, got ${JSON.stringify(approvalBidi.bdis)}`,
     );
+
+    // Review #1: While large 2,000-line Write approval is pending, triggering full-access ui.confirm keeps
+    // InteractionDialog topmost (data-dialog-layer="top") and completely unoccluded (no .approval-dock-layer over it or trapped in #root[aria-hidden="true"])
+    console.log("[e2e:w1] Testing Review #1 (InteractionDialog unoccluded above pending approval)...");
+    await permTrigger.click();
+    await page.locator(".dialog-content button", { hasText: "full-access" }).click();
+    const confirmYes = page.getByRole("button", { name: "Yes", exact: true });
+    await confirmYes.waitFor({ state: "visible", timeout: 5_000 });
+    const confirmLayerCheck = await page.evaluate(() => {
+      const dlg = document.querySelector(".dialog-content") as HTMLElement | null;
+      const yesBtn = Array.from(dlg?.querySelectorAll("button") ?? []).find((b) => b.textContent?.trim() === "Yes") as HTMLElement | undefined;
+      const noBtn = Array.from(dlg?.querySelectorAll("button") ?? []).find((b) => b.textContent?.trim() === "No") as HTMLElement | undefined;
+      const hitYes = yesBtn
+        ? (() => {
+            const r = yesBtn.getBoundingClientRect();
+            const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return h === yesBtn || yesBtn.contains(h);
+          })()
+        : false;
+      const hitNo = noBtn
+        ? (() => {
+            const r = noBtn.getBoundingClientRect();
+            const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return h === noBtn || noBtn.contains(h);
+          })()
+        : false;
+      return {
+        dialogLayer: dlg?.getAttribute("data-dialog-layer") ?? "",
+        dockLayerCount: document.querySelectorAll(".approval-dock-layer").length,
+        hitYes,
+        hitNo,
+      };
+    });
+    assert(confirmLayerCheck.dialogLayer === "top", `Review #1: Expected InteractionDialog data-dialog-layer="top", got ${confirmLayerCheck.dialogLayer}`);
+    assert(confirmLayerCheck.dockLayerCount === 0, "Review #1: Expected .approval-dock-layer to yield while InteractionDialog is active");
+    assert(confirmLayerCheck.hitYes && confirmLayerCheck.hitNo, "Review #1: Expected Yes/No buttons in ui.confirm to be top hit targets");
+    await page.getByRole("button", { name: "No", exact: true }).click();
+    await page.waitForTimeout(200);
+    assert(await approvalCard.isVisible(), "Review #1: Pending ApprovalCard should return immediately after declining ui.confirm");
 
     // #65: Layout geometry check at 1440x900 and 390x844
     const assertApprovalLayout = async (label: string) => {
@@ -386,17 +448,37 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
       });
       return {
         behindClass: approvalLayer?.classList.contains("behind-drawer") ?? false,
+        layerInert: Boolean(approvalLayer && (approvalLayer.inert || approvalLayer.hasAttribute("inert"))),
         approvalZ: approvalLayer ? getComputedStyle(approvalLayer).zIndex : "",
         sidebarZ: sidebar ? getComputedStyle(sidebar).zIndex : "",
         targets,
       };
     });
     assert(navChecks.behindClass, "#49: Expected .approval-dock-layer to have .behind-drawer when mobile drawer is open");
+    assert(navChecks.layerInert, "Review #2: Expected .approval-dock-layer.behind-drawer to be marked inert");
     for (const t of navChecks.targets) {
       assert(t.found && t.hitOk, `#49: Expected sidebar nav button "${t.label}" to be uncovered and clickable at 390px (approvalZ=${navChecks.approvalZ}, sidebarZ=${navChecks.sidebarZ})`);
     }
+    // Review #2: Tab from Settings inside drawer cannot leak into inert approval layer, and Escape closes drawer without denying approval
+    await page.locator("#sessions-sidebar button", { hasText: "Settings" }).focus();
+    await page.keyboard.press("Tab");
+    const activeInsideApproval = await page.evaluate(() =>
+      Boolean(document.activeElement?.closest(".approval-dock-layer, [data-component='approval-card']")),
+    );
+    assert(!activeInsideApproval, "Review #2: Tab inside mobile sidebar drawer must not enter inert behind-drawer approval card");
+    await page.keyboard.press("Escape");
+    await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: 5_000 });
+    assert(await approvalCard.isVisible(), "Review #2: Escape closing mobile drawer must NOT deny pending approval");
+
+    // Re-open drawer, enter Settings -> Review #9 .with-elevated-approval bottom clearance
+    await page.locator('button[aria-controls="sessions-sidebar"]').click();
+    await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: 5_000 });
     await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
     await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    const hasElevatedMgmtPad = await page.evaluate(() =>
+      Boolean(document.querySelector(".mgmt-scroll-wrap")?.classList.contains("with-elevated-approval")),
+    );
+    assert(hasElevatedMgmtPad, "Review #9: Expected .mgmt-scroll-wrap to have .with-elevated-approval while elevated approval is visible");
     await page.getByRole("button", { name: "Back to thread" }).click();
     await page.locator('[data-component="settings-view"]').waitFor({ state: "hidden", timeout: 5_000 });
     if (await page.locator('[data-component="sidebar-backdrop"]').isVisible().catch(() => false)) {
@@ -460,6 +542,65 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     if (postWriteBidi.changePathsCount > 0) {
       assert(postWriteBidi.changePathBdiExists, "#68: Inspector .change-path missing <bdi>");
     }
+
+    // Review #5a: Composer @ mention autocomplete strips/isolates U+202E in workspace filenames
+    await textarea.click();
+    await textarea.type("@rep");
+    const mentionPopup = page.locator('[data-component="mention-popup"]');
+    await mentionPopup.waitFor({ state: "visible", timeout: 8_000 });
+    const mentionCheck = await page.evaluate(() => {
+      const pop = document.querySelector('[data-component="mention-popup"]');
+      const bdi = pop?.querySelector(".slash-name bdi");
+      return {
+        text: pop?.textContent ?? "",
+        bdiText: bdi?.textContent ?? "",
+        bdiStyle: bdi ? getComputedStyle(bdi).unicodeBidi : "",
+      };
+    });
+    assert(!mentionCheck.text.includes("\u202e"), `Review #5: @ mention popup leaked raw U+202E: ${mentionCheck.text}`);
+    assert(mentionCheck.bdiText.includes("reportfdp.sh") && mentionCheck.bdiStyle === "isolate", `Review #5: @ mention popup missing isolated <bdi>: ${JSON.stringify(mentionCheck)}`);
+    await textarea.fill("");
+
+    // Review #5b: TerminalToolView isolates bidi controls inside <bdi> + U+202C on <pre class="rich-terminal-out">
+    await switchToAutoPreset(page);
+    await textarea.fill("List notes with bidi");
+    await textarea.press("Enter");
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("Listed notes cleanly.") &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
+      null,
+      { timeout: 10_000 },
+    );
+    const bashCard = page.locator('[data-component="tool-card"]').nth(1);
+    const bashTrigger = bashCard.locator("button.collapsible-trigger");
+    if ((await bashTrigger.getAttribute("aria-expanded")) !== "true") {
+      await bashTrigger.click();
+    }
+    await bashCard.locator(".rich-terminal-out").waitFor({ state: "visible", timeout: 5_000 });
+    const termBidi = await bashCard.evaluate((el) => {
+      const pre = el.querySelector(".rich-terminal-out");
+      const bdi = pre?.querySelector("bdi");
+      const unisolatedLeaks: string[] = [];
+      if (pre) {
+        const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const n = walker.currentNode;
+          if (n.nodeValue?.includes("\u202e") && !n.parentElement?.closest("bdi")) {
+            unisolatedLeaks.push(n.nodeValue);
+          }
+        }
+      }
+      return {
+        hasBdi: bdi !== null,
+        bdiStyle: bdi ? getComputedStyle(bdi).unicodeBidi : "",
+        bdiText: bdi?.textContent ?? "",
+        unisolatedLeaks,
+      };
+    });
+    assert(termBidi.hasBdi && termBidi.bdiStyle === "isolate", `Review #5: TerminalToolView missing <bdi> isolation: ${JSON.stringify(termBidi)}`);
+    assert(termBidi.bdiText.includes("\u202c"), "Review #5: TerminalToolView <bdi> missing U+202C terminator");
+    assert(termBidi.unisolatedLeaks.length === 0, `Review #5: TerminalToolView has unisolated U+202E: ${termBidi.unisolatedLeaks.join(",")}`);
 
     await context.close();
   } finally {
@@ -582,6 +723,9 @@ async function verifyHarnessC(browser: import("playwright").Browser, pageErrors:
     );
     assert(mdBidiCheck.qDepth >= 30, `#96: Expected >= 30 nested blockquotes, got ${mdBidiCheck.qDepth}`);
     assert(mdBidiCheck.ulDepth >= 25, `#96: Expected >= 25 nested ul lists, got ${mdBidiCheck.ulDepth}`);
+
+    // Review #3: Nested list Mermaid diagram renders SVG after streaming finishes (streaming: true -> false)
+    await page.locator(".md-root li svg").first().waitFor({ state: "visible", timeout: 10_000 });
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(100);

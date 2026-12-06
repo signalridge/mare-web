@@ -1,7 +1,7 @@
 import { Dialog } from "@kobalte/core/dialog";
 import { X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
-import { NodeView, type WireNode } from "@mare-web/node-renderer";
+import { BidiLabel, NodeView, type WireNode } from "@mare-web/node-renderer";
 import { Button } from "../components/ui/button";
 import type { KeymapActionInfo, KeymapSnapshot, UiOverlayParams } from "../rpc/types";
 import { keyboardEventToMareKey } from "./keymap";
@@ -277,9 +277,9 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     <>
       <div class="overlay-header">
         {useDialogTitle ? (
-          <Dialog.Title id={titleId} class="overlay-title">{ov.title || "Overlay"}</Dialog.Title>
+          <Dialog.Title id={titleId} class="overlay-title"><BidiLabel text={ov.title || "Overlay"} /></Dialog.Title>
         ) : (
-          <h2 id={titleId} class="overlay-title">{ov.title || "Overlay"}</h2>
+          <h2 id={titleId} class="overlay-title"><BidiLabel text={ov.title || "Overlay"} /></h2>
         )}
         <Button
           variant="ghost"

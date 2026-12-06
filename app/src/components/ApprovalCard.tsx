@@ -328,11 +328,20 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </Show>
 
         <Show when={p().diff}>
-          <DiffView
-            unified={p().diff!}
-            path={stripBidiControls(p().tool ?? "patch")}
-            onFullDiffViewed={() => setDiffReviewed(true)}
-          />
+          {(() => {
+            const argPath = (p().arguments as Record<string, unknown> | undefined)?.path;
+            const diffPath =
+              typeof argPath === "string" && argPath.trim()
+                ? stripBidiControls(argPath)
+                : stripBidiControls(p().tool ?? "patch");
+            return (
+              <DiffView
+                unified={p().diff!}
+                path={diffPath}
+                onFullDiffViewed={() => setDiffReviewed(true)}
+              />
+            );
+          })()}
           <Show when={approvalBlocked()}>
             <div id={blockNoticeId} style={{ "font-size": "13px", color: "var(--warning)" }}>
               Review the full diff (scroll to end or click “Mark reviewed”) before approving.

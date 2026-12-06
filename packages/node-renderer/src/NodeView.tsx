@@ -26,6 +26,7 @@ import {
   type WireSplitNode,
   type WireUnknownNode,
 } from "./core";
+import { BidiLabel, BidiText } from "./BidiText";
 import { DiffView } from "./DiffView";
 import { CodeBlock, Markdown } from "./Markdown";
 import {
@@ -91,12 +92,16 @@ function renderInnerNode(
   if (typeof node === "string" || typeof node === "number") {
     return (
       <div class="mare-node-text-line" data-node-type="string">
-        {String(node)}
+        <BidiText text={String(node)} />
       </div>
     );
   }
   if (typeof node !== "object") {
-    return <div class="mare-node-unknown">{String(node)}</div>;
+    return (
+      <div class="mare-node-unknown">
+        <BidiText text={String(node)} />
+      </div>
+    );
   }
 
   const recurse = (child: WireNode) => renderInnerNode(child, props);
@@ -183,7 +188,7 @@ function renderInnerNode(
                     {done ? "Completed: " : active ? "In progress: " : "Pending: "}
                   </span>
                   <span class="mare-checklist-text">
-                    {String(item.text ?? item.label ?? item.content ?? "")}
+                    <BidiText text={String(item.text ?? item.label ?? item.content ?? "")} />
                   </span>
                 </div>
               );
@@ -206,7 +211,7 @@ function renderInnerNode(
       }
       return (
         <div class="mare-node-unknown" data-node-type="unknown">
-          [unsupported node: {String(type ?? "unknown")}]
+          [unsupported node: <BidiLabel text={String(type ?? "unknown")} />]
         </div>
       );
     }

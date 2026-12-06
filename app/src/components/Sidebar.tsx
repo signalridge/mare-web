@@ -481,8 +481,8 @@ export function Sidebar(props: SidebarProps) {
                                       <button
                                         type="button"
                                         class={`sidebar-tree-child ${isFocused() ? "active" : ""}`}
-                                        title={child.tooltip}
-                                        aria-label={`Peek child ${child.label}`}
+                                        title={child.tooltip ? stripBidiControls(child.tooltip) : undefined}
+                                        aria-label={`Peek child ${stripBidiControls(child.label)}`}
                                         onClick={() => {
                                           if (props.onPeekSubagent) {
                                             if (session.session_id !== props.activeSessionId) {
@@ -495,7 +495,7 @@ export function Sidebar(props: SidebarProps) {
                                         }}
                                       >
                                         <span class={`status-dot ${childDot()}`} aria-hidden="true" />
-                                        <span class="sidebar-tree-child-label">{child.label}</span>
+                                        <span class="sidebar-tree-child-label"><BidiLabel text={child.label} /></span>
                                         <span class="sidebar-tree-child-meta tabular-nums">{child.metaText}</span>
                                       </button>
                                     );

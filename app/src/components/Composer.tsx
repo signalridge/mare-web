@@ -9,7 +9,7 @@ import {
   Terminal,
   X,
 } from "lucide-solid";
-import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
+import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
 import { isComposingKeyEvent } from "../lib/utils";
 import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
@@ -717,8 +717,8 @@ export function Composer(props: ComposerProps) {
                       />
                     }
                   >
-                    <span class="queue-chip-text" title={item.text}>
-                      {item.text || (mediaStats().imgs > 0 ? "[image]" : "[attachment]")}
+                    <span class="queue-chip-text" title={stripBidiControls(item.text)}>
+                      <BidiText text={item.text || (mediaStats().imgs > 0 ? "[image]" : "[attachment]")} />
                     </span>
                     <Show when={mediaStats().imgs > 0}>
                       <span class="queue-chip-media" title="Includes image attachment">
@@ -831,7 +831,7 @@ export function Composer(props: ComposerProps) {
                 class={`slash-item ${mentionIndex() === idx() ? "selected" : ""}`}
                 onClick={() => applyMention(filePath)}
               >
-                <span class="slash-name">@{filePath}</span>
+                <span class="slash-name">@<BidiLabel text={filePath} /></span>
                 <span class="slash-desc">{filePath.endsWith("/") ? "directory" : "file"}</span>
               </button>
             )}

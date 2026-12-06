@@ -2000,6 +2000,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     transGen: number,
     expectedEpoch?: string,
     pageLimit: number = SESSION_LIST_ITEMS_PAGE_LIMIT,
+    partialOut?: SessionItem[],
   ): Promise<SessionItem[] | null> {
     const isValid = () =>
       loadGen === subscribeGeneration &&
@@ -2043,6 +2044,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           ) {
             restart = true;
             break;
+          }
+          if (partialOut) {
+            partialOut.splice(0, partialOut.length, ...all);
           }
           throw err;
         }
@@ -2194,6 +2198,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
               return;
             }
 
+            const partialListItems: SessionItem[] = [];
             if (snap.session_id && hasMethod("session.list_items")) {
               let items: SessionItem[] | null = null;
               try {
@@ -2212,6 +2217,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
                       myTransGen,
                       snap.session_epoch,
                       1,
+                      partialListItems,
                     );
                   } catch {
                     items = null;
@@ -2243,34 +2249,57 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
               bail();
               return;
             }
-            if (rawEntries.length > 0 || activeItems.length > 0) {
-              const partialEntries = buildTimelineFromBaseline(rawEntries, activeItems, {
-                hasLeafEntryId: "leaf_entry_id" in retained,
-                leafEntryId: typeof retained.leaf_entry_id === "string" ? retained.leaf_entry_id : null,
+            let partialEntries: TimelineEntry[];
+            if (partialListItems.length > 0 && partialListItems.length >= rawEntries.length) {
+              partialEntries = mergeActiveItemsIntoTimeline(
+                buildTimelineFromSessionItems(partialListItems, {
+                  turnActive: retained.state === "running",
+                }),
+                activeItems,
+              );
+            } else if (rawEntries.length > 0 || activeItems.length > 0) {
+              const retainedLeafId =
+                typeof retained.leaf_entry_id === "string" && retained.leaf_entry_id.length > 0
+                  ? retained.leaf_entry_id
+                  : null;
+              const explicitNullLeaf = "leaf_entry_id" in retained && retained.leaf_entry_id === null;
+              const leafPresent = Boolean(
+                retainedLeafId &&
+                  rawEntries.some(
+                    (entry) =>
+                      Boolean(entry) &&
+                      typeof entry === "object" &&
+                      (entry as { entry_id?: unknown }).entry_id === retainedLeafId,
+                  ),
+              );
+              partialEntries = buildTimelineFromBaseline(rawEntries, activeItems, {
+                hasLeafEntryId: explicitNullLeaf || leafPresent,
+                leafEntryId: leafPresent ? retainedLeafId : null,
                 turnActive: retained.state === "running",
               });
-              partialEntries.push({
-                kind: "notice",
-                id: `baseline-oversized-${snap.baseline_id}`,
-                level: "warning",
-                title: "Partial session history",
-                text: "An oversized session entry exceeded the baseline transfer limit and could not be loaded.",
-              });
-              commitHydratedTimeline(
-                partialEntries,
-                snap.seq,
-                snapSid,
-                myGen,
-                myTransGen,
-                snap.session_epoch,
-              );
-              pushToast(
-                "Loaded partial session history; an oversized baseline entry could not be transferred.",
-                "warning",
-              );
-              return;
+            } else {
+              partialEntries = [];
             }
-            throw entriesErr;
+            partialEntries.push({
+              kind: "notice",
+              id: `baseline-oversized-${snap.baseline_id}`,
+              level: "warning",
+              title: "Partial session history",
+              text: "An oversized session entry exceeded the baseline transfer limit and could not be loaded.",
+            });
+            commitHydratedTimeline(
+              partialEntries,
+              snap.seq,
+              snapSid,
+              myGen,
+              myTransGen,
+              snap.session_epoch,
+            );
+            pushToast(
+              "Loaded partial session history; an oversized baseline entry could not be transferred.",
+              "warning",
+            );
+            return;
           }
         }
         const activeOk = await readActiveItemsFallbackSafe();
