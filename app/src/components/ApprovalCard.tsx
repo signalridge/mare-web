@@ -406,6 +406,24 @@ export function ApprovalCard(props: ApprovalCardProps) {
           disabled={answered()}
           value={reason()}
           onInput={(e) => setReason(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (
+              e.isComposing ||
+              e.keyCode === 229 ||
+              e.ctrlKey ||
+              e.metaKey ||
+              e.altKey ||
+              e.shiftKey ||
+              e.repeat
+            ) {
+              return;
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              submit("deny");
+            }
+          }}
         />
       </div>
 

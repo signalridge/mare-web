@@ -635,4 +635,48 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     // Shiki re-highlights code blocks inside list & blockquote cleanly under light appearance
     expect(bothRoot.innerHTML).not.toBe(htmlDark);
   });
+
+  test("W1-v2 follow-up: flushes nested blockquote and list containers when presentedBlocks clears to empty", async () => {
+    const mdNested = [
+      "> ```txt",
+      "> bq-code",
+      "> ```",
+      "",
+      "- ```txt",
+      "  list-code",
+      "  ```",
+    ].join("\n");
+    const bqStart = mdNested.indexOf("```txt");
+    const listStart = mdNested.indexOf("```txt", bqStart + 1);
+    const [presented, setPresented] = createSignal<Array<{ start: number; node: any }>>([
+      { start: bqStart, node: { type: "span", text: "REPLACED-BQ" } },
+      { start: listStart, node: { type: "span", text: "REPLACED-LIST" } },
+    ]);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    cleanupFns.push(
+      render(
+        () => (
+          <Markdown
+            text={mdNested}
+            streaming={false}
+            presentedBlocks={presented()}
+            renderNode={(n) => <NodeView node={n} />}
+          />
+        ),
+        root,
+      ),
+    );
+    await Bun.sleep(10);
+    expect(root.querySelector("blockquote")?.textContent).toContain("REPLACED-BQ");
+    expect(root.querySelector("li")?.textContent).toContain("REPLACED-LIST");
+    expect(root.querySelectorAll('[data-component="presented-block"]').length).toBe(2);
+
+    // Clearing presentedBlocks from non-empty to [] must flush nested containers and restore code blocks
+    setPresented([]);
+    await Bun.sleep(10);
+    expect(root.querySelectorAll('[data-component="presented-block"]').length).toBe(0);
+    expect(root.querySelector("blockquote pre")?.textContent).toContain("bq-code");
+    expect(root.querySelector("li pre")?.textContent).toContain("list-code");
+  });
 });

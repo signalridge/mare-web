@@ -42,6 +42,7 @@ export type TimelineEntry =
       id: string;
       entryId?: string;
       text: string;
+      attachedFiles?: UserAttachedFile[];
       images: ImageAttachment[];
       timestamp?: number;
     }
@@ -335,6 +336,60 @@ function applyToolResultToView(
   }
 }
 
+export function extractUserMessageContent(content: ContentBlock[] | string | undefined): {
+  text: string;
+  attachedFiles: UserAttachedFile[];
+} {
+  if (typeof content === "string") {
+    return { text: content, attachedFiles: [] };
+  }
+  if (!Array.isArray(content)) {
+    return { text: "", attachedFiles: [] };
+  }
+  const textParts: string[] = [];
+  const attachedFiles: UserAttachedFile[] = [];
+  const seen = new Set<string>();
+  const addFile = (file: UserAttachedFile) => {
+    const key = `${file.kind === "attached_file" ? "a" : "f"}:${file.label}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      attachedFiles.push(file);
+    }
+  };
+
+  for (let i = 0; i < content.length; i += 1) {
+    const b = content[i];
+    if (!b) continue;
+    if (b.type === "file" || b.type === "mention") {
+      const label =
+        (typeof b.name === "string" && b.name.trim()) ||
+        (typeof b.path === "string" && b.path.trim()) ||
+        "";
+      if (label) {
+        addFile({ label, kind: "file" });
+      }
+      continue;
+    }
+    if (b.type === "text" && typeof b.text === "string") {
+      const standalone = parseUserAttachedFiles(b.text, { allowFileTags: true });
+      const isHostFilePart =
+        standalone.files.length > 0 &&
+        standalone.displayText === "" &&
+        (standalone.files.some((f) => f.kind === "attached_file") || (i > 0 && content.length > 1));
+      if (isHostFilePart) {
+        for (const f of standalone.files) addFile(f);
+        continue;
+      }
+      const parsed = parseUserAttachedFiles(b.text, { allowFileTags: false });
+      for (const f of parsed.files) addFile(f);
+      if (parsed.displayText) {
+        textParts.push(parsed.displayText);
+      }
+    }
+  }
+  return { text: textParts.join("\n"), attachedFiles };
+}
+
 function userMessageToTimelineEntry(
   id: string,
   entryId: string | undefined,
@@ -347,19 +402,22 @@ function userMessageToTimelineEntry(
   if (msg.turn_aborted) {
     return { kind: "notice", id, level: "warning", text: "Interrupted" };
   }
-  const text = extractTextFromBlocks(msg.content);
   if (msg.compaction) {
+    const text = extractTextFromBlocks(msg.content);
     return { kind: "compaction", id, summary: text || "Conversation compacted" };
   }
   if (msg.notification) {
+    const text = extractTextFromBlocks(msg.content);
     const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
     return firstLine ? { kind: "notice", id, level: "info", text: firstLine } : null;
   }
+  const extracted = extractUserMessageContent(msg.content);
   return {
     kind: "user",
     id,
     entryId,
-    text,
+    text: extracted.text,
+    attachedFiles: extracted.attachedFiles,
     images: extractImagesFromBlocks(msg.content),
     timestamp: msg.timestamp,
   };
@@ -1610,17 +1668,23 @@ function findTopLevelFenceClose(text: string, fromPos: number, fence: FenceMarke
 }
 
 /** Extract `<attached_file name="...">` and `<file path="...">` blocks outside top-level fenced code blocks into compact attachment pills. */
-export function parseUserAttachedFiles(text: string): {
+export function parseUserAttachedFiles(
+  text: string,
+  opts?: { allowFileTags?: boolean },
+): {
   displayText: string;
   files: UserAttachedFile[];
 } {
-  if (!text || (!text.includes("<attached_file") && !text.includes("<file"))) {
+  const allowFileTags = opts?.allowFileTags ?? true;
+  if (!text || (!text.includes("<attached_file") && (!allowFileTags || !text.includes("<file")))) {
     return { displayText: text, files: [] };
   }
   const files: UserAttachedFile[] = [];
   const seen = new Set<string>();
   const outParts: string[] = [];
-  const lineOpenTagRe = /^ {0,3}(?:<attached_file\s+name="([^"]*)"\s*>|<file\s+path="([^"]*)"\s*>)/;
+  const lineOpenTagRe = allowFileTags
+    ? /^ {0,3}(?:<attached_file\s+name="([^"]*)"\s*>|<file\s+path="([^"]*)"\s*>)/
+    : /^ {0,3}<attached_file\s+name="([^"]*)"\s*>/;
   const fenceIndex =
     text.includes("```") || text.includes("~~~") ? new FenceIndex(text) : null;
 

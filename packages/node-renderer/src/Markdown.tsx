@@ -619,6 +619,7 @@ interface ListItemRecord {
   hash: string;
   lastTrailing: boolean;
   appearance: ThemeAppearance | undefined;
+  hadPresented: boolean;
   li: HTMLLIElement;
   children: BlockRecord[];
 }
@@ -628,6 +629,7 @@ interface BlockRecord {
   hash: string;
   lastTrailing?: boolean;
   appearance?: ThemeAppearance | undefined;
+  hadPresented?: boolean;
   nodes: Node[];
   ordered?: boolean;
   start?: number;
@@ -641,6 +643,7 @@ function canReuseContainer(
   prevHash: string,
   prevTrailing: boolean | undefined,
   prevAppearance: ThemeAppearance | undefined,
+  prevHadPresented: boolean | undefined,
   nextHash: string,
   nextTrailing: boolean,
   env: ReconcileEnv,
@@ -650,6 +653,7 @@ function canReuseContainer(
     !nextTrailing &&
     !prevTrailing &&
     prevAppearance === env.appearance &&
+    !prevHadPresented &&
     env.presentedBlocks.length === 0
   );
 }
@@ -815,6 +819,7 @@ function buildStaticBlockRecord(
         hash,
         lastTrailing: trailing,
         appearance: env.appearance,
+        hadPresented: env.presentedBlocks.length > 0,
         nodes: [bq],
         container: bq,
         children,
@@ -841,6 +846,7 @@ function buildStaticBlockRecord(
         hash,
         lastTrailing: trailing,
         appearance: env.appearance,
+        hadPresented: env.presentedBlocks.length > 0,
         nodes: [listEl],
         ordered,
         start,
@@ -914,7 +920,18 @@ function reconcileListItems(
     const hash = computeListItemHash(item);
     const prev = prevItems[i];
 
-    if (prev && canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, isTrailing, env)) {
+    if (
+      prev &&
+      canReuseContainer(
+        prev.hash,
+        prev.lastTrailing,
+        prev.appearance,
+        prev.hadPresented,
+        hash,
+        isTrailing,
+        env,
+      )
+    ) {
       nextRecords[i] = prev;
       continue;
     }
@@ -932,6 +949,7 @@ function reconcileListItems(
         hash,
         lastTrailing: isTrailing,
         appearance: env.appearance,
+        hadPresented: env.presentedBlocks.length > 0,
         li: prev.li,
         children,
       };
@@ -943,6 +961,7 @@ function reconcileListItems(
         hash,
         lastTrailing: isTrailing,
         appearance: env.appearance,
+        hadPresented: env.presentedBlocks.length > 0,
         li,
         children,
       };
@@ -993,7 +1012,17 @@ function reconcileBlockEntries(
     }
 
     if (prev && prev.kind === "blockquote" && tok.type === "blockquote" && prev.container) {
-      if (canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, trailing, env)) {
+      if (
+        canReuseContainer(
+          prev.hash,
+          prev.lastTrailing,
+          prev.appearance,
+          prev.hadPresented,
+          hash,
+          trailing,
+          env,
+        )
+      ) {
         nextEntries[i] = prev;
         continue;
       }
@@ -1008,6 +1037,7 @@ function reconcileBlockEntries(
       prev.hash = hash;
       prev.lastTrailing = trailing;
       prev.appearance = env.appearance;
+      prev.hadPresented = env.presentedBlocks.length > 0;
       prev.children = children;
       nextEntries[i] = prev;
       continue;
@@ -1021,7 +1051,17 @@ function reconcileBlockEntries(
       Boolean(prev.ordered) === Boolean((tok as Tokens.List).ordered) &&
       (prev.start ?? 1) === ((tok as Tokens.List).start || 1)
     ) {
-      if (canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, trailing, env)) {
+      if (
+        canReuseContainer(
+          prev.hash,
+          prev.lastTrailing,
+          prev.appearance,
+          prev.hadPresented,
+          hash,
+          trailing,
+          env,
+        )
+      ) {
         nextEntries[i] = prev;
         continue;
       }
@@ -1036,6 +1076,7 @@ function reconcileBlockEntries(
       prev.hash = hash;
       prev.lastTrailing = trailing;
       prev.appearance = env.appearance;
+      prev.hadPresented = env.presentedBlocks.length > 0;
       prev.items = items;
       nextEntries[i] = prev;
       continue;

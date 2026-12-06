@@ -3,7 +3,7 @@ import { X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "../components/ui/button";
 import { AppDialog, AppDialogBody, AppDialogHeader, AppDialogTitle } from "../components/ui/dialog";
-import { isComposingKeyEvent } from "../lib/utils";
+import { focusElementSafely, isComposingKeyEvent, isUsableFocusElement } from "../lib/utils";
 
 export interface PaletteItem {
   id: string;
@@ -17,6 +17,7 @@ export interface PaletteItem {
 export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  onRestoreFallback?: () => void;
   items: PaletteItem[];
 }
 
@@ -25,6 +26,8 @@ export function CommandPalette(props: CommandPaletteProps) {
   const [selectedIdx, setSelectedIdx] = createSignal(0);
   let inputRef: HTMLInputElement | undefined;
   let executedItem = false;
+  let wasOpen = false;
+  let restoreFocusEl: HTMLElement | null = null;
 
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -43,12 +46,38 @@ export function CommandPalette(props: CommandPaletteProps) {
     if (selectedIdx() >= list.length) setSelectedIdx(0);
   });
 
+  const restoreAfterDismiss = (clearTarget = false) => {
+    if (props.open || executedItem) return;
+    const cur = typeof document !== "undefined" ? document.activeElement : null;
+    if (isUsableFocusElement(cur) && !cur.closest('[data-component="command-palette"]')) {
+      if (clearTarget) restoreFocusEl = null;
+      return;
+    }
+    const target = restoreFocusEl;
+    const restored = focusElementSafely(target) || Boolean(props.onRestoreFallback && (() => {
+      props.onRestoreFallback?.();
+      return isUsableFocusElement(document.activeElement);
+    })());
+    if (clearTarget || restored) {
+      restoreFocusEl = null;
+    }
+  };
+
   createEffect(() => {
-    if (!props.open) return;
-    executedItem = false;
-    setQuery("");
-    setSelectedIdx(0);
-    queueMicrotask(() => inputRef?.focus());
+    const isOpen = props.open;
+    if (isOpen && !wasOpen) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      restoreFocusEl = isUsableFocusElement(active) ? active : null;
+      executedItem = false;
+      setQuery("");
+      setSelectedIdx(0);
+      queueMicrotask(() => inputRef?.focus());
+    } else if (!isOpen && wasOpen) {
+      if (!executedItem) {
+        queueMicrotask(() => restoreAfterDismiss(false));
+      }
+    }
+    wasOpen = isOpen;
   });
 
   const execute = (item: PaletteItem | undefined) => {
@@ -117,10 +146,14 @@ export function CommandPalette(props: CommandPaletteProps) {
         inputRef?.focus();
       }}
       onCloseAutoFocus={(e) => {
+        e.preventDefault();
         if (executedItem) {
           executedItem = false;
-          e.preventDefault();
+          restoreFocusEl = null;
+          return;
         }
+        restoreAfterDismiss(false);
+        queueMicrotask(() => restoreAfterDismiss(true));
       }}
       onKeyDown={handleKeyDown}
     >

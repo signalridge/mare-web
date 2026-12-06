@@ -550,9 +550,19 @@ try {
     null,
     { timeout: 8_000 },
   );
-  await mainSlot.locator("iframe").waitFor({ state: "visible", timeout: 8_000 });
-  const frame2Handle = await mainSlot.locator("iframe").elementHandle();
-  const contentFrame2 = await frame2Handle!.contentFrame();
+  const waitForActiveSlotIframe = async (slot: ReturnType<typeof page.locator>) => {
+    const activeFrame = slot.locator('iframe:not([aria-hidden="true"])');
+    await activeFrame.waitFor({ state: "visible", timeout: 8_000 });
+    await page.waitForFunction(
+      (sel) => document.querySelectorAll(`${sel} iframe`).length === 1,
+      '[data-panel-slot="main"]',
+      { timeout: 8_000 },
+    );
+    const handle = await activeFrame.elementHandle();
+    return (await handle?.contentFrame()) ?? null;
+  };
+
+  const contentFrame2 = await waitForActiveSlotIframe(mainSlot);
   await contentFrame2!.waitForFunction(
     () => document.getElementById("panel-root")?.dataset.mountGeneration === "s1-ep-2",
     null,
@@ -568,8 +578,7 @@ try {
     null,
     { timeout: 8_000 },
   );
-  const frame3Handle = await mainSlot.locator("iframe").elementHandle();
-  const contentFrame3 = await frame3Handle!.contentFrame();
+  const contentFrame3 = await waitForActiveSlotIframe(mainSlot);
   await contentFrame3!.waitForFunction(
     () =>
       document.getElementById("panel-root")?.dataset.sessionId === "s2" &&

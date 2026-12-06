@@ -141,7 +141,9 @@ export function formatErrorText(err: unknown): string | undefined {
     const rec = err as Record<string, unknown>;
     const msg = typeof rec.message === "string" ? rec.message.trim() : "";
     const code = typeof rec.code === "string" ? rec.code.trim() : "";
-    if (msg && code) return `${code}: ${msg}`;
+    if (msg && code) {
+      return msg.toLowerCase() === code.toLowerCase() ? msg : `${code}: ${msg}`;
+    }
     if (msg) return msg;
     if (code) return code;
     try {
@@ -151,4 +153,23 @@ export function formatErrorText(err: unknown): string | undefined {
     }
   }
   return String(err);
+}
+
+/** Returns true when `el` is a connected, non-inert, enabled interactive HTMLElement (never `<body>`/`<html>`). */
+export function isUsableFocusElement(el: unknown): el is HTMLElement {
+  if (typeof HTMLElement === "undefined" || !(el instanceof HTMLElement)) return false;
+  if (!el.isConnected) return false;
+  if (typeof document !== "undefined" && (el === document.body || el === document.documentElement)) {
+    return false;
+  }
+  if (el.hasAttribute("disabled")) return false;
+  if (el.closest("[data-closed]") || el.closest("[inert]")) return false;
+  return true;
+}
+
+/** Focus `el` if usable, returning whether focus actually landed on `el`. */
+export function focusElementSafely(el: unknown, opts?: FocusOptions): boolean {
+  if (!isUsableFocusElement(el)) return false;
+  el.focus(opts);
+  return typeof document === "undefined" ? true : document.activeElement === el;
 }

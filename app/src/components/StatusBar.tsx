@@ -67,17 +67,37 @@ export interface StatusBarProps {
   onRegisterTriggers?: (api: { openModel: () => void; openPermission: () => void }) => void;
 }
 
+function hasOpenModalDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(
+    document.querySelector(
+      '[role="dialog"]:not([data-closed]), [role="alertdialog"]:not([data-closed])',
+    ),
+  );
+}
+
 function handlePickerCloseAutoFocus(
   e: Event,
   stillOpen: () => boolean,
   trigger: HTMLButtonElement | undefined,
 ): void {
-  if (e.defaultPrevented || stillOpen() || !trigger?.isConnected || trigger.closest("[inert]")) {
+  if (
+    e.defaultPrevented ||
+    stillOpen() ||
+    !trigger?.isConnected ||
+    trigger.closest("[inert]") ||
+    hasOpenModalDialog()
+  ) {
     return;
   }
   e.preventDefault();
   queueMicrotask(() => {
-    if (!stillOpen() && trigger.isConnected && !trigger.closest("[inert]")) {
+    if (
+      !stillOpen() &&
+      trigger.isConnected &&
+      !trigger.closest("[inert]") &&
+      !hasOpenModalDialog()
+    ) {
       trigger.focus();
     }
   });
@@ -113,8 +133,38 @@ export function StatusBar(props: StatusBarProps) {
     });
   });
 
+  let wasModelOpen = false;
+  let wasPermOpen = false;
   createEffect(() => {
-    props.onDialogOpenChange?.(modelOpen() || permOpen());
+    const mOpen = modelOpen();
+    const pOpen = permOpen();
+    props.onDialogOpenChange?.(mOpen || pOpen);
+    if (wasModelOpen && !mOpen) {
+      queueMicrotask(() => {
+        if (
+          !modelOpen() &&
+          modelTriggerRef?.isConnected &&
+          !modelTriggerRef.closest("[inert]") &&
+          !hasOpenModalDialog()
+        ) {
+          modelTriggerRef.focus();
+        }
+      });
+    }
+    if (wasPermOpen && !pOpen) {
+      queueMicrotask(() => {
+        if (
+          !permOpen() &&
+          permTriggerRef?.isConnected &&
+          !permTriggerRef.closest("[inert]") &&
+          !hasOpenModalDialog()
+        ) {
+          permTriggerRef.focus();
+        }
+      });
+    }
+    wasModelOpen = mOpen;
+    wasPermOpen = pOpen;
   });
 
   const extraLeftSegments = createMemo(() =>

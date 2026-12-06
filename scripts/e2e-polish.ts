@@ -195,12 +195,15 @@ async function runResilienceTest(
   await page.waitForTimeout(300);
 
   const counts = await page.evaluate(() => {
-    const text = document.body.innerText;
-    const countSubstr = (s: string) => text.split(s).length - 1;
+    const timelineEl =
+      document.querySelector<HTMLElement>(".timeline-wrapper") ?? document.body;
+    const text = timelineEl.innerText;
+    const bodyText = document.body.innerText;
+    const countSubstr = (src: string, s: string) => src.split(s).length - 1;
     return {
-      turn1Prompt: countSubstr("Turn 1 prompt before server crash"),
-      turn1Done: countSubstr("Done! Turn 1 completed cleanly."),
-      offlineReplay: countSubstr("Offline write should never replay"),
+      turn1Prompt: countSubstr(text, "Turn 1 prompt before server crash"),
+      turn1Done: countSubstr(text, "Done! Turn 1 completed cleanly."),
+      offlineReplay: countSubstr(bodyText, "Offline write should never replay"),
     };
   });
   assert(counts.turn1Prompt === 1, `Expected Turn 1 prompt count === 1 after reconnect, got ${counts.turn1Prompt}`);
@@ -317,7 +320,9 @@ async function runResilienceTest(
   );
   expectingDisconnectErrors = false;
   const dedupCheck = await streamPage.evaluate(() => {
-    const text = document.body.innerText;
+    const timelineEl =
+      document.querySelector<HTMLElement>(".timeline-wrapper") ?? document.body;
+    const text = timelineEl.innerText;
     return {
       firstHalfCount: text.split("First half before drop.").length - 1,
       secondHalfCount: text.split("Second half after reconnect.").length - 1,
@@ -673,15 +678,21 @@ async function runDesktopKeyboardAriaTest(
     { timeout: 5_000 },
   );
 
-  // '?' on empty focused composer opens Command Palette without typing '?' into textarea
+  // #52: '?' on empty focused composer inserts literal '?' rather than hijacking focus to Command Palette;
+  // outside text inputs, '?' opens Command Palette cleanly.
   const textarea = page.locator("textarea.composer-textarea");
   await textarea.focus();
   await page.keyboard.press("?");
   const palette = page.locator('[data-component="command-palette"][role="dialog"][aria-modal="true"]');
+  assert((await textarea.inputValue()) === "?", "Expected '?' on focused composer to insert literal '?' (#52)");
+  assert((await palette.count()) === 0, "Expected '?' inside focused composer not to open Command Palette (#52)");
+  await textarea.fill("");
+  await page.locator('[data-component="mare-app"] header button').first().focus();
+  await page.keyboard.press("?");
   await palette.waitFor({ state: "visible", timeout: 5_000 });
-  assert((await textarea.inputValue()) === "", "Expected '?' on empty composer not to insert '?'");
   await page.keyboard.press("Escape");
   await palette.waitFor({ state: "hidden", timeout: 5_000 });
+  await textarea.focus();
 
   // Ctrl+K opens Command Palette, filter "model", screenshot, press Enter -> Model picker opens
   await page.keyboard.press("Control+k");

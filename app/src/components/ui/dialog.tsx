@@ -1,6 +1,6 @@
 import { Dialog } from "@kobalte/core/dialog";
 import { createEffect, type JSX } from "solid-js";
-import { cn } from "../../lib/utils";
+import { cn, focusElementSafely, isUsableFocusElement } from "../../lib/utils";
 
 export interface AppDialogProps {
   open: boolean;
@@ -13,8 +13,10 @@ export interface AppDialogProps {
   allowApprovalCoexistence?: boolean;
   /** Layer priority: "top" renders above elevated approval dock; "default" sits below it. */
   layer?: "top" | "default";
+  fallbackFocus?: () => HTMLElement | null | undefined;
   onOpenAutoFocus?: (e: Event) => void;
   onCloseAutoFocus?: (e: Event) => void;
+  onEscapeKeyDown?: (e: KeyboardEvent) => void;
   onKeyDown?: JSX.EventHandlerUnion<HTMLDivElement, KeyboardEvent>;
   children: JSX.Element;
 }
@@ -27,36 +29,25 @@ export function AppDialog(props: AppDialogProps) {
   let restoreFocusEl: HTMLElement | null = null;
   let wasOpen = false;
 
+  const tryRestoreFocus = (target: HTMLElement | null) => {
+    if (typeof document === "undefined" || props.open) return;
+    const cur = document.activeElement;
+    if (isUsableFocusElement(cur) && !cur.closest('[role="dialog"], [role="alertdialog"]')) {
+      return;
+    }
+    if (!focusElementSafely(target)) {
+      focusElementSafely(props.fallbackFocus?.());
+    }
+  };
+
   createEffect(() => {
     const isOpen = props.open;
     if (isOpen && !wasOpen && typeof document !== "undefined") {
       const active = document.activeElement;
-      restoreFocusEl =
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        active !== document.documentElement &&
-        !active.closest("[data-closed]")
-          ? active
-          : null;
+      restoreFocusEl = isUsableFocusElement(active) ? active : null;
     } else if (!isOpen && wasOpen && !props.onCloseAutoFocus && typeof document !== "undefined") {
       const target = restoreFocusEl;
-      if (
-        target &&
-        target.isConnected &&
-        !target.closest("[data-closed]") &&
-        !target.closest("[inert]")
-      ) {
-        queueMicrotask(() => {
-          const cur = document.activeElement;
-          if (
-            !props.open &&
-            target.isConnected &&
-            (!cur || cur === document.body || Boolean(cur.closest("[data-closed]")))
-          ) {
-            target.focus();
-          }
-        });
-      }
+      queueMicrotask(() => tryRestoreFocus(target));
     }
     wasOpen = isOpen;
   });
@@ -87,27 +78,13 @@ export function AppDialog(props: AppDialogProps) {
               props.onCloseAutoFocus?.(e);
               const target = restoreFocusEl;
               restoreFocusEl = null;
-              if (
-                !e.defaultPrevented &&
-                target &&
-                target.isConnected &&
-                !target.closest("[data-closed]") &&
-                !target.closest("[inert]")
-              ) {
+              if (!e.defaultPrevented) {
                 e.preventDefault();
-                queueMicrotask(() => {
-                  if (
-                    !props.open &&
-                    target.isConnected &&
-                    !target.closest("[data-closed]") &&
-                    !target.closest("[inert]")
-                  ) {
-                    target.focus();
-                  }
-                });
+                queueMicrotask(() => tryRestoreFocus(target));
               }
             }}
             onEscapeKeyDown={(e) => {
+              props.onEscapeKeyDown?.(e);
               if (e.defaultPrevented || allowCoexist(e.target)) {
                 e.preventDefault();
               }
@@ -148,12 +125,13 @@ export function AppDialogDescription(props: { class?: string; children: JSX.Elem
 }
 
 export function AppDialogBody(props: {
+  ref?: (el: HTMLDivElement) => void;
   class?: string;
   onKeyDown?: JSX.EventHandlerUnion<HTMLDivElement, KeyboardEvent>;
   children: JSX.Element;
 }) {
   return (
-    <div class={cn("dialog-body", props.class)} onKeyDown={props.onKeyDown}>
+    <div ref={props.ref} class={cn("dialog-body", props.class)} onKeyDown={props.onKeyDown}>
       {props.children}
     </div>
   );

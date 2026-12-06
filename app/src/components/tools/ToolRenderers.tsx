@@ -106,7 +106,7 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
         </div>
       </div>
       <Show when={explanation}>
-        <p class="text-[13px] text-muted-foreground m-0">{explanation}</p>
+        <p class="text-[13px] text-muted-foreground m-0"><BidiText text={explanation!} /></p>
       </Show>
       <Show
         when={items.length > 0}
@@ -137,7 +137,7 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
                         : "text-foreground flex-1"
                     }
                   >
-                    {label}
+                    <BidiText text={label} />
                   </span>
                   <span class="tool-meta-inline">{status.replace("_", " ")}</span>
                 </li>
@@ -205,8 +205,8 @@ export function GoalToolView(props: { tool: ToolCallView }): JSX.Element | null 
   return (
     <div class="rich-tool-panel" data-rich-tool="goal">
       <div class="rich-tool-header">
-        <span class="font-medium text-foreground">{objective || "Active goal"}</span>
-        <span class="tool-meta-inline">{status}</span>
+        <span class="font-medium text-foreground"><BidiLabel text={objective || "Active goal"} /></span>
+        <span class="tool-meta-inline"><BidiLabel text={status} /></span>
       </div>
       <div class="flex flex-wrap gap-3 text-[13px] text-muted-foreground tabular-nums">
         <Show when={usedTokens !== undefined || budgetTokens !== undefined}>
@@ -226,7 +226,7 @@ export function GoalToolView(props: { tool: ToolCallView }): JSX.Element | null 
         </Show>
       </div>
       <Show when={blocker && typeof blocker.message === "string"}>
-        <div class="text-[13px] text-warning">Blocker: {String(blocker!.message)}</div>
+        <div class="text-[13px] text-warning">Blocker: <BidiText text={String(blocker!.message)} /></div>
       </Show>
     </div>
   );

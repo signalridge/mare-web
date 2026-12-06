@@ -1,0 +1,779 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { chromium, type Page } from "playwright";
+import { startMareWebHarness } from "./mare-harness";
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) {
+    throw new Error(`Assertion failed: ${msg}`);
+  }
+}
+
+const w2PluginScript = `return {
+  name = "w2-e2e-plugin",
+  inject = { "commands" },
+  apply = function(ctx)
+    ctx.commands:register("w2-confirm", {
+      description = "Open live confirm dialog",
+      run = function()
+        local res = mare.ui.confirm("W2 Confirm", "Proceed with W2 action?")
+        if res then
+          mare.ui.notify("w2-confirm-yes", "info")
+        else
+          mare.ui.notify("w2-confirm-no", "info")
+        end
+      end,
+    })
+    ctx.commands:register("w2-editor", {
+      description = "Open live editor dialog",
+      run = function()
+        local txt = mare.ui.editor({ title = "W2 Editor", prefill = "initial text" })
+        if txt then
+          mare.ui.notify("w2-editor-saved:" .. txt, "info")
+        else
+          mare.ui.notify("w2-editor-cancelled", "info")
+        end
+      end,
+    })
+    ctx.commands:register("w2-select", {
+      description = "Open live select dialog",
+      run = function()
+        local chosen = mare.ui.select("Plan review", {
+          "Approve plan",
+          "Revise plan",
+          "Alternative step",
+          "Fourth option",
+        })
+        if chosen then
+          mare.ui.notify("w2-select:" .. tostring(chosen), "info")
+        else
+          mare.ui.notify("w2-select-cancelled", "info")
+        end
+      end,
+    })
+  end,
+}
+`;
+
+const fauxScript = [
+  {
+    text: "Alpha turn 1 completed cleanly.",
+  },
+  {
+    reasoning: "Preparing a write tool call that triggers approval in read-only preset.",
+    text: "Need approval to write file.",
+    tool_calls: [{ name: "write", arguments: { path: "w2-approved.txt", content: "approved-w2\n" } }],
+  },
+  {
+    text: "Command finished cleanly.",
+  },
+  {
+    text: "Literal XML check noted cleanly.",
+  },
+  {
+    text: "Mention check noted cleanly.",
+  },
+];
+
+async function waitForConnected(page: Page) {
+  await page.waitForSelector('[data-component="mare-app"]');
+  await page.waitForFunction(
+    () => {
+      const app = document.querySelector('[data-component="mare-app"]');
+      return (
+        app?.getAttribute("data-connection-state") === "connected" &&
+        app?.getAttribute("data-sync-state") === "live"
+      );
+    },
+    null,
+    { timeout: 15_000 },
+  );
+}
+
+async function runRealMareW2Suite() {
+  const harness = await startMareWebHarness({
+    fauxScript,
+    preset: "read-only",
+    extraPlugins: { "w2-e2e": w2PluginScript },
+  });
+  writeFileSync(join(harness.wsDir, "my space file.txt"), "Content inside file with spaces\n", "utf8");
+  writeFileSync(join(harness.wsDir, "plain.txt"), "Plain attached file content\n", "utf8");
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(`console.error: ${m.text()}`);
+    });
+
+    console.log("[e2e:w2] 1. Loading workbench against real mare host...");
+    await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
+    await waitForConnected(page);
+
+    const textarea = page.locator("textarea.composer-textarea");
+    await textarea.focus();
+
+    // #52: Typing '?' as first character inside focused composer inserts literal '?'
+    console.log("[e2e:w2] 2. Checking #52 literal '?' in composer...");
+    await page.keyboard.press("?");
+    assert((await textarea.inputValue()) === "?", "#52: expected literal '?' in textarea");
+    assert(
+      (await page.locator('[data-component="command-palette"][role="dialog"]').count()) === 0,
+      "#52: '?' inside composer must not open command palette",
+    );
+    await textarea.fill("");
+
+    // #58: /clone on empty/unpersisted session shows clear notice instead of opaque error
+    console.log("[e2e:w2] 3. Checking #58 /clone on empty session...");
+    await textarea.fill("/clone");
+    await textarea.press("Enter");
+    await page.waitForFunction(
+      () => document.body.innerText.toLowerCase().includes("send a message first"),
+      null,
+      { timeout: 8_000 },
+    );
+
+    // #70: /session forwards cleanly to commands.run instead of /resume (opens session info overlay on host)
+    console.log("[e2e:w2] 4. Checking #70 /session forwarding...");
+    await textarea.fill("/session");
+    await textarea.press("Enter");
+    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: 8_000 });
+    assert(
+      await page.evaluate(() => !document.body.innerText.includes("Use the sidebar or Command Palette")),
+      "#70: /session must not be hijacked by /resume handler",
+    );
+    await page.keyboard.press("Escape");
+    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
+    await textarea.focus();
+
+    // Send first real turn on s1 -> creates prompt history (#80) + first-prompt preview (#93)
+    console.log("[e2e:w2] 5. Sending Turn 1 + checking #80 history & #93 preview...");
+    await textarea.fill("First alpha prompt for preview");
+    await textarea.press("Enter");
+    await page.waitForFunction(
+      () => document.body.innerText.includes("Alpha turn 1 completed cleanly."),
+      null,
+      { timeout: 10_000 },
+    );
+    // #60: focus remains in composer after clicking Send button / submit
+    await textarea.fill("Check Send button focus");
+    const sendBtn = page.locator('button[aria-label="Send"]');
+    await sendBtn.click();
+    await page.waitForFunction(
+      () => document.body.innerText.includes("Command finished cleanly.") || document.body.innerText.includes("Need approval"),
+      null,
+      { timeout: 10_000 },
+    );
+    const activeAfterSend = await page.evaluate(() => document.activeElement?.className ?? "");
+    assert(activeAfterSend.includes("composer-textarea"), `#60: expected focus in composer after Send button, got ${activeAfterSend}`);
+
+    // #83: Background approval pending + open Settings -> Escape returns to thread view
+    console.log("[e2e:w2] 6. Checking #83 Escape in Settings with background approval + #87 ApprovalCard deny Enter + #60 Allow-once...");
+    const approvalCard = page.locator('[data-component="approval-card"]');
+    await approvalCard.waitFor({ state: "visible", timeout: 10_000 });
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.locator(".mgmt-scroll-wrap").waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator(".mgmt-scroll-wrap button").first().focus();
+    await page.keyboard.press("Escape");
+    await page.locator(".mgmt-scroll-wrap").waitFor({ state: "hidden", timeout: 5_000 });
+    assert(await approvalCard.isVisible(), "#83: expected thread & approval card back after Escape in Settings");
+
+    // #60: Allow once -> focus recovers cleanly (not stuck on <body>)
+    await approvalCard.getByRole("button", { name: "Allow once" }).click();
+    await page.waitForFunction(
+      () => document.body.innerText.includes("Command finished cleanly."),
+      null,
+      { timeout: 10_000 },
+    );
+    const activeAfterAllow = await page.evaluate(() => document.activeElement?.tagName ?? "NONE");
+    assert(activeAfterAllow !== "BODY", `#60: focus lost to BODY after Allow once`);
+
+    // #92: Literal <file path="..."> XML in prompt must NOT be stripped into attachment pill
+    console.log("[e2e:w2] 7. Checking #92 literal <file> XML vs #59 quoted @ mention...");
+    const literalXml = 'Question:\n<file path="example.txt">\nkeep literal body\n</file>\nwhy?';
+    await textarea.fill(literalXml);
+    await sendBtn.click();
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("Literal XML check noted cleanly.") &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") !== "true",
+      null,
+      { timeout: 10_000 },
+    );
+    const literalStillVisible = await page.evaluate(() => {
+      const userMsgs = Array.from(document.querySelectorAll(".msg-user"));
+      const last = userMsgs.at(-1);
+      return Boolean(last && last.textContent?.includes("keep literal body"));
+    });
+    assert(literalStillVisible, "#92: literal <file> tag body must remain visible in user timeline message");
+
+    // #59: @ mention with space quotes path @"my space file.txt"
+    await textarea.focus();
+    await page.keyboard.type('Inspect @"my space');
+    const spaceMention = page.locator('[data-component="mention-popup"] .slash-item', { hasText: "my space file.txt" });
+    await spaceMention.waitFor({ state: "visible", timeout: 8_000 });
+    await page.waitForTimeout(200);
+    await spaceMention.click();
+    const afterMentionVal = await textarea.inputValue();
+    assert(
+      afterMentionVal.includes('@"my space file.txt" '),
+      `#59: expected quoted @ mention insertion, got: ${afterMentionVal}`,
+    );
+    await sendBtn.click();
+    await page.waitForFunction(
+      () => document.body.innerText.includes("Mention check noted cleanly."),
+      null,
+      { timeout: 10_000 },
+    );
+    const mentionPillVisible = await page.evaluate(() => {
+      const userMsgs = Array.from(document.querySelectorAll(".msg-user"));
+      const last = userMsgs.at(-1);
+      return Boolean(last && last.textContent?.includes("my space file.txt"));
+    });
+    assert(mentionPillVisible, '#59/#92: host-attached @"my space file.txt" should appear on last user message');
+
+    // #51: Header inline session rename Escape discards vs Enter commits once
+    console.log("[e2e:w2] 8. Checking #51 header rename Escape vs Enter + #57 cross-tab sync...");
+    const titleBtn = page.locator('button[title*="Click to rename"]');
+    await titleBtn.click();
+    const renameInput = page.locator('input[aria-label="Rename session"]');
+    await renameInput.fill("Should Discard");
+    await renameInput.press("Escape");
+    await page.waitForTimeout(100);
+    assert(
+      !(await titleBtn.innerText()).includes("Should Discard"),
+      "#51: Escape must discard inline rename without updating title",
+    );
+    await titleBtn.click();
+    await renameInput.fill("W2 Primary Session");
+    await renameInput.press("Enter");
+    await page.waitForFunction(
+      () => document.querySelector('button[title*="Click to rename"]')?.textContent?.includes("W2 Primary Session"),
+      null,
+      { timeout: 8_000 },
+    );
+
+    // #57: Open second tab in same context -> sees renamed session immediately via BroadcastChannel / catalog
+    const tab2 = await context.newPage();
+    await tab2.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
+    await waitForConnected(tab2);
+    await tab2.waitForFunction(
+      () => document.body.innerText.includes("W2 Primary Session"),
+      null,
+      { timeout: 8_000 },
+    );
+    // /name on tab 1 propagates live to tab 2
+    await textarea.fill("/name Renamed From Tab1");
+    await textarea.press("Enter");
+    await tab2.waitForFunction(
+      () => document.body.innerText.includes("Renamed From Tab1"),
+      null,
+      { timeout: 8_000 },
+    );
+    await tab2.close();
+
+    // #80: Attachment deduplication + #50 / #80 per-session draft, attachment & history persistence across session switch + reload
+    console.log("[e2e:w2] 9. Checking #50 & #80 attachment dedup, draft persistence, and ArrowUp history across reload...");
+    const fileInput = page.locator('input[type="file"]');
+    const dupFile = { name: "plain.txt", mimeType: "text/plain", buffer: Buffer.from("Hello attachment bytes") };
+    await fileInput.setInputFiles([dupFile]);
+    await page.locator(".composer-attachment-chip").first().waitFor({ state: "visible", timeout: 5_000 });
+    await fileInput.setInputFiles([dupFile]);
+    await page.waitForTimeout(150);
+    assert(
+      (await page.locator(".composer-attachment-chip").count()) === 1,
+      "#80: identical attachment uploaded twice must deduplicate to 1 chip",
+    );
+    await textarea.fill("Unsent draft in W2 Primary");
+    await page.waitForTimeout(200);
+
+    // Create second session -> verify zero draft/attachment leakage
+    await page.getByRole("button", { name: "New thread" }).click();
+    await page.waitForFunction(
+      () => {
+        const title = document.querySelector('button[title*="Click to rename"]')?.textContent ?? "";
+        const app = document.querySelector('[data-component="mare-app"]');
+        return !title.includes("Renamed From Tab1") && app?.getAttribute("data-sync-state") === "live";
+      },
+      null,
+      { timeout: 8_000 },
+    );
+    assert((await textarea.inputValue()) === "", `#50: new session must not inherit previous session's draft, got: ${await textarea.inputValue()}`);
+    assert((await page.locator(".composer-attachment-chip").count()) === 0, "#50: new session must not inherit attachments");
+
+    // Switch back via double-click (#58 dedup guard) + reload page -> draft, attachment & history survive
+    const primaryRow = page.locator(".session-item-select", { hasText: "Renamed From Tab1" }).first();
+    await primaryRow.dblclick();
+    await page.waitForFunction(
+      () => document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")?.value === "Unsent draft in W2 Primary",
+      null,
+      { timeout: 8_000 },
+    );
+    assert((await page.locator(".composer-attachment-chip").count()) === 1, "#50: attachment should restore on switch back");
+
+    await page.reload();
+    await waitForConnected(page);
+    assert(
+      (await textarea.inputValue()) === "Unsent draft in W2 Primary",
+      "#50: unsent composer draft must survive page reload",
+    );
+    assert(
+      (await page.locator(".composer-attachment-chip").count()) === 1,
+      "#50: attachment metadata must survive page reload",
+    );
+    // #60: removing attachment chip returns focus to composer textarea
+    await page.locator('.composer-attachment-chip button[aria-label^="Remove attachment"]').click();
+    const activeAfterRmAttach = await page.evaluate(() => document.activeElement?.className ?? "");
+    assert(activeAfterRmAttach.includes("composer-textarea"), "#60: remove attachment returns focus to composer");
+
+    // #80: ArrowUp recalls prompt history saved before reload
+    await textarea.fill("");
+    await textarea.press("ArrowUp");
+    const recalled = await textarea.inputValue();
+    assert(recalled.length > 0, `#80: expected ArrowUp to recall persisted session history after reload, got empty`);
+    await textarea.fill("");
+
+    // #58 & #93: Timeline Fork creates child session and auto-expands / highlights in sidebar
+    console.log("[e2e:w2] 10. Checking #58 / #93 fork visibility & focus + #60 Fork focus...");
+    const forkTurnWrap = page.locator('.entry-turn-wrap:has(button[aria-label="Fork from here"])').first();
+    await forkTurnWrap.hover();
+    await forkTurnWrap.locator('button[aria-label="Fork from here"]').click();
+    try {
+      await page.waitForFunction(
+        () => {
+          const app = document.querySelector('[data-component="mare-app"]');
+          const child = document.querySelector(".sidebar-tree-child.active");
+          const ta = document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea");
+          return Boolean(
+            child &&
+              app?.getAttribute("data-connection-state") === "connected" &&
+              app?.getAttribute("data-sync-state") === "live" &&
+              ta &&
+              !ta.disabled,
+          );
+        },
+        null,
+        { timeout: 8_000 },
+      );
+    } catch {
+      const diag = await page.evaluate(() => ({
+        conn: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state"),
+        sync: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state"),
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        active: document.querySelector(".session-item.active, .sidebar-tree-child.active")?.textContent,
+      }));
+      throw new Error(`#58/#93 fork did not settle; diag=${JSON.stringify(diag)}`);
+    }
+    const forkActiveVisible = await page.locator(".sidebar-tree-child.active").first().isVisible();
+    assert(forkActiveVisible, "#58/#93: newly forked session must be visible & active in sidebar");
+
+    // #53 & #95: Graphical Archive + Archived list + Unarchive + /archive slash transition
+    console.log("[e2e:w2] 11. Checking #53 /archive & #95 graphical archive/unarchive...");
+    await textarea.fill("/archive");
+    await textarea.press("Enter");
+    // Wait for /archive to finish retiring the forked child and switching cleanly to "Renamed From Tab1"
+    await page.waitForFunction(
+      () => {
+        const app = document.querySelector('[data-component="mare-app"]');
+        const activeTitle = document.querySelector(".session-item.active")?.textContent ?? "";
+        const hasChild = document.querySelectorAll(".sidebar-tree-child").length > 0;
+        return (
+          !hasChild &&
+          activeTitle.includes("Renamed From Tab1") &&
+          app?.getAttribute("data-sync-state") === "live"
+        );
+      },
+      null,
+      { timeout: 8_000 },
+    );
+    // Let archive transition's finally/microtasks flush cleanly
+    await page.waitForTimeout(100);
+    const primarySessionRow = page.locator('.session-row:has-text("Renamed From Tab1")').first();
+    await primarySessionRow.hover();
+    const archiveRowBtn = primarySessionRow.locator('button[aria-label^="Archive session"]');
+    await archiveRowBtn.click();
+    try {
+      await page.waitForFunction(
+        () => {
+          const app = document.querySelector('[data-component="mare-app"]');
+          const ta = document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea");
+          const rows = Array.from(document.querySelectorAll(".session-row"));
+          return (
+            rows.every((r) => !r.textContent?.includes("Renamed From Tab1")) &&
+            app?.getAttribute("data-sync-state") === "live" &&
+            Boolean(ta && !ta.disabled)
+          );
+        },
+        null,
+        { timeout: 8_000 },
+      );
+    } catch {
+      const diag = await page.evaluate(() => ({
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        rows: Array.from(document.querySelectorAll(".session-row")).map((r) => r.textContent),
+      }));
+      throw new Error(`#95 archive failed; diag=${JSON.stringify(diag)}`);
+    }
+    await page.getByRole("button", { name: "Archived sessions" }).click();
+    await page.waitForFunction(
+      () => document.body.innerText.includes("Renamed From Tab1"),
+      null,
+      { timeout: 8_000 },
+    );
+    const archivedRow = page.locator('[data-archived-session-id]:has-text("Renamed From Tab1")').first();
+    await archivedRow.hover();
+    await archivedRow.locator('button[aria-label^="Unarchive session"]').click();
+    try {
+      await page.waitForFunction(
+        () => {
+          const ta = document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea");
+          return (
+            Array.from(document.querySelectorAll(".session-row:not([data-archived-session-id])")).some((r) =>
+              r.textContent?.includes("Renamed From Tab1"),
+            ) && Boolean(ta && !ta.disabled)
+          );
+        },
+        null,
+        { timeout: 8_000 },
+      );
+    } catch {
+      const diag = await page.evaluate(() => ({
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        activeRows: Array.from(document.querySelectorAll(".session-row:not([data-archived-session-id])")).map((r) => r.textContent),
+        archivedRows: Array.from(document.querySelectorAll("[data-archived-session-id]")).map((r) => r.textContent),
+      }));
+      throw new Error(`#95 unarchive failed; diag=${JSON.stringify(diag)}`);
+    }
+
+    // #55, #60, #77, #87: Command Palette Alt+X toggle (from non-input -> closes while filter focused), backdrop focus, StatusBar picker focus, ui.confirm y/n, ui.editor Ctrl+Enter & dirty Escape
+    console.log("[e2e:w2] 12. Checking #55/#60/#77 shortcuts & focus + #87 live ui.confirm / ui.editor...");
+    const headerBtn = page.locator('[data-component="mare-app"] header button').first();
+    await headerBtn.focus();
+    await page.keyboard.press("Alt+x");
+    const palette = page.locator('[data-component="command-palette"][role="dialog"]');
+    await palette.waitFor({ state: "visible", timeout: 5_000 });
+    // #55: Ctrl+I / Ctrl+F ignored while modal open
+    await page.keyboard.press("Control+f");
+    await page.keyboard.press("Control+i");
+    assert((await page.locator('input[aria-label="Search transcript"]').count()) === 0, "#55: Ctrl+F ignored when modal open");
+    assert((await page.locator(".inspector-pane:not(.collapsed)").count()) === 0, "#55: Ctrl+I ignored when modal open");
+    // #77: Alt+X closes palette even when filter input is focused, and #60 restores focus
+    await page.keyboard.press("Alt+x");
+    await palette.waitFor({ state: "hidden", timeout: 5_000 });
+    await page.waitForTimeout(80);
+    const altXFocusDiag = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      cls: document.activeElement?.className,
+    }));
+    assert(altXFocusDiag.tag !== "BODY", `#60/#77: Alt+X close must restore focus off BODY, got ${JSON.stringify(altXFocusDiag)}`);
+
+    // Backdrop click on Command Palette from composer restores composer focus (#60)
+    await textarea.focus();
+    await page.keyboard.press("Control+k");
+    await palette.waitFor({ state: "visible", timeout: 5_000 });
+    await page.waitForTimeout(80);
+    await page.mouse.click(10, 10);
+    await palette.waitFor({ state: "hidden", timeout: 5_000 });
+    await page.waitForTimeout(80);
+    assert((await page.evaluate(() => document.activeElement?.className ?? "")).includes("composer-textarea"), "#60: palette backdrop click restores composer focus");
+
+    // #60: StatusBar permission picker focus return
+    await page.locator('button[title="Switch permission preset"]').click();
+    await page.locator('.dialog-content:not([data-closed]) button', { hasText: "AUTO · auto" }).click();
+    await page.waitForTimeout(100);
+    assert((await page.evaluate(() => document.activeElement?.tagName ?? "")) !== "BODY", "#60: permission pick must not drop focus to BODY");
+
+    // #60: Search close focus + Toast dismiss focus
+    await textarea.focus();
+    await page.keyboard.press("Control+f");
+    await page.locator('input[aria-label="Search transcript"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('button[aria-label="Close transcript search"]').click();
+    assert((await page.evaluate(() => document.activeElement?.className ?? "")).includes("composer-textarea"), "#60: close search restores composer focus");
+
+    // #87: Live /w2-confirm responds to 'y'
+    await textarea.fill("/w2-confirm");
+    await textarea.press("Enter");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.waitForTimeout(50);
+    await page.keyboard.press("y");
+    await page.waitForFunction(() => document.body.innerText.includes("w2-confirm-yes"), null, { timeout: 5_000 });
+    await page.locator('.dialog-content').waitFor({ state: "hidden", timeout: 5_000 });
+
+    // #87: Live /w2-editor dirty Escape asks confirmation, Ctrl+Enter submits
+    await textarea.fill("/w2-editor");
+    await textarea.press("Enter");
+    const edTa = page.locator('.dialog-content:not([data-closed]) textarea');
+    try {
+      await edTa.waitFor({ state: "visible", timeout: 5_000 });
+    } catch {
+      const edDiag = await page.evaluate(() => ({
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        dialogs: document.querySelectorAll(".dialog-content").length,
+      }));
+      throw new Error(`#87 live /w2-editor failed: ${JSON.stringify(edDiag)}`);
+    }
+    await edTa.fill("edited live text");
+    await edTa.press("Escape");
+    await page.waitForFunction(() => document.body.innerText.includes("Discard"), null, { timeout: 3_000 });
+    await edTa.press("Control+Enter");
+    await page.waitForFunction(() => document.body.innerText.includes("w2-editor-saved:edited live text"), null, { timeout: 5_000 });
+
+    assert(errors.length === 0, `Unexpected browser errors in real mare suite: ${errors.join(" | ")}`);
+    console.log("[e2e:w2] Real mare W2 suite passed!");
+  } finally {
+    await browser.close();
+    await harness.cleanup();
+  }
+}
+
+async function runMockedW2DialogsAndSubagentsSuite() {
+  console.log("[e2e:w2] 13. Running live browser checks for #61, #62, #63, #64, #60 (steer), #87 (deny Enter), #99...");
+  // Use Playwright against the production built web-ui or startMareWebHarness? Notice we can start a lightweight HTTP/WS RPC server just like e2e-plugins.ts!
+  const { readFileSync, existsSync } = await import("node:fs");
+  const { resolve, extname } = await import("node:path");
+  const distDir = resolve(import.meta.dir, "..", "plugins", "web-ui", "dist");
+  const MIME: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json",
+  };
+  const sockets = new Set<any>();
+  const rpcLog: any[] = [];
+  const planMd = "# Migration Plan\n\n- Step 1: Audit\n- Step 2: Migrate\n\n" + Array.from({ length: 30 }, (_, i) => `Line ${i}: detailed specification notes`).join("\n\n");
+
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, srv) {
+      const u = new URL(req.url);
+      if (u.pathname === "/rpc") {
+        if (srv.upgrade(req)) return undefined;
+        return new Response("upgrade failed", { status: 400 });
+      }
+      const rel = u.pathname === "/ui" || u.pathname === "/ui/" ? "index.html" : u.pathname.replace(/^\/ui\//, "");
+      const filePath = resolve(distDir, rel);
+      if (!filePath.startsWith(distDir) || !existsSync(filePath)) {
+        return new Response("Not found", { status: 404 });
+      }
+      return new Response(readFileSync(filePath), {
+        headers: { "content-type": MIME[extname(filePath)] ?? "application/octet-stream" },
+      });
+    },
+    websocket: {
+      open(ws) {
+        sockets.add(ws);
+      },
+      close(ws) {
+        sockets.delete(ws);
+      },
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw));
+        rpcLog.push(msg);
+        if (!msg.method) return;
+        const reply = (result: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: ["session.list", "session.list_items", "subagent.list", "subagent.cancel", "subagent.steer", "ui.attach", "events.subscribe"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "w2-mock", session_epoch: "ep1", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          reply({ data: [{ session_id: "w2-mock", cwd: "/repo", loaded: true }], next_cursor: null });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "session.list_items") {
+          reply({
+            data: [
+              { item_id: "u1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Spawn subagents" }] } },
+              {
+                item_id: "a1",
+                type: "assistant_message",
+                message: { role: "assistant", content: [{ type: "tool_call", id: "tc-sl", name: "subagent_list", arguments: {} }] },
+              },
+              {
+                item_id: "tc-sl",
+                type: "tool_call",
+                tool_call_id: "tc-sl",
+                name: "subagent_list",
+                status: "completed",
+                message: {
+                  role: "tool_result",
+                  tool_call_id: "tc-sl",
+                  details: {
+                    agents: [
+                      { subagent_id: "sub-can", name: "Cancelled worker", status: "cancelled", error: "cancelled", started_at_ms: 1000, ended_at_ms: 2000 },
+                      { subagent_id: "sub-run", name: "Running worker", status: "running", started_at_ms: 1000 },
+                    ],
+                  },
+                },
+              },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "subagent.list") {
+          reply({
+            data: [
+              { subagent_id: "sub-can", name: "Cancelled worker", status: "cancelled", error: "cancelled", started_at_ms: 1000, ended_at_ms: 2000 },
+              { subagent_id: "sub-run", name: "Running worker", status: "running", started_at_ms: 1000 },
+            ],
+          });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: "w2-mock", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else {
+          reply({});
+        }
+      },
+    },
+  });
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await page.goto(`http://127.0.0.1:${server.port}/ui/`);
+    await waitForConnected(page);
+    await page.locator('[data-component="subagent-run-card"]').waitFor({ state: "visible", timeout: 8_000 });
+    const wsClient = Array.from(sockets)[0];
+
+    // #99: cancelled subagent omits 'cancelled: cancelled'
+    assert(!(await page.locator('[data-component="subagent-run-card"]').innerText()).includes("cancelled: cancelled"), "#99: redundant cancelled: cancelled should be omitted");
+
+    // #60 & #99: Steer focuses input, Escape closes steer form
+    await page.locator('[data-component="subagent-run-card"] button:has-text("Steer")').click();
+    const steerInput = page.locator('input[aria-label^="Steer prompt"]');
+    await steerInput.waitFor({ state: "visible", timeout: 3_000 });
+    assert(await steerInput.evaluate((el) => document.activeElement === el), "#60: Steer click must focus steer input");
+    await steerInput.press("Escape");
+    await steerInput.waitFor({ state: "hidden", timeout: 3_000 });
+
+    // #99: Cancel prompts alertdialog confirmation
+    await page.locator('[data-component="subagent-run-card"] button:has-text("Cancel")').click();
+    const cancelDlg = page.locator('[data-component="cancel-subagent-dialog"][role="alertdialog"]');
+    await cancelDlg.waitFor({ state: "visible", timeout: 3_000 });
+    assert(!rpcLog.some((m) => m.method === "subagent.cancel"), "#99: subagent.cancel must not send before confirmation");
+    await cancelDlg.getByRole("button", { name: "Cancel subagent" }).click();
+    await cancelDlg.waitFor({ state: "hidden", timeout: 3_000 });
+    assert(rpcLog.some((m) => m.method === "subagent.cancel"), "#99: subagent.cancel sends after confirmation");
+
+    // #61, #62, #64: Plan review deduplication, scrollTop=0, parked hover protection, Home/End, Escape clears filter, tab ']', footer 'w'
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9501,
+        method: "ui.select",
+        params: {
+          title: "Plan review",
+          body: [{ type: "span", text: planMd }],
+          selected: 0,
+          keys: [{ key: "w", label: "workspace" }],
+          tabs: [
+            {
+              label: "Plan",
+              items: [
+                { label: "Approve", preview: { type: "markdown", text: planMd } },
+                { label: "Revise", preview: { type: "markdown", text: planMd } },
+                { label: "Option Three" },
+                { label: "Option Four" },
+              ],
+            },
+            { label: "Raw", items: [{ label: "Inspect Raw" }] },
+          ],
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    const diag = await page.evaluate(() => ({
+      scrollTop: document.querySelector<HTMLElement>(".dialog-body")?.scrollTop ?? -1,
+      hasSelectBody: Boolean(document.querySelector(".select-body")),
+      hasPreviewPane: Boolean(document.querySelector(".select-preview-pane")),
+    }));
+    assert(diag.scrollTop === 0, `#64: expected dialog-body scrollTop === 0, got ${diag.scrollTop}`);
+    assert(!diag.hasSelectBody && diag.hasPreviewPane, "#64: expected duplicate .select-body omitted when .select-preview-pane matches");
+
+    // #62: Parked mouse over Option Four must not override ArrowDown keyboard navigation
+    const opt4Box = await page.locator('[role="option"]', { hasText: "Option Four" }).boundingBox();
+    assert(opt4Box, "Option Four boundingBox");
+    await page.mouse.move(opt4Box.x + opt4Box.width / 2, opt4Box.y + opt4Box.height / 2);
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(80);
+    const selAfterDown = await page.locator('[role="option"][aria-selected="true"]').innerText();
+    assert(selAfterDown.includes("Revise"), `#62: stationary mouse hover hijacked ArrowDown selection -> ${selAfterDown}`);
+
+    // #61: Escape clears non-empty filter before dismissing; Home/End & ] tab switch & w action key
+    const filterInput = page.locator('.dialog-content:not([data-closed]) input');
+    await filterInput.fill("Four");
+    await filterInput.press("Escape");
+    assert((await filterInput.inputValue()) === "", "#61: Escape must clear non-empty filter first");
+    assert(await page.locator('.dialog-content:not([data-closed])').isVisible(), "#61: dialog stays open after filter Escape");
+    await filterInput.press("End");
+    assert((await page.locator('[role="option"][aria-selected="true"]').innerText()).includes("Option Four"), "#61: End selects last option");
+    await filterInput.press("Home");
+    assert((await page.locator('[role="option"][aria-selected="true"]').innerText()).includes("Approve"), "#61: Home selects first option");
+    await filterInput.press("]");
+    assert((await page.locator('.dialog-content:not([data-closed]) [role="tab"][aria-selected="true"]').innerText()).includes("Raw"), "#61: ']' switches tab");
+    await page.locator('.dialog-content:not([data-closed]) [role="option"]').first().focus();
+    await page.keyboard.press("w");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+
+    // #63: ui.questions initial focus NOT on Skip & allow_skip=false blocks empty submit
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9502,
+        method: "ui.questions",
+        params: {
+          title: "Required questions",
+          questions: [
+            {
+              id: "q1",
+              header: "Choice",
+              question: "Pick required option",
+              multi_select: true,
+              allow_skip: false,
+              options: [{ label: "Alpha" }, { label: "Beta" }],
+            },
+          ],
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    const focusedText = await page.evaluate(() => document.activeElement?.textContent ?? "");
+    assert(!focusedText.includes("Skip"), `#63: initial focus must not land on Skip, got: ${focusedText}`);
+    await page.getByRole("button", { name: "Submit" }).click();
+    await page.locator('[data-component="questions-error"][role="alert"]').waitFor({ state: "visible", timeout: 3_000 });
+    await page.keyboard.press("Escape");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+
+    // #87: ApprovalCard deny reason input submits on Enter
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9503,
+        method: "approval.request",
+        params: { session_id: "w2-mock", tool: "bash", summary: "Run echo", args: { command: "echo test" } },
+      }),
+    );
+    const apCard = page.locator('[data-component="approval-card"]');
+    await apCard.waitFor({ state: "visible", timeout: 5_000 });
+    const denyReason = apCard.locator('input[aria-label="Optional reason for denial"]');
+    await denyReason.fill("Blocked in E2E");
+    await denyReason.press("Enter");
+    await apCard.waitFor({ state: "hidden", timeout: 5_000 });
+
+    console.log("[e2e:w2] Mocked dialogs/subagents W2 suite passed!");
+  } finally {
+    await browser.close();
+    server.stop(true);
+  }
+}
+
+await runRealMareW2Suite();
+await runMockedW2DialogsAndSubagentsSuite();
+console.log("[e2e:w2] ALL 22 W2 issues verified live in Chromium!");
