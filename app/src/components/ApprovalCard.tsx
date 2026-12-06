@@ -1,3 +1,4 @@
+import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, createUniqueId, Show } from "solid-js";
 import type { ApprovalDecision, ApprovalRequestParams, SessionSummary } from "../rpc/types";
 import type { PendingApproval } from "../state/store";
@@ -8,8 +9,43 @@ export interface ApprovalCardProps {
   queueCount?: number;
   sessions?: SessionSummary[];
   activeSessionId?: string | null;
+  autoFocus?: boolean;
   onSwitchSession?: (sessionId: string) => void;
   onAnswer: (decision: ApprovalDecision, amendment?: unknown, reason?: string) => void;
+}
+
+function hasOpenBlockingModal(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(
+    document.querySelector(
+      '[role="dialog"][aria-modal="true"]:not([data-closed]):not([data-component="overlay-surface"]), [role="alertdialog"][aria-modal="true"]:not([data-closed])',
+    ),
+  );
+}
+
+function shouldAutoFocusApprovalCard(cardRef: HTMLDivElement | undefined, allowAutoFocus?: boolean): boolean {
+  if (allowAutoFocus === false || !cardRef || typeof document === "undefined") return false;
+  if (cardRef.closest("[inert]")) return false;
+  if (hasOpenBlockingModal()) return false;
+  const active = document.activeElement;
+  if (active && cardRef.contains(active)) return false;
+  if (
+    !active ||
+    active === document.body ||
+    active === document.documentElement ||
+    !active.isConnected ||
+    Boolean(active.closest('[inert], [data-closed], [aria-hidden="true"]'))
+  ) {
+    return true;
+  }
+  if (
+    active instanceof Element &&
+    active.closest('[data-component="overlay-surface"]') &&
+    !active.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 interface DescribedAmendment {
@@ -105,8 +141,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
     setReason("");
     setDiffReviewed(!Boolean(props.approval.params.diff));
     queueMicrotask(() => {
-      if (cardRef && (!document.activeElement || !cardRef.contains(document.activeElement))) {
-        cardRef.focus();
+      if (shouldAutoFocusApprovalCard(cardRef, props.autoFocus)) {
+        cardRef!.focus();
       }
     });
   });
@@ -125,6 +161,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
     const target = ev.target instanceof Element ? ev.target : null;
     if (
       ev.defaultPrevented ||
+      cardRef?.closest("[inert]") ||
+      (target && cardRef && !cardRef.contains(target)) ||
+      document.querySelector('[data-dialog-layer="top"][role="dialog"]:not([data-closed]), [data-dialog-layer="top"][role="alertdialog"]:not([data-closed])') ||
       target?.closest('input, textarea, select, [contenteditable="true"]')
     ) {
       return;
@@ -207,11 +246,14 @@ export function ApprovalCard(props: ApprovalCardProps) {
       <div class="approval-strip">
         <span id={headingId}>
           <span class="status-dot dot-running" aria-hidden="true" style={{ "margin-right": "8px" }} />
-          Approval required · {p().kind === "network" ? `Network (${p().host ?? "unknown"})` : p().tool ?? "tool"}
+          Approval required ·{" "}
+          <BidiLabel
+            text={p().kind === "network" ? `Network (${p().host ?? "unknown"})` : p().tool ?? "tool"}
+          />
         </span>
         <span class="inline-flex items-center gap-2" style={{ color: "var(--text-muted)", "font-weight": 400 }}>
           <span>
-            {p().side_effect ?? ""}
+            <BidiLabel text={p().side_effect ?? ""} />
             {p().unconfined ? " · unconfined" : ""}
           </span>
           <Show when={(props.queueCount ?? 1) > 1}>
@@ -231,7 +273,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             <Show when={provenance().sessionLabel}>
               <span class="inline-flex flex-wrap items-center gap-1.5">
                 <span>
-                  session: <code>{provenance().sessionLabel}</code>
+                  session: <code><BidiLabel text={provenance().sessionLabel!} /></code>
                 </span>
                 <Show when={provenance().isOtherSession}>
                   <span class="rich-chip">Background session</span>
@@ -250,47 +292,56 @@ export function ApprovalCard(props: ApprovalCardProps) {
             </Show>
             <Show when={provenance().subagentTitle}>
               <span>
-                subagent: <strong>{provenance().subagentTitle}</strong>
+                subagent: <strong><BidiLabel text={provenance().subagentTitle!} /></strong>
                 <Show when={provenance().subagentId}>
-                  <span> ({provenance().subagentId})</span>
+                  <span> (<BidiLabel text={provenance().subagentId!} />)</span>
                 </Show>
                 <Show when={provenance().origin?.phase}>
-                  <span> · {provenance().origin?.phase}</span>
+                  <span> · <BidiLabel text={provenance().origin!.phase!} /></span>
                 </Show>
               </span>
             </Show>
             <Show when={provenance().origin?.parent_session_id}>
               <span>
-                parent session: <code>{provenance().origin?.parent_session_id}</code>
+                parent session: <code><BidiLabel text={provenance().origin!.parent_session_id!} /></code>
               </span>
             </Show>
             <Show when={provenance().origin?.task}>
-              <span>task: {provenance().origin?.task}</span>
+              <span>task: <BidiLabel text={provenance().origin!.task!} /></span>
             </Show>
           </div>
         </Show>
 
         <Show when={p().reason}>
-          <div>{p().reason}</div>
+          <div><BidiLabel text={p().reason!} /></div>
         </Show>
 
         <div style={{ "font-size": "13px", color: "var(--text-muted)" }}>
-          cwd: <code>{p().cwd}</code>
+          cwd: <code><BidiLabel text={p().cwd} /></code>
         </div>
 
         <Show when={p().command}>
           <div>
             <div class="tool-section-label">Command</div>
-            <pre class="tool-pre">{p().command}</pre>
+            <pre class="tool-pre"><BidiLabel text={p().command!} /></pre>
           </div>
         </Show>
 
         <Show when={p().diff}>
-          <DiffView
-            unified={p().diff!}
-            path={p().tool ?? "patch"}
-            onFullDiffViewed={() => setDiffReviewed(true)}
-          />
+          {(() => {
+            const argPath = (p().arguments as Record<string, unknown> | undefined)?.path;
+            const diffPath =
+              typeof argPath === "string" && argPath.trim()
+                ? stripBidiControls(argPath)
+                : stripBidiControls(p().tool ?? "patch");
+            return (
+              <DiffView
+                unified={p().diff!}
+                path={diffPath}
+                onFullDiffViewed={() => setDiffReviewed(true)}
+              />
+            );
+          })()}
           <Show when={approvalBlocked()}>
             <div id={blockNoticeId} style={{ "font-size": "13px", color: "var(--warning)" }}>
               Review the full diff (scroll to end or click “Mark reviewed”) before approving.
@@ -304,16 +355,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <Show when={!p().command && !p().diff && p().arguments}>
           <div>
             <div class="tool-section-label">Arguments</div>
-            <pre class="tool-pre">{JSON.stringify(p().arguments, null, 2)}</pre>
+            <pre class="tool-pre"><BidiLabel text={JSON.stringify(p().arguments, null, 2)} /></pre>
           </div>
         </Show>
 
         <Show when={p().requested_permissions}>
           <div>
             <div class="tool-section-label">
-              Requested permissions {p().scope ? `(${p().scope})` : ""}
+              Requested permissions {p().scope ? `(${stripBidiControls(p().scope!)})` : ""}
             </div>
-            <pre class="tool-pre">{JSON.stringify(p().requested_permissions, null, 2)}</pre>
+            <pre class="tool-pre"><BidiLabel text={JSON.stringify(p().requested_permissions, null, 2)} /></pre>
           </div>
         </Show>
 
@@ -331,20 +382,22 @@ export function ApprovalCard(props: ApprovalCardProps) {
             {(rule) => (
               <>
                 <div>
-                  <strong>Always allow:</strong> {rule().ruleText} ·{" "}
-                  <span>lifetime: {rule().lifetimeLabel}</span>
+                  <strong>Always allow:</strong> <BidiLabel text={rule().ruleText} /> ·{" "}
+                  <span>lifetime: <BidiLabel text={rule().lifetimeLabel} /></span>
                   <Show when={rule().scopeLabel}>
-                    <span> · {rule().scopeLabel}</span>
+                    <span> · <BidiLabel text={rule().scopeLabel!} /></span>
                   </Show>
                 </div>
                 <Show when={rule().broaderNote}>
-                  <div style={{ color: "var(--warning)" }}>{rule().broaderNote}</div>
+                  <div style={{ color: "var(--warning)" }}><BidiLabel text={rule().broaderNote!} /></div>
                 </Show>
               </>
             )}
           </Show>
         </div>
+      </div>
 
+      <div class="approval-reason-row">
         <input
           type="text"
           class="sidebar-search"

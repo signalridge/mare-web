@@ -9,6 +9,7 @@ import {
   Terminal,
   X,
 } from "lucide-solid";
+import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
 import { isComposingKeyEvent } from "../lib/utils";
 import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
@@ -716,8 +717,8 @@ export function Composer(props: ComposerProps) {
                       />
                     }
                   >
-                    <span class="queue-chip-text" title={item.text}>
-                      {item.text || (mediaStats().imgs > 0 ? "[image]" : "[attachment]")}
+                    <span class="queue-chip-text" title={stripBidiControls(item.text)}>
+                      <BidiText text={item.text || (mediaStats().imgs > 0 ? "[image]" : "[attachment]")} />
                     </span>
                     <Show when={mediaStats().imgs > 0}>
                       <span class="queue-chip-media" title="Includes image attachment">
@@ -830,7 +831,7 @@ export function Composer(props: ComposerProps) {
                 class={`slash-item ${mentionIndex() === idx() ? "selected" : ""}`}
                 onClick={() => applyMention(filePath)}
               >
-                <span class="slash-name">@{filePath}</span>
+                <span class="slash-name">@<BidiLabel text={filePath} /></span>
                 <span class="slash-desc">{filePath.endsWith("/") ? "directory" : "file"}</span>
               </button>
             )}
@@ -874,17 +875,17 @@ export function Composer(props: ComposerProps) {
                   >
                     <img
                       src={`data:${att.mime};base64,${att.data}`}
-                      alt={att.name}
+                      alt={stripBidiControls(att.name)}
                       class="composer-attachment-thumb"
                     />
                   </Show>
-                  <span class="truncate">{att.name}</span>
+                  <BidiLabel class="truncate" text={att.name} />
                   <span class="text-dim-foreground shrink-0 tabular-nums">{formatBytes(att.size)}</span>
                   <button
                     type="button"
                     class="btn btn-ghost btn-sm"
                     style={{ padding: "0 2px" }}
-                    aria-label={`Remove attachment ${att.name}`}
+                    aria-label={`Remove attachment ${stripBidiControls(att.name)}`}
                     onClick={() => removeAttachment(att.id)}
                   >
                     <X size={13} />

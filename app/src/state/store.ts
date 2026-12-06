@@ -1999,6 +1999,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     loadGen: number,
     transGen: number,
     expectedEpoch?: string,
+    pageLimit: number = SESSION_LIST_ITEMS_PAGE_LIMIT,
+    partialOut?: SessionItem[],
   ): Promise<SessionItem[] | null> {
     const isValid = () =>
       loadGen === subscribeGeneration &&
@@ -2023,7 +2025,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
               ...(expectedEpoch ? { expected_epoch: expectedEpoch } : {}),
               branch: "current",
               direction: "asc",
-              limit: SESSION_LIST_ITEMS_PAGE_LIMIT,
+              limit: pageLimit,
               ...(cursor ? { cursor } : {}),
             },
           );
@@ -2042,6 +2044,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           ) {
             restart = true;
             break;
+          }
+          if (partialOut) {
+            partialOut.splice(0, partialOut.length, ...all);
           }
           throw err;
         }
@@ -2132,54 +2137,175 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         ? retained.active_items
         : [];
 
-      if (snap.baseline_id && Array.isArray(snap.parts)) {
-        if (snap.parts.includes("entries")) {
-          let cursor: string | undefined;
-          while (true) {
-            if (!isCurrent()) {
-              bail();
-              return;
-            }
-            const page = await rpc.call<{ data: unknown[]; next_cursor?: string }>(
-              "baseline.read",
-              { baseline_id: snap.baseline_id, part: "entries", ...(cursor ? { cursor } : {}) },
-            );
-            if (!isCurrent()) {
-              bail();
-              return;
-            }
-            rawEntries.push(...(page.data ?? []));
-            if (!page.next_cursor) break;
-            cursor = page.next_cursor;
-          }
+      const readBaselinePart = async <T>(
+        part: "entries" | "active_items",
+        into: T[],
+      ): Promise<boolean> => {
+        let cursor: string | undefined;
+        while (true) {
+          if (!isCurrent()) return false;
+          const page = await rpc.call<{ data: T[]; next_cursor?: string }>("baseline.read", {
+            baseline_id: snap.baseline_id!,
+            part,
+            ...(cursor ? { cursor } : {}),
+          });
+          if (!isCurrent()) return false;
+          into.push(...(page.data ?? []));
+          if (!page.next_cursor) return true;
+          cursor = page.next_cursor;
         }
-        if (snap.parts.includes("active_items")) {
-          const fullActive: BaselineActiveItem[] = [];
-          let cursor: string | undefined;
-          while (true) {
-            if (!isCurrent()) {
-              bail();
-              return;
-            }
-            const page = await rpc.call<{ data: BaselineActiveItem[]; next_cursor?: string }>(
-              "baseline.read",
-              {
-                baseline_id: snap.baseline_id,
-                part: "active_items",
-                ...(cursor ? { cursor } : {}),
-              },
-            );
-            if (!isCurrent()) {
-              bail();
-              return;
-            }
-            fullActive.push(...(page.data ?? []));
-            if (!page.next_cursor) break;
-            cursor = page.next_cursor;
-          }
+      };
+
+      const readActiveItemsFallbackSafe = async (): Promise<boolean> => {
+        if (!snap.baseline_id || !Array.isArray(snap.parts) || !snap.parts.includes("active_items")) {
+          return true;
+        }
+        const fullActive: BaselineActiveItem[] = [];
+        try {
+          const ok = await readBaselinePart("active_items", fullActive);
+          if (!ok) return false;
           if (fullActive.length > 0) {
             activeItems.splice(0, activeItems.length, ...fullActive);
           }
+        } catch (activeErr) {
+          if (activeErr instanceof RpcCallError && activeErr.rpcCode === "baseline.item_too_large") {
+            // Keep `retained.active_items` when full active_items paging hits an oversized entry.
+            if (fullActive.length > 0) {
+              activeItems.splice(0, activeItems.length, ...fullActive);
+            }
+          } else {
+            throw activeErr;
+          }
+        }
+        return true;
+      };
+
+      if (snap.baseline_id && Array.isArray(snap.parts)) {
+        if (snap.parts.includes("entries")) {
+          try {
+            const ok = await readBaselinePart("entries", rawEntries);
+            if (!ok) {
+              bail();
+              return;
+            }
+          } catch (entriesErr) {
+            if (!(entriesErr instanceof RpcCallError && entriesErr.rpcCode === "baseline.item_too_large")) {
+              throw entriesErr;
+            }
+            const activeOk = await readActiveItemsFallbackSafe();
+            if (!activeOk) {
+              bail();
+              return;
+            }
+
+            const partialListItems: SessionItem[] = [];
+            if (snap.session_id && hasMethod("session.list_items")) {
+              let items: SessionItem[] | null = null;
+              try {
+                items = await fetchAllCurrentBranchItems(
+                  snap.session_id,
+                  myGen,
+                  myTransGen,
+                  snap.session_epoch,
+                );
+              } catch {
+                if (isCurrent()) {
+                  try {
+                    items = await fetchAllCurrentBranchItems(
+                      snap.session_id,
+                      myGen,
+                      myTransGen,
+                      snap.session_epoch,
+                      1,
+                      partialListItems,
+                    );
+                  } catch {
+                    items = null;
+                  }
+                }
+              }
+              if (!isCurrent()) {
+                bail();
+                return;
+              }
+              if (items !== null) {
+                const fromItems = mergeActiveItemsIntoTimeline(
+                  buildTimelineFromSessionItems(items, { turnActive: retained.state === "running" }),
+                  activeItems,
+                );
+                commitHydratedTimeline(
+                  fromItems,
+                  snap.seq,
+                  snapSid,
+                  myGen,
+                  myTransGen,
+                  snap.session_epoch,
+                );
+                return;
+              }
+            }
+
+            if (!isCurrent()) {
+              bail();
+              return;
+            }
+            let partialEntries: TimelineEntry[];
+            if (partialListItems.length > 0 && partialListItems.length >= rawEntries.length) {
+              partialEntries = mergeActiveItemsIntoTimeline(
+                buildTimelineFromSessionItems(partialListItems, {
+                  turnActive: retained.state === "running",
+                }),
+                activeItems,
+              );
+            } else if (rawEntries.length > 0 || activeItems.length > 0) {
+              const retainedLeafId =
+                typeof retained.leaf_entry_id === "string" && retained.leaf_entry_id.length > 0
+                  ? retained.leaf_entry_id
+                  : null;
+              const explicitNullLeaf = "leaf_entry_id" in retained && retained.leaf_entry_id === null;
+              const leafPresent = Boolean(
+                retainedLeafId &&
+                  rawEntries.some(
+                    (entry) =>
+                      Boolean(entry) &&
+                      typeof entry === "object" &&
+                      (entry as { entry_id?: unknown }).entry_id === retainedLeafId,
+                  ),
+              );
+              partialEntries = buildTimelineFromBaseline(rawEntries, activeItems, {
+                hasLeafEntryId: explicitNullLeaf || leafPresent,
+                leafEntryId: leafPresent ? retainedLeafId : null,
+                turnActive: retained.state === "running",
+              });
+            } else {
+              partialEntries = [];
+            }
+            partialEntries.push({
+              kind: "notice",
+              id: `baseline-oversized-${snap.baseline_id}`,
+              level: "warning",
+              title: "Partial session history",
+              text: "An oversized session entry exceeded the baseline transfer limit and could not be loaded.",
+            });
+            commitHydratedTimeline(
+              partialEntries,
+              snap.seq,
+              snapSid,
+              myGen,
+              myTransGen,
+              snap.session_epoch,
+            );
+            pushToast(
+              "Loaded partial session history; an oversized baseline entry could not be transferred.",
+              "warning",
+            );
+            return;
+          }
+        }
+        const activeOk = await readActiveItemsFallbackSafe();
+        if (!activeOk) {
+          bail();
+          return;
         }
       } else if (snap.session_id) {
         const items = await fetchAllCurrentBranchItems(
@@ -4757,6 +4883,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         }
       }
     } catch (err) {
+      if (err instanceof RpcCallError && err.rpcCode === "cancelled") {
+        return;
+      }
       if (sessionTransitionGen === gen) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }

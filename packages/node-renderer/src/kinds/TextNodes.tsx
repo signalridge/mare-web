@@ -1,4 +1,5 @@
 import { For, Show, type JSX } from "solid-js";
+import { BidiText } from "../BidiText";
 import { resolveHighlightName, resolveWireStyle, sanitizeHlClassName, type ThemeSnapshot, type WireGapNode, type WireIndentNode, type WireLineNode, type WireLinesNode, type WireNode, type WireParagraphNode, type WireSpanInput } from "../core";
 
 export function SpanView(props: { input: WireSpanInput; theme?: ThemeSnapshot | null }) {
@@ -7,12 +8,19 @@ export function SpanView(props: { input: WireSpanInput; theme?: ThemeSnapshot | 
   const resolved = () => resolveWireStyle(spanObj()?.style, props.theme);
   const text = () => spanObj()?.text ?? "";
   return (
-    <Show when={spanObj()} fallback={<span>{isPrimitive() ? String(props.input) : ""}</span>}>
+    <Show
+      when={spanObj()}
+      fallback={
+        <span>
+          <BidiText text={isPrimitive() ? String(props.input) : ""} />
+        </span>
+      }
+    >
       <Show
         when={resolved().link}
         fallback={
           <span class={resolved().className} style={resolved().style}>
-            {text()}
+            <BidiText text={text()} />
           </span>
         }
       >
@@ -24,7 +32,7 @@ export function SpanView(props: { input: WireSpanInput; theme?: ThemeSnapshot | 
             class={resolved().className ? `${resolved().className} mare-node-link` : "mare-node-link"}
             style={resolved().style}
           >
-            {text()}
+            <BidiText text={text()} />
           </a>
         )}
       </Show>

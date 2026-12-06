@@ -1,5 +1,5 @@
 import { Activity, ChevronDown, Gauge, Shield, X } from "lucide-solid";
-import { isEmptyNode, NodeView, type WireNode } from "@mare-web/node-renderer";
+import { BidiLabel, isEmptyNode, NodeView, stripBidiControls, type WireNode } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show, type JSX } from "solid-js";
 import { formatCompactNum, formatWindowDuration } from "../lib/utils";
 import type {
@@ -67,11 +67,29 @@ export interface StatusBarProps {
   onRegisterTriggers?: (api: { openModel: () => void; openPermission: () => void }) => void;
 }
 
+function handlePickerCloseAutoFocus(
+  e: Event,
+  stillOpen: () => boolean,
+  trigger: HTMLButtonElement | undefined,
+): void {
+  if (e.defaultPrevented || stillOpen() || !trigger?.isConnected || trigger.closest("[inert]")) {
+    return;
+  }
+  e.preventDefault();
+  queueMicrotask(() => {
+    if (!stillOpen() && trigger.isConnected && !trigger.closest("[inert]")) {
+      trigger.focus();
+    }
+  });
+}
+
 export function StatusBar(props: StatusBarProps) {
   const [modelOpen, setModelOpen] = createSignal(false);
   const [permOpen, setPermOpen] = createSignal(false);
   const [modelFilter, setModelFilter] = createSignal("");
   const [localScope, setLocalScope] = createSignal<ModelTargetScope>(props.modelScope ?? "global");
+  let modelTriggerRef: HTMLButtonElement | undefined;
+  let permTriggerRef: HTMLButtonElement | undefined;
   let globalRadioRef: HTMLSpanElement | undefined;
   let sessionRadioRef: HTMLSpanElement | undefined;
 
@@ -240,6 +258,7 @@ export function StatusBar(props: StatusBarProps) {
           {props.leadingControl}
 
           <button
+            ref={modelTriggerRef}
             type="button"
             class="status-trigger-btn"
             aria-haspopup="dialog"
@@ -258,6 +277,7 @@ export function StatusBar(props: StatusBarProps) {
           </button>
 
           <button
+            ref={permTriggerRef}
             type="button"
             class="status-trigger-btn"
             aria-haspopup="dialog"
@@ -286,9 +306,12 @@ export function StatusBar(props: StatusBarProps) {
           </For>
 
           <Show when={isIntegrated() && props.workingLabel}>
-            <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
+            <span
+              class="status-telemetry-item"
+              title={props.workingDetail ? stripBidiControls(props.workingDetail) : undefined}
+            >
               <span class="status-dot dot-running" aria-hidden="true" />
-              <span>{hostStateText()}</span>
+              <span><BidiLabel text={hostStateText()} /></span>
             </span>
           </Show>
         </div>
@@ -354,12 +377,15 @@ export function StatusBar(props: StatusBarProps) {
                 )}
               </Show>
 
-              <span class="status-telemetry-item" title={props.workingDetail ?? undefined}>
+              <span
+                class="status-telemetry-item"
+                title={props.workingDetail ? stripBidiControls(props.workingDetail) : undefined}
+              >
                 <span
                   class={`status-dot ${props.busy || props.workingLabel ? "dot-running" : "dot-completed"}`}
                   aria-hidden="true"
                 />
-                <span>{hostStateText()}</span>
+                <span><BidiLabel text={hostStateText()} /></span>
               </span>
             </>
           }>
@@ -414,7 +440,11 @@ export function StatusBar(props: StatusBarProps) {
       </div>
 
       {/* Model & Effort Picker Dialog */}
-      <AppDialog open={modelOpen()} onOpenChange={setModelOpen}>
+      <AppDialog
+        open={modelOpen()}
+        onOpenChange={setModelOpen}
+        onCloseAutoFocus={(e) => handlePickerCloseAutoFocus(e, modelOpen, modelTriggerRef)}
+      >
         <AppDialogHeader>
           <AppDialogTitle>Model & reasoning effort</AppDialogTitle>
           <Button
@@ -573,7 +603,11 @@ export function StatusBar(props: StatusBarProps) {
       </AppDialog>
 
       {/* Permission Preset Picker Dialog */}
-      <AppDialog open={permOpen()} onOpenChange={setPermOpen}>
+      <AppDialog
+        open={permOpen()}
+        onOpenChange={setPermOpen}
+        onCloseAutoFocus={(e) => handlePickerCloseAutoFocus(e, permOpen, permTriggerRef)}
+      >
         <AppDialogHeader>
           <AppDialogTitle>Permission preset</AppDialogTitle>
           <Button
@@ -594,9 +628,10 @@ export function StatusBar(props: StatusBarProps) {
                 class={`session-item ${props.permission.preset === opt.name ? "active" : ""}`}
                 aria-current={props.permission.preset === opt.name ? "true" : undefined}
                 onClick={async () => {
+                  setPermOpen(false);
+                  permTriggerRef?.focus();
                   try {
                     await props.onSelectPermission(opt.name);
-                    setPermOpen(false);
                   } catch {
                     // Error toast handled by store
                   }

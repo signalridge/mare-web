@@ -16,7 +16,7 @@ import {
   Square,
   X,
 } from "lucide-solid";
-import { copyCodeToClipboard, NodeView, type WireNode } from "@mare-web/node-renderer";
+import { BidiLabel, copyCodeToClipboard, NodeView, stripBidiControls, type WireNode } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
 import { formatErrorText, isComposingKeyEvent } from "../lib/utils";
@@ -38,13 +38,15 @@ import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./
 
 function workspaceBasename(cwd?: string): string | undefined {
   if (!cwd) return undefined;
-  const parts = cwd.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] || cwd;
+  const clean = stripBidiControls(cwd);
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
 }
 
 function splitFileLabel(path: string): { basename: string; ext?: string } {
-  const parts = path.split(/[\\/]+/).filter(Boolean);
-  const basename = parts[parts.length - 1] || path;
+  const clean = stripBidiControls(path);
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  const basename = parts[parts.length - 1] || clean;
   const dotIdx = basename.lastIndexOf(".");
   if (dotIdx > 0 && dotIdx < basename.length - 1) {
     return { basename, ext: basename.slice(dotIdx + 1).toUpperCase().slice(0, 6) };
@@ -666,19 +668,20 @@ function AssistantEntry(props: {
         <div class="turn-file-chips" data-component="turn-file-chips">
           <For each={turnFileChanges()}>
             {(file) => {
+              const safePath = () => stripBidiControls(file.path);
               const label = () => splitFileLabel(file.path);
               return (
                 <button
                   type="button"
                   class="turn-file-chip"
-                  title={`Inspect changes in ${file.path}`}
-                  aria-label={`Inspect changes in ${file.path}`}
+                  title={`Inspect changes in ${safePath()}`}
+                  aria-label={`Inspect changes in ${safePath()}`}
                   onClick={() => props.onInspectChanges?.(file.path)}
                 >
                   <Show when={label().ext}>
                     {(ext) => <span class="turn-file-ext">{ext()}</span>}
                   </Show>
-                  <span class="turn-file-name">{label().basename}</span>
+                  <BidiLabel class="turn-file-name" text={label().basename} />
                   <span class="turn-file-stats">
                     <Show when={file.adds > 0}>
                       <span class="file-stat-add">+{file.adds}</span>
@@ -748,9 +751,9 @@ export function TimelineEntryView(props: {
               <div class="user-attachment-chips" data-component="user-attachment-chips">
                 <For each={parsedUserFiles().files}>
                   {(file) => (
-                    <span class="rich-chip user-file-chip" data-component="user-file-chip" title={file.label}>
+                    <span class="rich-chip user-file-chip" data-component="user-file-chip" title={stripBidiControls(file.label)}>
                       <Paperclip size={12} aria-hidden="true" />
-                      <span>{file.label}</span>
+                      <BidiLabel text={file.label} />
                     </span>
                   )}
                 </For>
@@ -763,7 +766,7 @@ export function TimelineEntryView(props: {
                     <Show when={img.data}>
                       <img
                         src={`data:${img.mime};base64,${img.data}`}
-                        alt={img.path ?? "attachment"}
+                        alt={img.path ? stripBidiControls(img.path) : "attachment"}
                         style={{ "max-height": "160px", "border-radius": "6px" }}
                       />
                     </Show>

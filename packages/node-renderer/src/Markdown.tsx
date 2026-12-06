@@ -1,19 +1,19 @@
 import {
-  createComputed,
   createEffect,
   createMemo,
+  createRoot,
   createSignal,
-  For,
-  Match,
+  getOwner,
   onCleanup,
   Show,
-  Switch,
-  untrack,
   type Accessor,
   type JSX,
+  type Owner,
 } from "solid-js";
+import { insert } from "solid-js/web";
 import { marked, type Token, type Tokens } from "marked";
 import type { ThemedToken } from "shiki/core";
+import { appendBidiBalancedText } from "./BidiText";
 import {
   copyCodeToClipboard,
   highlightCodeTokens,
@@ -24,6 +24,7 @@ import {
 } from "./core";
 
 const STREAMING_RENDER_INTERVAL_MS = 80;
+const BIDI_EXPLICIT_TEST_RE = /[\u202A-\u202E\u2066-\u2069]/;
 
 export function isSafeHref(href: string | undefined | null): string | null {
   if (!href) return null;
@@ -43,6 +44,7 @@ export function CodeBlock(props: {
     props.code.split("\n").map((line) => [{ content: line, offset: 0 }]),
   );
   const [copied, setCopied] = createSignal(false);
+  let codeRef: HTMLElement | undefined;
 
   createEffect(() => {
     const code = props.code;
@@ -62,6 +64,54 @@ export function CodeBlock(props: {
     });
   });
 
+  createEffect(() => {
+    const lines = tokens();
+    if (!codeRef) return;
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      let lineText: string | null = null;
+      for (let j = 0; j < line.length; j += 1) {
+        const tok = line[j]!;
+        if (BIDI_EXPLICIT_TEST_RE.test(tok.content)) {
+          lineText = line.map((t) => t.content).join("");
+          break;
+        }
+      }
+      if (lineText !== null) {
+        const lineWrap = document.createElement("span");
+        for (let j = 0; j < line.length; j += 1) {
+          const tok = line[j]!;
+          if (tok.color) {
+            const span = document.createElement("span");
+            span.style.color = tok.color;
+            appendBidiBalancedText(span, tok.content);
+            lineWrap.appendChild(span);
+          } else {
+            appendBidiBalancedText(lineWrap, tok.content);
+          }
+        }
+        frag.appendChild(lineWrap);
+      } else {
+        for (let j = 0; j < line.length; j += 1) {
+          const tok = line[j]!;
+          if (tok.color) {
+            const span = document.createElement("span");
+            span.style.color = tok.color;
+            span.textContent = tok.content;
+            frag.appendChild(span);
+          } else if (tok.content) {
+            frag.appendChild(document.createTextNode(tok.content));
+          }
+        }
+      }
+      if (i < lines.length - 1) {
+        frag.appendChild(document.createTextNode("\n"));
+      }
+    }
+    codeRef.replaceChildren(frag);
+  });
+
   return (
     <div class="code-block" data-component="code-block">
       <div class="code-block-header">
@@ -78,73 +128,76 @@ export function CodeBlock(props: {
         {copied() ? "Code copied to clipboard" : ""}
       </span>
       <pre>
-        <code>
-          <For each={tokens()}>
-            {(line, idx) => (
-              <>
-                <For each={line}>
-                  {(tok) => <span style={tok.color ? { color: tok.color } : undefined}>{tok.content}</span>}
-                </For>
-                <Show when={idx() < tokens().length - 1}>{"\n"}</Show>
-              </>
-            )}
-          </For>
-        </code>
+        <code ref={codeRef} />
       </pre>
     </div>
   );
 }
 
-function InlineTokens(props: { tokens?: Token[] }): JSX.Element {
-  return (
-    <For each={props.tokens ?? []}>
-      {(tok) => (
-        <Switch fallback={<>{tok.raw}</>}>
-          <Match when={tok.type === "text"}>
-            <Show
-              when={"tokens" in tok && Array.isArray((tok as Tokens.Text).tokens)}
-              fallback={<>{(tok as Tokens.Text).text}</>}
-            >
-              <InlineTokens tokens={(tok as Tokens.Text).tokens} />
-            </Show>
-          </Match>
-          <Match when={tok.type === "strong"}>
-            <strong>
-              <InlineTokens tokens={(tok as Tokens.Strong).tokens} />
-            </strong>
-          </Match>
-          <Match when={tok.type === "em"}>
-            <em>
-              <InlineTokens tokens={(tok as Tokens.Em).tokens} />
-            </em>
-          </Match>
-          <Match when={tok.type === "del"}>
-            <del>
-              <InlineTokens tokens={(tok as Tokens.Del).tokens} />
-            </del>
-          </Match>
-          <Match when={tok.type === "codespan"}>
-            <code class="md-inline-code">{(tok as Tokens.Codespan).text}</code>
-          </Match>
-          <Match when={tok.type === "br"}>
-            <br />
-          </Match>
-          <Match when={tok.type === "link"}>
-            <Show
-              when={isSafeHref((tok as Tokens.Link).href)}
-              fallback={<InlineTokens tokens={(tok as Tokens.Link).tokens} />}
-            >
-              {(href) => (
-                <a href={href()} target="_blank" rel="noopener noreferrer">
-                  <InlineTokens tokens={(tok as Tokens.Link).tokens} />
-                </a>
-              )}
-            </Show>
-          </Match>
-        </Switch>
-      )}
-    </For>
-  );
+function appendInlineTokens(parent: Node, tokens?: Token[]): void {
+  if (!tokens || tokens.length === 0) return;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    switch (tok.type) {
+      case "text": {
+        const textTok = tok as Tokens.Text;
+        if ("tokens" in textTok && Array.isArray(textTok.tokens)) {
+          appendInlineTokens(parent, textTok.tokens);
+        } else {
+          appendBidiBalancedText(parent, textTok.text ?? "");
+        }
+        break;
+      }
+      case "strong": {
+        const el = document.createElement("strong");
+        appendInlineTokens(el, (tok as Tokens.Strong).tokens);
+        parent.appendChild(el);
+        break;
+      }
+      case "em": {
+        const el = document.createElement("em");
+        appendInlineTokens(el, (tok as Tokens.Em).tokens);
+        parent.appendChild(el);
+        break;
+      }
+      case "del": {
+        const el = document.createElement("del");
+        appendInlineTokens(el, (tok as Tokens.Del).tokens);
+        parent.appendChild(el);
+        break;
+      }
+      case "codespan": {
+        const el = document.createElement("code");
+        el.className = "md-inline-code";
+        appendBidiBalancedText(el, (tok as Tokens.Codespan).text ?? "");
+        parent.appendChild(el);
+        break;
+      }
+      case "br": {
+        parent.appendChild(document.createElement("br"));
+        break;
+      }
+      case "link": {
+        const linkTok = tok as Tokens.Link;
+        const safeHref = isSafeHref(linkTok.href);
+        if (safeHref) {
+          const a = document.createElement("a");
+          a.href = safeHref;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          appendInlineTokens(a, linkTok.tokens);
+          parent.appendChild(a);
+        } else {
+          appendInlineTokens(parent, linkTok.tokens);
+        }
+        break;
+      }
+      default: {
+        appendBidiBalancedText(parent, tok.raw ?? "");
+        break;
+      }
+    }
+  }
 }
 
 interface LineSpanMap {
@@ -330,9 +383,21 @@ interface PositionedToken {
   childSlice?: SourceSlice;
 }
 
-function indexTokenSlices(tokens: Token[], slice: SourceSlice): PositionedToken[] {
+function indexTokenSlices(tokens: Token[], slice?: SourceSlice): PositionedToken[] {
+  if (!slice) {
+    const out: PositionedToken[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (tok.type === "space" || tok.type === "def") continue;
+      out.push({ tok, startByte: 0, endByte: 0 });
+    }
+    return out;
+  }
+
   let cursor = 0;
-  return tokens.map((tok) => {
+  const out: PositionedToken[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
     const raw = tok.raw ?? "";
     let startChar = raw ? slice.text.indexOf(raw, cursor) : cursor;
     let endChar = startChar >= 0 ? startChar + raw.length : cursor;
@@ -345,6 +410,8 @@ function indexTokenSlices(tokens: Token[], slice: SourceSlice): PositionedToken[
     }
     cursor = Math.max(cursor, endChar);
 
+    if (tok.type === "space" || tok.type === "def") continue;
+
     const startByte = sliceCharToRootByte(slice, startChar);
     const endByte = sliceCharToRootByte(slice, endChar);
     let childSlice: SourceSlice | undefined;
@@ -353,9 +420,9 @@ function indexTokenSlices(tokens: Token[], slice: SourceSlice): PositionedToken[
     } else if (tok.type === "list") {
       childSlice = subSlice(slice, startChar, endChar);
     }
-
-    return { tok, startByte, endByte, childSlice };
-  });
+    out.push({ tok, startByte, endByte, childSlice });
+  }
+  return out;
 }
 
 function indexListItems(items: Tokens.ListItem[], slice: SourceSlice | undefined): SourceSlice[] {
@@ -387,456 +454,624 @@ function normalizePresentedBlocks(
     .sort((a, b) => a.start - b.start);
 }
 
-function tokenArraysEqual(a?: Token[], b?: Token[]): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (!tokensEqual(a[i]!, b[i]!)) return false;
-  }
-  return true;
+interface HashPair {
+  h1: number;
+  h2: number;
 }
 
-function tableCellsEqual(a: Tokens.TableCell[], b: Tokens.TableCell[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const ca = a[i]!;
-    const cb = b[i]!;
-    if (ca.text !== cb.text || ca.header !== cb.header || ca.align !== cb.align) return false;
-    if (!tokenArraysEqual(ca.tokens, cb.tokens)) return false;
+function mixHashStr(h: HashPair, s: unknown): void {
+  if (typeof s !== "string") {
+    mixHashNum(h, s === undefined ? 0 : s === null ? 1 : 2);
+    return;
   }
-  return true;
+  let a = h.h1;
+  let b = h.h2;
+  a = Math.imul(a ^ s.length, 0x01000193);
+  b = Math.imul(b ^ (s.length + 131), 0x85ebca6b);
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(((b << 5) | (b >>> 27)) ^ c, 0x9e3779b1);
+  }
+  h.h1 = a;
+  h.h2 = b;
 }
 
-function listItemsEqual(a: Tokens.ListItem, b: Tokens.ListItem): boolean {
-  if (a === b) return true;
-  if (
-    a.raw !== b.raw ||
-    a.text !== b.text ||
-    a.task !== b.task ||
-    a.checked !== b.checked ||
-    a.loose !== b.loose
-  ) {
-    return false;
-  }
-  return tokenArraysEqual(a.tokens, b.tokens);
+function mixHashNum(h: HashPair, n: number): void {
+  h.h1 = Math.imul(h.h1 ^ (n | 0), 0x01000193);
+  h.h2 = Math.imul(h.h2 ^ ((n * 2654435761) | 0), 0x85ebca6b);
 }
 
-/**
- * Deeply compare two `marked` tokens so semantically unchanged completed blocks keep their
- * DOM and focus, while late updates (such as `[guide][ref]` resolving via a trailing `[ref]:`)
- * trigger targeted updates even when `raw` matches.
- */
-function tokensEqual(a: Token, b: Token): boolean {
-  if (a === b) return true;
-  if (a.type !== b.type || a.raw !== b.raw) return false;
-  const oa = a as unknown as Record<string, unknown>;
-  const ob = b as unknown as Record<string, unknown>;
-  if (oa.text !== ob.text || oa.lang !== ob.lang || oa.depth !== ob.depth) return false;
-  if (oa.href !== ob.href || oa.title !== ob.title || oa.codeBlockStyle !== ob.codeBlockStyle) return false;
-  if (oa.ordered !== ob.ordered || oa.start !== ob.start || oa.loose !== ob.loose) return false;
-  if (oa.task !== ob.task || oa.checked !== ob.checked) return false;
+function mixHashBool(h: HashPair, v: unknown): void {
+  mixHashNum(h, v === true ? 3 : v === false ? 4 : 5);
+}
 
-  if (!tokenArraysEqual(oa.tokens as Token[] | undefined, ob.tokens as Token[] | undefined)) {
-    return false;
+function mixHashTokenArray(h: HashPair, arr?: Token[]): void {
+  if (!arr) {
+    mixHashNum(h, -1);
+    return;
   }
+  mixHashNum(h, arr.length);
+  for (let i = 0; i < arr.length; i += 1) {
+    mixHashToken(h, arr[i]!);
+  }
+}
 
-  if (a.type === "list") {
-    const la = (a as Tokens.List).items;
-    const lb = (b as Tokens.List).items;
-    if (la.length !== lb.length) return false;
-    for (let i = 0; i < la.length; i += 1) {
-      if (!listItemsEqual(la[i]!, lb[i]!)) return false;
+function mixHashTableCells(h: HashPair, cells: Tokens.TableCell[]): void {
+  mixHashNum(h, cells.length);
+  for (let i = 0; i < cells.length; i += 1) {
+    const c = cells[i]!;
+    mixHashStr(h, c.text);
+    mixHashBool(h, c.header);
+    mixHashStr(h, c.align ?? undefined);
+    mixHashTokenArray(h, c.tokens);
+  }
+}
+
+function mixHashListItem(h: HashPair, item: Tokens.ListItem): void {
+  mixHashStr(h, item.raw);
+  mixHashStr(h, item.text);
+  mixHashBool(h, item.task);
+  mixHashBool(h, item.checked);
+  mixHashBool(h, item.loose);
+  mixHashTokenArray(h, item.tokens);
+}
+
+function mixHashToken(h: HashPair, tok: Token): void {
+  const o = tok as unknown as Record<string, unknown>;
+  mixHashStr(h, tok.type);
+  mixHashStr(h, tok.raw);
+  mixHashStr(h, o.text);
+  mixHashStr(h, o.lang);
+  mixHashNum(h, typeof o.depth === "number" ? o.depth : -1);
+  mixHashStr(h, o.href);
+  mixHashStr(h, o.title);
+  mixHashStr(h, o.codeBlockStyle);
+  mixHashBool(h, o.ordered);
+  mixHashNum(h, typeof o.start === "number" ? o.start : -1);
+  mixHashBool(h, o.loose);
+  mixHashBool(h, o.task);
+  mixHashBool(h, o.checked);
+  mixHashTokenArray(h, o.tokens as Token[] | undefined);
+
+  if (tok.type === "list") {
+    const items = (tok as Tokens.List).items;
+    mixHashNum(h, items.length);
+    for (let i = 0; i < items.length; i += 1) {
+      mixHashListItem(h, items[i]!);
     }
-  } else if (a.type === "table") {
-    const ta = a as Tokens.Table;
-    const tb = b as Tokens.Table;
-    if (!tableCellsEqual(ta.header, tb.header)) return false;
-    if (ta.rows.length !== tb.rows.length) return false;
-    for (let r = 0; r < ta.rows.length; r += 1) {
-      if (!tableCellsEqual(ta.rows[r]!, tb.rows[r]!)) return false;
+  } else if (tok.type === "table") {
+    const t = tok as Tokens.Table;
+    mixHashTableCells(h, t.header);
+    mixHashNum(h, t.rows.length);
+    for (let i = 0; i < t.rows.length; i += 1) {
+      mixHashTableCells(h, t.rows[i]!);
     }
   }
-  return true;
 }
 
-function slicesEqual(a: SourceSlice | undefined, b: SourceSlice | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  if (a.text !== b.text || a.lines.length !== b.lines.length) return false;
-  const la = a.lines[0];
-  const lb = b.lines[0];
-  if (la && lb && la.rootStart !== lb.rootStart) return false;
-  return true;
+function computeTokenHash(tok: Token): string {
+  const h: HashPair = { h1: 0x811c9dc5 | 0, h2: 0x9e3779b9 | 0 };
+  mixHashToken(h, tok);
+  return `${(h.h1 >>> 0).toString(36)}:${(h.h2 >>> 0).toString(36)}:${(tok.raw ?? "").length}`;
 }
 
-interface BlockSlot {
-  tok: Accessor<Token>;
-  setTok: (v: Token) => void;
-  startByte: Accessor<number>;
-  setStartByte: (v: number) => void;
-  endByte: Accessor<number>;
-  setEndByte: (v: number) => void;
-  childSlice: Accessor<SourceSlice | undefined>;
-  setChildSlice: (v: SourceSlice | undefined) => void;
-  isTrailing: Accessor<boolean>;
-  setIsTrailing: (v: boolean) => void;
-}
-
-function createBlockSlot(init: PositionedToken, trailing: boolean): BlockSlot {
-  const [tok, setTok] = createSignal(init.tok, { equals: false });
-  const [startByte, setStartByte] = createSignal(init.startByte);
-  const [endByte, setEndByte] = createSignal(init.endByte);
-  const [childSlice, setChildSlice] = createSignal<SourceSlice | undefined>(init.childSlice, {
-    equals: false,
-  });
-  const [isTrailing, setIsTrailing] = createSignal(trailing);
-  return {
-    tok,
-    setTok,
-    startByte,
-    setStartByte,
-    endByte,
-    setEndByte,
-    childSlice,
-    setChildSlice,
-    isTrailing,
-    setIsTrailing,
-  };
-}
-
-interface ListItemSlot {
-  item: Accessor<Tokens.ListItem>;
-  setItem: (v: Tokens.ListItem) => void;
-  slice: Accessor<SourceSlice | undefined>;
-  setSlice: (v: SourceSlice | undefined) => void;
-  isTrailing: Accessor<boolean>;
-  setIsTrailing: (v: boolean) => void;
-}
-
-function createListItemSlot(
-  init: Tokens.ListItem,
-  slice: SourceSlice | undefined,
-  trailing: boolean,
-): ListItemSlot {
-  const [item, setItem] = createSignal(init, { equals: false });
-  const [itemSlice, setSlice] = createSignal<SourceSlice | undefined>(slice, { equals: false });
-  const [isTrailing, setIsTrailing] = createSignal(trailing);
-  return { item, setItem, slice: itemSlice, setSlice, isTrailing, setIsTrailing };
+function computeListItemHash(item: Tokens.ListItem): string {
+  const h: HashPair = { h1: 0x811c9dc5 | 0, h2: 0x9e3779b9 | 0 };
+  mixHashListItem(h, item);
+  return `${(h.h1 >>> 0).toString(36)}:${(h.h2 >>> 0).toString(36)}:${(item.raw ?? "").length}`;
 }
 
 function MarkdownCodeSlot(props: {
-  tok: Tokens.Code;
-  startByte: number;
-  endByte: number;
-  defer: boolean;
-  appearance?: ThemeAppearance;
-  presentedBlocks?: PresentedMarkdownBlock[];
+  code: Accessor<string>;
+  lang: Accessor<string | undefined>;
+  defer: Accessor<boolean>;
+  appearance: Accessor<ThemeAppearance | undefined>;
+  presentedNode: Accessor<WireNode | undefined>;
   renderNode?: (node: WireNode) => JSX.Element;
   renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
 }): JSX.Element {
-  const presented = createMemo(() => {
-    const blocks = props.presentedBlocks;
-    if (!blocks || blocks.length === 0 || !props.renderNode) return undefined;
-    const hit = blocks.find((b) => b.start >= props.startByte && b.start < props.endByte);
-    return hit?.node;
-  });
-
-  const code = () => props.tok.text;
-  const lang = () => props.tok.lang;
   const customRendered = createMemo(() => {
     if (!props.renderCodeBlock) return undefined;
-    return props.renderCodeBlock(code(), lang(), props.defer);
+    return props.renderCodeBlock(props.code(), props.lang(), props.defer());
   });
 
   return (
     <Show
-      when={presented() !== undefined && props.renderNode}
+      when={props.renderNode ? props.presentedNode() : undefined}
+      keyed
       fallback={
         <Show
           when={customRendered()}
+          keyed
           fallback={
             <CodeBlock
-              code={code()}
-              lang={lang()}
-              appearance={props.appearance}
-              deferHighlight={props.defer}
+              code={props.code()}
+              lang={props.lang()}
+              appearance={props.appearance()}
+              deferHighlight={props.defer()}
             />
           }
         >
-          {(custom) => custom()}
+          {(custom) => custom}
         </Show>
       }
     >
-      <div class="presented-block" data-component="presented-block">
-        {props.renderNode!(presented()!)}
-      </div>
+      {(node) => (
+        <div class="presented-block" data-component="presented-block">
+          {props.renderNode!(node)}
+        </div>
+      )}
     </Show>
   );
 }
 
-function ListItems(props: {
-  items: Tokens.ListItem[];
-  listSlice?: SourceSlice;
-  streaming?: boolean;
-  appearance?: ThemeAppearance;
-  presentedBlocks?: PresentedMarkdownBlock[];
-  renderNode?: (node: WireNode) => JSX.Element;
-  renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
-}): JSX.Element {
-  const [slots, setSlots] = createSignal<ListItemSlot[]>([]);
-  let pool: ListItemSlot[] = [];
+interface CodeMountState {
+  setCode: (v: string) => void;
+  setLang: (v: string | undefined) => void;
+  setDefer: (v: boolean) => void;
+  setAppearance: (v: ThemeAppearance | undefined) => void;
+  setPresented: (v: WireNode | undefined) => void;
+  dispose: () => void;
+}
 
-  createComputed(() => {
-    const items = props.items;
-    const slices = indexListItems(items, props.listSlice);
-    const streaming = Boolean(props.streaming);
-    untrack(() => {
-      const nextPool: ListItemSlot[] = new Array(items.length);
-      for (let i = 0; i < items.length; i += 1) {
-        const it = items[i]!;
-        const sl = slices[i];
-        const trailing = streaming && i === items.length - 1;
-        const existing = pool[i];
-        if (existing) {
-          if (!listItemsEqual(existing.item(), it)) {
-            existing.setItem(it);
-          }
-          if (!slicesEqual(existing.slice(), sl)) {
-            existing.setSlice(sl);
-          }
-          if (existing.isTrailing() !== trailing) {
-            existing.setIsTrailing(trailing);
-          }
-          nextPool[i] = existing;
-        } else {
-          nextPool[i] = createListItemSlot(it, sl, trailing);
-        }
-      }
-      const changed = nextPool.length !== pool.length;
-      pool = nextPool;
-      if (changed || slots().length !== pool.length) {
-        setSlots(pool);
-      }
-    });
-  });
+interface ListItemRecord {
+  hash: string;
+  lastTrailing: boolean;
+  appearance: ThemeAppearance | undefined;
+  li: HTMLLIElement;
+  children: BlockRecord[];
+}
 
+interface BlockRecord {
+  kind: string;
+  hash: string;
+  lastTrailing?: boolean;
+  appearance?: ThemeAppearance | undefined;
+  nodes: Node[];
+  ordered?: boolean;
+  start?: number;
+  container?: HTMLElement;
+  children?: BlockRecord[];
+  items?: ListItemRecord[];
+  codeMount?: CodeMountState;
+}
+
+function canReuseContainer(
+  prevHash: string,
+  prevTrailing: boolean | undefined,
+  prevAppearance: ThemeAppearance | undefined,
+  nextHash: string,
+  nextTrailing: boolean,
+  env: ReconcileEnv,
+): boolean {
   return (
-    <For each={slots()}>
-      {(slot) => (
-        <li>
-          <BlockTokens
-            tokens={slot.item().tokens}
-            slice={slot.slice()}
-            streaming={slot.isTrailing()}
-            appearance={props.appearance}
-            presentedBlocks={props.presentedBlocks}
-            renderNode={props.renderNode}
-            renderCodeBlock={props.renderCodeBlock}
-          />
-        </li>
-      )}
-    </For>
+    prevHash === nextHash &&
+    !nextTrailing &&
+    !prevTrailing &&
+    prevAppearance === env.appearance &&
+    env.presentedBlocks.length === 0
   );
 }
 
-function BlockTokens(props: {
-  tokens: Token[];
-  slice?: SourceSlice;
-  streaming?: boolean;
-  appearance?: ThemeAppearance;
-  presentedBlocks?: PresentedMarkdownBlock[];
+interface ReconcileEnv {
+  owner: Owner | null;
+  appearance: ThemeAppearance | undefined;
+  presentedBlocks: PresentedMarkdownBlock[];
   renderNode?: (node: WireNode) => JSX.Element;
   renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
-}): JSX.Element {
-  const [slots, setSlots] = createSignal<BlockSlot[]>([]);
-  let pool: BlockSlot[] = [];
+}
 
-  createComputed(() => {
-    const fallbackSlice =
-      props.slice ?? createRootSlice(props.tokens.map((t) => t.raw ?? "").join(""));
-    const indexed = indexTokenSlices(props.tokens, fallbackSlice);
-    const streaming = Boolean(props.streaming);
-
-    untrack(() => {
-      const nextPool: BlockSlot[] = new Array(indexed.length);
-      for (let i = 0; i < indexed.length; i += 1) {
-        const entry = indexed[i]!;
-        const trailing = streaming && i === indexed.length - 1;
-        const existing = pool[i];
-        if (existing) {
-          if (!tokensEqual(existing.tok(), entry.tok)) {
-            existing.setTok(entry.tok);
-          }
-          if (existing.startByte() !== entry.startByte) {
-            existing.setStartByte(entry.startByte);
-          }
-          if (existing.endByte() !== entry.endByte) {
-            existing.setEndByte(entry.endByte);
-          }
-          if (!slicesEqual(existing.childSlice(), entry.childSlice)) {
-            existing.setChildSlice(entry.childSlice);
-          }
-          if (existing.isTrailing() !== trailing) {
-            existing.setIsTrailing(trailing);
-          }
-          nextPool[i] = existing;
-        } else {
-          nextPool[i] = createBlockSlot(entry, trailing);
-        }
+function disposeBlockRecord(rec: BlockRecord): void {
+  if (rec.codeMount) {
+    rec.codeMount.dispose();
+  }
+  if (rec.children) {
+    for (let i = 0; i < rec.children.length; i += 1) {
+      disposeBlockRecord(rec.children[i]!);
+    }
+  }
+  if (rec.items) {
+    for (let i = 0; i < rec.items.length; i += 1) {
+      const item = rec.items[i]!;
+      for (let j = 0; j < item.children.length; j += 1) {
+        disposeBlockRecord(item.children[j]!);
       }
-      const changed = nextPool.length !== pool.length;
-      pool = nextPool;
-      if (changed || slots().length !== pool.length) {
-        setSlots(pool);
-      }
-    });
-  });
+    }
+  }
+}
 
-  return (
-    <For each={slots()}>
-      {(slot) => (
-        <Switch fallback={<p>{slot.tok().raw}</p>}>
-          <Match when={slot.tok().type === "space" || slot.tok().type === "def"}>{null}</Match>
-          <Match when={slot.tok().type === "hr"}>
-            <hr />
-          </Match>
-          <Match when={slot.tok().type === "heading"}>
-            <Switch
-              fallback={
-                <h4>
-                  <InlineTokens tokens={(slot.tok() as Tokens.Heading).tokens} />
-                </h4>
-              }
-            >
-              <Match when={(slot.tok() as Tokens.Heading).depth === 1}>
-                <h1>
-                  <InlineTokens tokens={(slot.tok() as Tokens.Heading).tokens} />
-                </h1>
-              </Match>
-              <Match when={(slot.tok() as Tokens.Heading).depth === 2}>
-                <h2>
-                  <InlineTokens tokens={(slot.tok() as Tokens.Heading).tokens} />
-                </h2>
-              </Match>
-              <Match when={(slot.tok() as Tokens.Heading).depth === 3}>
-                <h3>
-                  <InlineTokens tokens={(slot.tok() as Tokens.Heading).tokens} />
-                </h3>
-              </Match>
-            </Switch>
-          </Match>
-          <Match when={slot.tok().type === "paragraph"}>
-            <p>
-              <InlineTokens tokens={(slot.tok() as Tokens.Paragraph).tokens} />
-            </p>
-          </Match>
-          <Match when={slot.tok().type === "text"}>
-            <Show
-              when={
-                Array.isArray((slot.tok() as { tokens?: Token[] }).tokens) &&
-                (slot.tok() as { tokens?: Token[] }).tokens!.length > 0
-              }
-              fallback={<>{slot.tok().raw}</>}
-            >
-              <InlineTokens tokens={(slot.tok() as { tokens: Token[] }).tokens} />
-            </Show>
-          </Match>
-          <Match when={slot.tok().type === "code"}>
-            <MarkdownCodeSlot
-              tok={slot.tok() as Tokens.Code}
-              startByte={slot.startByte()}
-              endByte={slot.endByte()}
-              defer={slot.isTrailing()}
-              appearance={props.appearance}
-              presentedBlocks={props.presentedBlocks}
-              renderNode={props.renderNode}
-              renderCodeBlock={props.renderCodeBlock}
-            />
-          </Match>
-          <Match when={slot.tok().type === "blockquote"}>
-            <blockquote>
-              <BlockTokens
-                tokens={(slot.tok() as Tokens.Blockquote).tokens}
-                slice={slot.childSlice()}
-                streaming={slot.isTrailing()}
-                appearance={props.appearance}
-                presentedBlocks={props.presentedBlocks}
-                renderNode={props.renderNode}
-                renderCodeBlock={props.renderCodeBlock}
-              />
-            </blockquote>
-          </Match>
-          <Match when={slot.tok().type === "list"}>
-            <Show
-              when={(slot.tok() as Tokens.List).ordered}
-              fallback={
-                <ul>
-                  <ListItems
-                    items={(slot.tok() as Tokens.List).items}
-                    listSlice={slot.childSlice()}
-                    streaming={slot.isTrailing()}
-                    appearance={props.appearance}
-                    presentedBlocks={props.presentedBlocks}
-                    renderNode={props.renderNode}
-                    renderCodeBlock={props.renderCodeBlock}
-                  />
-                </ul>
-              }
-            >
-              <ol start={(slot.tok() as Tokens.List).start || 1}>
-                <ListItems
-                  items={(slot.tok() as Tokens.List).items}
-                  listSlice={slot.childSlice()}
-                  streaming={slot.isTrailing()}
-                  appearance={props.appearance}
-                  presentedBlocks={props.presentedBlocks}
-                  renderNode={props.renderNode}
-                  renderCodeBlock={props.renderCodeBlock}
-                />
-              </ol>
-            </Show>
-          </Match>
-          <Match when={slot.tok().type === "table"}>
-            <table>
-              <thead>
-                <tr>
-                  <For each={(slot.tok() as Tokens.Table).header}>
-                    {(cell) => (
-                      <th>
-                        <InlineTokens tokens={cell.tokens} />
-                      </th>
-                    )}
-                  </For>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={(slot.tok() as Tokens.Table).rows}>
-                  {(row) => (
-                    <tr>
-                      <For each={row}>
-                        {(cell) => (
-                          <td>
-                            <InlineTokens tokens={cell.tokens} />
-                          </td>
-                        )}
-                      </For>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
-          </Match>
-        </Switch>
-      )}
-    </For>
+function findPresentedNode(
+  blocks: PresentedMarkdownBlock[],
+  startByte: number,
+  endByte: number,
+  hasRenderNode: boolean,
+): WireNode | undefined {
+  if (!hasRenderNode || blocks.length === 0) return undefined;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i]!;
+    if (b.start >= startByte && b.start < endByte) {
+      return b.node;
+    }
+  }
+  return undefined;
+}
+
+function mountCodeRecord(
+  tok: Tokens.Code,
+  startByte: number,
+  endByte: number,
+  defer: boolean,
+  hash: string,
+  env: ReconcileEnv,
+): BlockRecord {
+  const host = document.createElement("div");
+  host.className = "md-code-slot";
+  const initialPresented = findPresentedNode(
+    env.presentedBlocks,
+    startByte,
+    endByte,
+    Boolean(env.renderNode),
   );
+
+  let codeMount!: CodeMountState;
+  createRoot((dispose) => {
+    const [code, setCode] = createSignal(tok.text);
+    const [lang, setLang] = createSignal<string | undefined>(tok.lang);
+    const [isDefer, setDefer] = createSignal(defer);
+    const [appearance, setAppearance] = createSignal<ThemeAppearance | undefined>(env.appearance);
+    const [presented, setPresented] = createSignal<WireNode | undefined>(initialPresented);
+
+    insert(host, () => (
+      <MarkdownCodeSlot
+        code={code}
+        lang={lang}
+        defer={isDefer}
+        appearance={appearance}
+        presentedNode={presented}
+        renderNode={env.renderNode}
+        renderCodeBlock={env.renderCodeBlock}
+      />
+    ));
+
+    codeMount = {
+      setCode,
+      setLang,
+      setDefer,
+      setAppearance,
+      setPresented,
+      dispose,
+    };
+  }, env.owner ?? undefined);
+
+  return {
+    kind: "code",
+    hash,
+    nodes: [host],
+    codeMount,
+  };
+}
+
+function buildStaticBlockRecord(
+  entry: PositionedToken,
+  trailing: boolean,
+  hash: string,
+  env: ReconcileEnv,
+): BlockRecord {
+  const tok = entry.tok;
+  switch (tok.type) {
+    case "hr": {
+      return { kind: "hr", hash, nodes: [document.createElement("hr")] };
+    }
+    case "heading": {
+      const hTok = tok as Tokens.Heading;
+      const tag = hTok.depth === 1 ? "h1" : hTok.depth === 2 ? "h2" : hTok.depth === 3 ? "h3" : "h4";
+      const el = document.createElement(tag);
+      appendInlineTokens(el, hTok.tokens);
+      return { kind: "heading", hash, nodes: [el] };
+    }
+    case "paragraph": {
+      const el = document.createElement("p");
+      appendInlineTokens(el, (tok as Tokens.Paragraph).tokens);
+      return { kind: "paragraph", hash, nodes: [el] };
+    }
+    case "text": {
+      const subTokens = (tok as { tokens?: Token[] }).tokens;
+      if (Array.isArray(subTokens) && subTokens.length > 0) {
+        const frag = document.createDocumentFragment();
+        appendInlineTokens(frag, subTokens);
+        const nodes = Array.from(frag.childNodes);
+        if (nodes.length === 0) nodes.push(document.createTextNode(""));
+        return { kind: "text", hash, nodes };
+      }
+      const frag = document.createDocumentFragment();
+      appendBidiBalancedText(frag, tok.raw ?? "");
+      const nodes = Array.from(frag.childNodes);
+      if (nodes.length === 0) nodes.push(document.createTextNode(""));
+      return { kind: "text", hash, nodes };
+    }
+    case "code": {
+      return mountCodeRecord(
+        tok as Tokens.Code,
+        entry.startByte,
+        entry.endByte,
+        trailing,
+        hash,
+        env,
+      );
+    }
+    case "blockquote": {
+      const bq = document.createElement("blockquote");
+      const children = reconcileBlockEntries(
+        bq,
+        [],
+        (tok as Tokens.Blockquote).tokens,
+        entry.childSlice,
+        trailing,
+        env,
+      );
+      return {
+        kind: "blockquote",
+        hash,
+        lastTrailing: trailing,
+        appearance: env.appearance,
+        nodes: [bq],
+        container: bq,
+        children,
+      };
+    }
+    case "list": {
+      const listTok = tok as Tokens.List;
+      const ordered = Boolean(listTok.ordered);
+      const start = listTok.start || 1;
+      const listEl = ordered ? document.createElement("ol") : document.createElement("ul");
+      if (ordered && listEl instanceof HTMLOListElement && start !== 1) {
+        listEl.start = start;
+      }
+      const items = reconcileListItems(
+        listEl,
+        [],
+        listTok.items,
+        entry.childSlice,
+        trailing,
+        env,
+      );
+      return {
+        kind: "list",
+        hash,
+        lastTrailing: trailing,
+        appearance: env.appearance,
+        nodes: [listEl],
+        ordered,
+        start,
+        container: listEl,
+        items,
+      };
+    }
+    case "table": {
+      const tTok = tok as Tokens.Table;
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      for (let i = 0; i < tTok.header.length; i += 1) {
+        const th = document.createElement("th");
+        appendInlineTokens(th, tTok.header[i]!.tokens);
+        headRow.appendChild(th);
+      }
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (let r = 0; r < tTok.rows.length; r += 1) {
+        const row = tTok.rows[r]!;
+        const tr = document.createElement("tr");
+        for (let c = 0; c < row.length; c += 1) {
+          const td = document.createElement("td");
+          appendInlineTokens(td, row[c]!.tokens);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      return { kind: "table", hash, nodes: [table] };
+    }
+    default: {
+      const p = document.createElement("p");
+      appendBidiBalancedText(p, tok.raw ?? "");
+      return { kind: "unknown", hash, nodes: [p] };
+    }
+  }
+}
+
+function removeNodes(nodes: Node[]): void {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i]!;
+    if (n.parentNode) n.parentNode.removeChild(n);
+  }
+}
+
+function insertNodesBefore(parent: Element, nodes: Node[], before: Node | null): void {
+  for (let i = 0; i < nodes.length; i += 1) {
+    parent.insertBefore(nodes[i]!, before);
+  }
+}
+
+function reconcileListItems(
+  listEl: HTMLElement,
+  prevItems: ListItemRecord[],
+  nextItems: Tokens.ListItem[],
+  listSlice: SourceSlice | undefined,
+  streaming: boolean,
+  env: ReconcileEnv,
+): ListItemRecord[] {
+  const itemSlices = listSlice ? indexListItems(nextItems, listSlice) : [];
+  const nextRecords: ListItemRecord[] = new Array(nextItems.length);
+
+  for (let i = 0; i < nextItems.length; i += 1) {
+    const item = nextItems[i]!;
+    const itemSlice = itemSlices[i];
+    const isTrailing = streaming && i === nextItems.length - 1;
+    const hash = computeListItemHash(item);
+    const prev = prevItems[i];
+
+    if (prev && canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, isTrailing, env)) {
+      nextRecords[i] = prev;
+      continue;
+    }
+
+    if (prev) {
+      const children = reconcileBlockEntries(
+        prev.li,
+        prev.children,
+        item.tokens,
+        itemSlice,
+        isTrailing,
+        env,
+      );
+      nextRecords[i] = {
+        hash,
+        lastTrailing: isTrailing,
+        appearance: env.appearance,
+        li: prev.li,
+        children,
+      };
+    } else {
+      const li = document.createElement("li");
+      const children = reconcileBlockEntries(li, [], item.tokens, itemSlice, isTrailing, env);
+      listEl.appendChild(li);
+      nextRecords[i] = {
+        hash,
+        lastTrailing: isTrailing,
+        appearance: env.appearance,
+        li,
+        children,
+      };
+    }
+  }
+
+  for (let j = nextItems.length; j < prevItems.length; j += 1) {
+    const old = prevItems[j]!;
+    for (let k = 0; k < old.children.length; k += 1) {
+      disposeBlockRecord(old.children[k]!);
+    }
+    old.li.remove();
+  }
+
+  return nextRecords;
+}
+
+function reconcileBlockEntries(
+  parent: Element,
+  prevEntries: BlockRecord[],
+  tokens: Token[],
+  slice: SourceSlice | undefined,
+  streaming: boolean,
+  env: ReconcileEnv,
+): BlockRecord[] {
+  const indexed = indexTokenSlices(tokens, slice);
+  const nextEntries: BlockRecord[] = new Array(indexed.length);
+
+  for (let i = 0; i < indexed.length; i += 1) {
+    const entry = indexed[i]!;
+    const tok = entry.tok;
+    const trailing = streaming && i === indexed.length - 1;
+    const hash = computeTokenHash(tok);
+    const prev = prevEntries[i];
+
+    if (prev && prev.kind === "code" && tok.type === "code" && prev.codeMount) {
+      const cTok = tok as Tokens.Code;
+      prev.codeMount.setCode(cTok.text);
+      prev.codeMount.setLang(cTok.lang);
+      prev.codeMount.setDefer(trailing);
+      prev.codeMount.setAppearance(env.appearance);
+      prev.codeMount.setPresented(
+        findPresentedNode(env.presentedBlocks, entry.startByte, entry.endByte, Boolean(env.renderNode)),
+      );
+      prev.hash = hash;
+      nextEntries[i] = prev;
+      continue;
+    }
+
+    if (prev && prev.kind === "blockquote" && tok.type === "blockquote" && prev.container) {
+      if (canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, trailing, env)) {
+        nextEntries[i] = prev;
+        continue;
+      }
+      const children = reconcileBlockEntries(
+        prev.container,
+        prev.children ?? [],
+        (tok as Tokens.Blockquote).tokens,
+        entry.childSlice,
+        trailing,
+        env,
+      );
+      prev.hash = hash;
+      prev.lastTrailing = trailing;
+      prev.appearance = env.appearance;
+      prev.children = children;
+      nextEntries[i] = prev;
+      continue;
+    }
+
+    if (
+      prev &&
+      prev.kind === "list" &&
+      tok.type === "list" &&
+      prev.container &&
+      Boolean(prev.ordered) === Boolean((tok as Tokens.List).ordered) &&
+      (prev.start ?? 1) === ((tok as Tokens.List).start || 1)
+    ) {
+      if (canReuseContainer(prev.hash, prev.lastTrailing, prev.appearance, hash, trailing, env)) {
+        nextEntries[i] = prev;
+        continue;
+      }
+      const items = reconcileListItems(
+        prev.container,
+        prev.items ?? [],
+        (tok as Tokens.List).items,
+        entry.childSlice,
+        trailing,
+        env,
+      );
+      prev.hash = hash;
+      prev.lastTrailing = trailing;
+      prev.appearance = env.appearance;
+      prev.items = items;
+      nextEntries[i] = prev;
+      continue;
+    }
+
+    if (prev && prev.hash === hash) {
+      nextEntries[i] = prev;
+      continue;
+    }
+
+    const nextRec = buildStaticBlockRecord(entry, trailing, hash, env);
+    if (prev) {
+      const after = prev.nodes[prev.nodes.length - 1]?.nextSibling ?? null;
+      disposeBlockRecord(prev);
+      removeNodes(prev.nodes);
+      insertNodesBefore(parent, nextRec.nodes, after);
+    } else {
+      insertNodesBefore(parent, nextRec.nodes, null);
+    }
+    nextEntries[i] = nextRec;
+  }
+
+  for (let j = indexed.length; j < prevEntries.length; j += 1) {
+    const old = prevEntries[j]!;
+    disposeBlockRecord(old);
+    removeNodes(old.nodes);
+  }
+
+  return nextEntries;
 }
 
 /**
  * Renders Markdown safely via `marked.lexer` tokens (no raw HTML injection).
  * Throttles lexing during active streaming, retains DOM/focus for semantically unchanged blocks,
- * and replaces fenced code blocks matching UTF-8 byte offsets with `presented_markdown` child Nodes.
+ * avoids per-token reactive signal graphs for low heap usage, and replaces fenced code blocks
+ * matching UTF-8 byte offsets with `presented_markdown` child Nodes.
  */
 export function Markdown(props: {
   text: string;
@@ -847,6 +1082,9 @@ export function Markdown(props: {
   renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
 }) {
   const [settledText, setSettledText] = createSignal(props.text || "");
+  const owner = getOwner();
+  let rootRef: HTMLDivElement | undefined;
+  let records: BlockRecord[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastRenderedAt = 0;
 
@@ -881,30 +1119,32 @@ export function Markdown(props: {
     }
   });
 
-  onCleanup(() => {
-    if (timer) clearTimeout(timer);
-  });
-
-  const lexed = createMemo(() => {
-    const text = settledText();
-    return {
-      tokens: marked.lexer(text),
-      slice: createRootSlice(text),
-    };
-  });
   const blocks = createMemo(() => normalizePresentedBlocks(props.presentedBlocks));
 
-  return (
-    <div class="md-root" data-component="markdown">
-      <BlockTokens
-        tokens={lexed().tokens}
-        slice={lexed().slice}
-        streaming={props.streaming}
-        appearance={props.appearance}
-        presentedBlocks={blocks()}
-        renderNode={props.renderNode}
-        renderCodeBlock={props.renderCodeBlock}
-      />
-    </div>
-  );
+  createEffect(() => {
+    if (!rootRef) return;
+    const text = settledText();
+    const streaming = Boolean(props.streaming);
+    const appearance = props.appearance;
+    const presentedBlocks = blocks();
+    const tokens = marked.lexer(text);
+    const slice = presentedBlocks.length > 0 ? createRootSlice(text) : undefined;
+    records = reconcileBlockEntries(rootRef, records, tokens, slice, streaming, {
+      owner,
+      appearance,
+      presentedBlocks,
+      renderNode: props.renderNode,
+      renderCodeBlock: props.renderCodeBlock,
+    });
+  });
+
+  onCleanup(() => {
+    if (timer) clearTimeout(timer);
+    for (let i = 0; i < records.length; i += 1) {
+      disposeBlockRecord(records[i]!);
+    }
+    records = [];
+  });
+
+  return <div ref={rootRef} class="md-root" data-component="markdown" />;
 }

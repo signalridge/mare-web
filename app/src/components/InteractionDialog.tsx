@@ -1,5 +1,5 @@
 import { Check } from "lucide-solid";
-import { NodeView, type WireNode } from "@mare-web/node-renderer";
+import { BidiLabel, BidiText, NodeView, stripBidiControls, type WireNode } from "@mare-web/node-renderer";
 import {
   createEffect,
   createMemo,
@@ -699,6 +699,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
     <AppDialog
       open={Boolean(props.dialog)}
       onOpenChange={(open) => !open && cancel()}
+      layer="top"
       onOpenAutoFocus={(e) => {
         if (primaryFieldRef) {
           e.preventDefault();
@@ -716,7 +717,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                   data-component="dialog-provenance"
                 >
                   <span>
-                    From another session: <code>{prov().sessionLabel}</code>
+                    From another session: <code><BidiLabel text={prov().sessionLabel} /></code>
                   </span>
                   <Show when={props.onSwitchSession}>
                     <Button
@@ -736,7 +737,9 @@ export function InteractionDialog(props: InteractionDialogProps) {
                 <AppDialogHeader>
                   <AppDialogTitle>Confirmation</AppDialogTitle>
                 </AppDialogHeader>
-                <AppDialogBody>{confirmDialog()?.params.prompt}</AppDialogBody>
+                <AppDialogBody>
+                  <BidiText text={confirmDialog()?.params.prompt ?? ""} />
+                </AppDialogBody>
                 <AppDialogFooter>
                   <Button onClick={() => confirmDialog()?.resolve({ confirmed: false })}>No</Button>
                   <Button
@@ -753,8 +756,12 @@ export function InteractionDialog(props: InteractionDialogProps) {
               <>
                 <AppDialogHeader>
                   <AppDialogTitle>
-                    {textDialog()?.params.title ||
-                      (textDialog()?.kind === "editor" ? "Edit text" : "Input")}
+                    <BidiLabel
+                      text={
+                        textDialog()?.params.title ||
+                        (textDialog()?.kind === "editor" ? "Edit text" : "Input")
+                      }
+                    />
                   </AppDialogTitle>
                 </AppDialogHeader>
                 <AppDialogBody>
@@ -770,11 +777,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           return p?.kind === "input" && p.params.secret ? "password" : "text";
                         })()}
                         class="sidebar-search"
-                        aria-label={textDialog()?.params.title || "Input"}
+                        aria-label={stripBidiControls(textDialog()?.params.title || "Input")}
                         style={{ padding: "8px 10px", "font-size": "13.5px" }}
                         placeholder={(() => {
                           const p = textDialog();
-                          return p?.kind === "input" ? p.params.placeholder ?? "" : "";
+                          return p?.kind === "input" ? stripBidiControls(p.params.placeholder ?? "") : "";
                         })()}
                         value={textValue()}
                         onInput={(e) => setTextValue(e.currentTarget.value)}
@@ -790,7 +797,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         primaryFieldRef = el;
                       }}
                       class="sidebar-search"
-                      aria-label={textDialog()?.params.title || "Edit text"}
+                      aria-label={stripBidiControls(textDialog()?.params.title || "Edit text")}
                       rows={10}
                       style={{ "font-family": "var(--font-mono)", resize: "vertical" }}
                       value={textValue()}
@@ -843,7 +850,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                 return (
                   <>
                     <AppDialogHeader>
-                      <AppDialogTitle>{selectDialog()?.params.title || "Select"}</AppDialogTitle>
+                      <AppDialogTitle><BidiLabel text={selectDialog()?.params.title || "Select"} /></AppDialogTitle>
                       <Show
                         when={
                           selectDialog()?.params.title_right !== undefined &&
@@ -1021,13 +1028,13 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                               </Show>
                                             </span>
                                           </Show>
-                                          <span>{parsed.label}</span>
+                                          <span><BidiLabel text={parsed.label} /></span>
                                         </>
                                       );
                                     })()}
                                   </div>
                                   <Show when={item.detail}>
-                                    <div class="session-item-meta">{item.detail}</div>
+                                    <div class="session-item-meta"><BidiText text={item.detail!} /></div>
                                   </Show>
                                   <Show when={item.lines && item.lines.length > 0}>
                                     <div class="text-[12px] text-dim-foreground">
@@ -1101,7 +1108,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
             <Match when={props.dialog?.kind === "questions"}>
               <>
                 <AppDialogHeader>
-                  <AppDialogTitle>{questionsDialog()?.params.title || "Questions"}</AppDialogTitle>
+                  <AppDialogTitle><BidiLabel text={questionsDialog()?.params.title || "Questions"} /></AppDialogTitle>
                 </AppDialogHeader>
                 <AppDialogBody>
                   <For each={questionsDialog()?.params.questions}>
@@ -1127,7 +1134,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         <div class="question-block" data-question-id={key} role="group" aria-labelledby={qTitleId}>
                           <div class="question-block-header flex flex-wrap items-start justify-between gap-2">
                             <strong id={qTitleId} class="text-[14px] min-w-0 flex-1 break-words">
-                              {q.question}
+                              <BidiText text={q.question} />
                             </strong>
                             <div class="question-block-meta flex flex-wrap items-center gap-2 max-w-full min-w-0">
                               <Show when={q.header}>
@@ -1135,7 +1142,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                   data-component="question-header"
                                   class="text-[13px] text-muted-foreground font-medium break-words min-w-0"
                                 >
-                                  {q.header}
+                                  <BidiLabel text={q.header!} />
                                 </span>
                               </Show>
                               <Show when={allowSkip}>
@@ -1209,7 +1216,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                                   </Show>
                                                 </span>
                                               </Show>
-                                              <span>{parsed.label}</span>
+                                              <span><BidiLabel text={parsed.label} /></span>
                                             </>
                                           );
                                         })()}
@@ -1218,7 +1225,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                         </Show>
                                       </div>
                                       <Show when={opt.description}>
-                                        <div class="session-item-meta">{opt.description}</div>
+                                        <div class="session-item-meta"><BidiText text={opt.description!} /></div>
                                       </Show>
                                     </button>
                                   );
@@ -1230,7 +1237,9 @@ export function InteractionDialog(props: InteractionDialogProps) {
                             <input
                               type={q.secret ? "password" : "text"}
                               class="sidebar-search"
-                              aria-label={q.options?.length ? `${q.question} (custom answer)` : q.question}
+                              aria-label={stripBidiControls(
+                                q.options?.length ? `${q.question} (custom answer)` : q.question,
+                              )}
                               placeholder={
                                 q.options?.length ? "Or enter custom answer…" : "Type your answer…"
                               }
@@ -1265,11 +1274,13 @@ export function InteractionDialog(props: InteractionDialogProps) {
             <Match when={props.dialog?.kind === "elicitation"}>
               <>
                 <AppDialogHeader>
-                  <AppDialogTitle>MCP Request · {elicitationDialog()?.params.server}</AppDialogTitle>
+                  <AppDialogTitle>
+                    MCP Request · <BidiLabel text={elicitationDialog()?.params.server ?? ""} />
+                  </AppDialogTitle>
                 </AppDialogHeader>
                 <AppDialogBody>
                   <Show when={elicitationDialog()?.params.message}>
-                    <div>{elicitationDialog()?.params.message}</div>
+                    <div><BidiText text={elicitationDialog()!.params.message!} /></div>
                   </Show>
                   <Show when={elicitationDialog()?.params.url}>
                     {(rawUrl) => (
@@ -1277,13 +1288,13 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         when={parseSafeHttpUrl(rawUrl())}
                         fallback={
                           <div class="notice-card error" data-component="unsafe-url-warning">
-                            <strong>Blocked unsafe URL:</strong> <code>{rawUrl()}</code>
+                            <strong>Blocked unsafe URL:</strong> <code><BidiLabel text={rawUrl()} /></code>
                           </div>
                         }
                       >
                         {(safeUrl) => (
                           <a href={safeUrl()} target="_blank" rel="noopener noreferrer">
-                            {safeUrl()}
+                            <BidiLabel text={safeUrl()} />
                           </a>
                         )}
                       </Show>

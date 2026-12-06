@@ -1,3 +1,4 @@
+import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
 import { For, Show, type JSX } from "solid-js";
 import { countDiffLines } from "../../lib/utils";
@@ -252,20 +253,20 @@ export function AskUserQuestionView(props: { tool: ToolCallView }): JSX.Element 
           return (
             <div class="rich-qa-row">
               <div class="flex items-center justify-between gap-2">
-                <span class="font-medium text-foreground">{String(q.question ?? "")}</span>
+                <span class="font-medium text-foreground"><BidiText text={String(q.question ?? "")} /></span>
                 <Show when={typeof q.header === "string"}>
-                  <span class="tool-meta-inline">{String(q.header)}</span>
+                  <span class="tool-meta-inline"><BidiLabel text={String(q.header)} /></span>
                 </Show>
               </div>
               <Show when={formatted}>
-                <div class="text-[13px] text-foreground font-medium">Answer: {formatted}</div>
+                <div class="text-[13px] text-foreground font-medium">Answer: <BidiText text={formatted!} /></div>
               </Show>
             </div>
           );
         }}
       </For>
       <Show when={rawOutputText(props.tool) && !answers}>
-        <pre class="tool-pre">{rawOutputText(props.tool)}</pre>
+        <pre class="tool-pre"><BidiText text={rawOutputText(props.tool)} /></pre>
       </Show>
     </div>
   );
@@ -284,7 +285,7 @@ export function MermaidToolView(props: { tool: ToolCallView }): JSX.Element | nu
             <Show when={img.data}>
               <img
                 src={`data:${img.mime};base64,${img.data}`}
-                alt={img.path ?? "Mermaid artifact"}
+                alt={img.path ? stripBidiControls(img.path) : "Mermaid artifact"}
                 class="max-w-full rounded-sm border border-border"
               />
             </Show>
@@ -327,7 +328,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
                     {String(r.name ?? r.session_id ?? r.job_id ?? "session")}
                   </code>
                   <span class="text-[13px] text-muted-foreground truncate flex-1">
-                    {String(r.cwd ?? r.command ?? "")}
+                    <BidiLabel text={String(r.cwd ?? r.command ?? "")} />
                   </span>
                   <span class="tool-meta-inline">{String(r.status ?? r.state ?? "live")}</span>
                 </li>
@@ -369,7 +370,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
           <Terminal size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
           <span class="font-mono text-dim-foreground font-semibold" aria-hidden="true">$</span>
           <span class="font-mono text-[13px] truncate">
-            {cmd || props.tool.name}
+            <BidiLabel text={cmd || props.tool.name} />
           </span>
         </div>
         <div class="flex items-center gap-2 shrink-0 tabular-nums">
@@ -387,7 +388,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
         </div>
       </div>
       <Show when={cleaned}>
-        <pre class="rich-terminal-out">{cleaned}</pre>
+        <pre class="rich-terminal-out"><BidiText text={cleaned} /></pre>
       </Show>
     </div>
   );
@@ -416,7 +417,7 @@ export function CodemodeToolView(props: { tool: ToolCallView }): JSX.Element | n
       <Show when={out}>
         <div class="tool-section">
           <div class="tool-section-label">Cell output</div>
-          <pre class="tool-pre">{out}</pre>
+          <pre class="tool-pre"><BidiText text={out} /></pre>
         </div>
       </Show>
     </div>
@@ -473,7 +474,7 @@ export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | n
         <span class="tool-meta-inline">{String(payload?.status ?? props.tool.status)}</span>
       </div>
       <Show when={prompt}>
-        <div class="text-[13px] text-muted-foreground">Prompt: {prompt}</div>
+        <div class="text-[13px] text-muted-foreground">Prompt: <BidiText text={prompt!} /></div>
       </Show>
       <Show when={text}>
         <div class="rich-markdown-box">
@@ -530,16 +531,16 @@ export function WebToolView(props: { tool: ToolCallView }): JSX.Element | null {
                 <li class="rich-qa-row">
                   <Show
                     when={safeUrl}
-                    fallback={<strong>{String(item.title ?? url)}</strong>}
+                    fallback={<strong><BidiLabel text={String(item.title ?? url)} /></strong>}
                   >
                     {(href) => (
                       <a href={href()} target="_blank" rel="noopener noreferrer" class="font-medium">
-                        {String(item.title ?? href())}
+                        <BidiLabel text={String(item.title ?? href())} />
                       </a>
                     )}
                   </Show>
                   <Show when={typeof item.snippet === "string"}>
-                    <p class="m-0 text-[13px] text-muted-foreground">{String(item.snippet)}</p>
+                    <p class="m-0 text-[13px] text-muted-foreground"><BidiText text={String(item.snippet)} /></p>
                   </Show>
                 </li>
               );
@@ -548,7 +549,7 @@ export function WebToolView(props: { tool: ToolCallView }): JSX.Element | null {
         </ul>
       </Show>
       <Show when={results.length === 0 && rawOutputText(props.tool)}>
-        <pre class="tool-pre">{rawOutputText(props.tool)}</pre>
+        <pre class="tool-pre"><BidiText text={rawOutputText(props.tool)} /></pre>
       </Show>
     </div>
   );
@@ -574,7 +575,13 @@ export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Elemen
     <div class="rich-tool-panel" data-rich-tool="session-search">
       <div class="rich-tool-header">
         <span class="font-medium text-foreground">
-          {query ? `Query: “${query}”` : props.tool.name}
+          {query ? (
+            <>
+              Query: “<BidiLabel text={query} />”
+            </>
+          ) : (
+            props.tool.name
+          )}
         </span>
         <Show when={hits}>
           <span class="tool-meta-inline tabular-nums">
@@ -584,7 +591,7 @@ export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Elemen
       </div>
       <Show
         when={hits && hits.length > 0}
-        fallback={<pre class="tool-pre">{rawOutputText(props.tool) || "No matches returned"}</pre>}
+        fallback={<pre class="tool-pre"><BidiText text={rawOutputText(props.tool) || "No matches returned"} /></pre>}
       >
         <ul class="rich-list m-0 p-0 list-none">
           <For each={hits!.slice(0, 20).map((h) => asRecord(h)).filter((h): h is Record<string, unknown> => Boolean(h))}>
@@ -599,7 +606,7 @@ export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Elemen
                 </div>
                 <Show when={typeof (h.snippet ?? h.text ?? h.summary) === "string"}>
                   <div class="text-[13px] text-muted-foreground">
-                    {String(h.snippet ?? h.text ?? h.summary)}
+                    <BidiText text={String(h.snippet ?? h.text ?? h.summary)} />
                   </div>
                 </Show>
               </li>
@@ -627,7 +634,7 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
       </Show>
       <Show
         when={worktrees && worktrees.length > 0}
-        fallback={<pre class="tool-pre">{rawOutputText(props.tool)}</pre>}
+        fallback={<pre class="tool-pre"><BidiText text={rawOutputText(props.tool)} /></pre>}
       >
         <ul class="rich-list m-0 p-0 list-none">
           <For each={worktrees!.map((w) => asRecord(w)).filter((w): w is Record<string, unknown> => Boolean(w))}>
@@ -637,7 +644,7 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
                   {String(w.branch ?? w.head ?? "detached")}
                 </code>
                 <span class="font-mono text-[13px] text-muted-foreground truncate flex-1">
-                  {String(w.path ?? "")}
+                  <BidiLabel text={String(w.path ?? "")} />
                 </span>
                 <Show when={w.dirty}>
                   <span class="tool-meta-inline text-warning">dirty</span>
@@ -663,17 +670,17 @@ export function PeersToolView(props: { tool: ToolCallView }): JSX.Element | null
     <div class="rich-tool-panel" data-rich-tool="peers">
       <Show
         when={peers && peers.length > 0}
-        fallback={<pre class="tool-pre">{rawOutputText(props.tool) || "No active peers"}</pre>}
+        fallback={<pre class="tool-pre"><BidiText text={rawOutputText(props.tool) || "No active peers"} /></pre>}
       >
         <ul class="rich-list m-0 p-0 list-none">
           <For each={peers!.map((p) => asRecord(p)).filter((p): p is Record<string, unknown> => Boolean(p))}>
             {(p) => (
               <li class="rich-list-row">
                 <code class="font-mono text-[13px] text-foreground font-medium">
-                  {String(p.name ?? p.session_id ?? "peer")}
+                  <BidiLabel text={String(p.name ?? p.session_id ?? "peer")} />
                 </code>
                 <span class="text-[13px] text-muted-foreground truncate flex-1">
-                  {String(p.cwd ?? "")}
+                  <BidiLabel text={String(p.cwd ?? "")} />
                 </span>
                 <span class="tool-meta-inline">{String(p.status ?? p.state ?? "online")}</span>
               </li>
@@ -704,7 +711,7 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
         {(t) => (
           <div class="rich-qa-row">
             <div class="flex items-center justify-between gap-2">
-              <span class="font-medium text-foreground">{String(t().title ?? "Scheduled job")}</span>
+              <span class="font-medium text-foreground"><BidiLabel text={String(t().title ?? "Scheduled job")} /></span>
               <Show when={typeof t().active === "boolean"}>
                 <span class={`tool-meta-inline ${t().active ? "text-success" : "text-dim-foreground"}`}>
                   {t().active ? "active" : "paused"}
@@ -725,7 +732,7 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
             {(t) => (
               <li class="rich-list-row">
                 <span class="font-medium text-foreground truncate flex-1">
-                  {String(t.title ?? t.id ?? "task")}
+                  <BidiLabel text={String(t.title ?? t.id ?? "task")} />
                 </span>
                 <span class="tool-meta-inline">{t.active === false ? "paused" : "active"}</span>
               </li>
@@ -734,7 +741,7 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
         </ul>
       </Show>
       <Show when={!single && (!tasks || tasks.length === 0) && rawOutputText(props.tool)}>
-        <pre class="tool-pre">{rawOutputText(props.tool)}</pre>
+        <pre class="tool-pre"><BidiText text={rawOutputText(props.tool)} /></pre>
       </Show>
     </div>
   );
@@ -742,8 +749,9 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
 
 function compactDisplayPath(path: string | undefined): string {
   if (!path) return "file";
-  const parts = path.split("/").filter(Boolean);
-  if (parts.length <= 3) return path;
+  const clean = stripBidiControls(path);
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length <= 3) return clean;
   return `…/${parts.slice(-3).join("/")}`;
 }
 
@@ -782,9 +790,9 @@ export function FileToolView(props: {
     <div class="file-card" data-rich-tool={props.tool.name === "read" ? "read" : "file"}>
       <div class="file-card-bar">
         <div class="flex items-center gap-2 min-w-0">
-          <span class="file-path-chip" title={path}>
+          <span class="file-path-chip" title={path ? stripBidiControls(path) : undefined}>
             <Icon size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
-            <span class="truncate">{compactDisplayPath(path)}</span>
+            <BidiLabel class="truncate" text={compactDisplayPath(path)} />
           </span>
           <Show when={lang !== "text"}>
             <span class="tool-meta-inline">{lang}</span>
@@ -820,7 +828,7 @@ export function FileToolView(props: {
       </Show>
       <Show when={rawOut && (isWrite || isEdit)}>
         <div class="px-3 py-1.5 text-[13px] text-muted-foreground border-t border-border">
-          {rawOut}
+          <BidiLabel text={rawOut} />
         </div>
       </Show>
     </div>
@@ -835,7 +843,7 @@ export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null
   return (
     <div class="rich-tool-panel" data-rich-tool="tool-spill">
       <div class="rich-tool-header">
-        <code class="font-mono text-[13px] text-foreground font-medium">{handle || "spill"}</code>
+        <code class="font-mono text-[13px] text-foreground font-medium"><BidiLabel text={handle || "spill"} /></code>
         <Show when={props.tool.arguments?.offset !== undefined}>
           <span class="tool-meta-inline tabular-nums">
             offset {String(props.tool.arguments!.offset)} · limit {String(props.tool.arguments!.limit ?? "")}
@@ -843,7 +851,7 @@ export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null
         </Show>
       </div>
       <Show when={out}>
-        <pre class="tool-pre">{out}</pre>
+        <pre class="tool-pre"><BidiText text={out} /></pre>
       </Show>
     </div>
   );

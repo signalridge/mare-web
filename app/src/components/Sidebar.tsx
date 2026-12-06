@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-solid";
+import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { SessionSummary, SubagentSummary } from "../rpc/types";
 import type { DiffStatTotals } from "./tool-registry";
@@ -28,8 +29,9 @@ import {
 export type StudioView = "thread" | "plugins" | "mcp" | "settings";
 
 function formatShortCwd(cwd: string): string {
-  const parts = cwd.split(/[\\/]+/).filter(Boolean);
-  if (parts.length <= 2) return parts.join("/") || cwd;
+  const clean = stripBidiControls(cwd);
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) return parts.join("/") || clean;
   return parts.slice(-2).join("/");
 }
 
@@ -337,7 +339,7 @@ export function Sidebar(props: SidebarProps) {
                         const isActive = () =>
                           session.session_id === props.activeSessionId &&
                           (props.activeView ?? "thread") === "thread";
-                        const title = () => session.name || "New thread";
+                        const title = () => stripBidiControls(session.name || "New thread");
                         const relTime = () => formatRelativeTime(sessionTimestampMs(session));
                         const activeDiffStats = () => {
                           if (
@@ -353,7 +355,7 @@ export function Sidebar(props: SidebarProps) {
                         const rowTooltip = () =>
                           [
                             `${title()} (${session.session_id.slice(0, 8)})`,
-                            `${shortCwd()} · ${session.cwd}`,
+                            `${shortCwd()} · ${stripBidiControls(session.cwd)}`,
                             relTime(),
                           ]
                             .filter(Boolean)
@@ -479,8 +481,8 @@ export function Sidebar(props: SidebarProps) {
                                       <button
                                         type="button"
                                         class={`sidebar-tree-child ${isFocused() ? "active" : ""}`}
-                                        title={child.tooltip}
-                                        aria-label={`Peek child ${child.label}`}
+                                        title={child.tooltip ? stripBidiControls(child.tooltip) : undefined}
+                                        aria-label={`Peek child ${stripBidiControls(child.label)}`}
                                         onClick={() => {
                                           if (props.onPeekSubagent) {
                                             if (session.session_id !== props.activeSessionId) {
@@ -493,7 +495,7 @@ export function Sidebar(props: SidebarProps) {
                                         }}
                                       >
                                         <span class={`status-dot ${childDot()}`} aria-hidden="true" />
-                                        <span class="sidebar-tree-child-label">{child.label}</span>
+                                        <span class="sidebar-tree-child-label"><BidiLabel text={child.label} /></span>
                                         <span class="sidebar-tree-child-meta tabular-nums">{child.metaText}</span>
                                       </button>
                                     );

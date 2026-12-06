@@ -15,6 +15,7 @@ import {
   type WireSpinnerNode,
   type WireSplitNode,
 } from "../core";
+import { BidiLabel, BidiText } from "../BidiText";
 import { LineView, SpanList } from "./TextNodes";
 
 function prefersReducedMotion(): boolean {
@@ -345,7 +346,7 @@ export function BlockView(props: {
             when={typeof props.node.title === "string"}
             fallback={<SpanList spans={props.node.title as WireSpanInput[]} theme={props.theme} />}
           >
-            <span class="hl-MareTitle">{props.node.title as string}</span>
+            <span class="hl-MareTitle"><BidiLabel text={props.node.title as string} /></span>
           </Show>
         </div>
       </Show>
@@ -356,7 +357,7 @@ export function BlockView(props: {
             when={typeof props.node.footer === "string"}
             fallback={<SpanList spans={props.node.footer as WireSpanInput | WireSpanInput[]} theme={props.theme} />}
           >
-            {props.node.footer as string}
+            <BidiText text={props.node.footer as string} />
           </Show>
         </div>
       </Show>

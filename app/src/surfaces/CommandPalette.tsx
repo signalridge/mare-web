@@ -1,3 +1,4 @@
+import { BidiLabel } from "@mare-web/node-renderer";
 import { X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "../components/ui/button";
@@ -109,7 +110,6 @@ export function CommandPalette(props: CommandPaletteProps) {
     <AppDialog
       open={props.open}
       onOpenChange={(open) => !open && props.onClose()}
-      overlayClass="z-50"
       contentClass="cmd-palette"
       dataComponent="command-palette"
       onOpenAutoFocus={(e) => {
@@ -178,9 +178,9 @@ export function CommandPalette(props: CommandPaletteProps) {
                 >
                   <div class="cmd-palette-item-main">
                     <span class="cmd-palette-cat">{item.category}</span>
-                    <span class="cmd-palette-title">{item.title}</span>
+                    <span class="cmd-palette-title"><BidiLabel text={item.title} /></span>
                     <Show when={item.subtitle}>
-                      <span class="slash-desc">{item.subtitle}</span>
+                      <span class="slash-desc"><BidiLabel text={item.subtitle!} /></span>
                     </Show>
                   </div>
                   <Show when={item.shortcut}>
