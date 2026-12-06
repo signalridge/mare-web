@@ -4199,6 +4199,9 @@ describe("createMareStore baseline + callbacks", () => {
         expect(sent.filter((m) => m.method === "ui.render_markdown").length).toBe(afterEvictCount + 1);
 
         // 4. Repeated stream.failed is bounded by MAX_RECOVERY_RETRIES (3)
+        while (store.toasts().length > 0) {
+          store.dismissToast(store.toasts()[0]!.id);
+        }
         const subBeforeStreamFail = sent.filter((m) => m.method === "events.subscribe" && m.params?.session_id === "s-b").length;
         for (let i = 0; i < 4; i++) {
           ws.emit({ jsonrpc: "2.0", method: "stream.failed", params: { error: `drop-${i}` } });
@@ -8657,6 +8660,9 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       expect(store.sessions().some((s) => s.session_id === "arch-1")).toBe(true);
 
       // #53: /archive on unsaved empty session where Core refuses ("Nothing saved to archive") stays on active session and does NOT broadcast session-archived
+      while (store.toasts().length > 0) {
+        store.dismissToast(store.toasts()[0]!.id);
+      }
       await store.createSession();
       await Bun.sleep(20);
       const unsavedSid = store.activeSession()?.session_id ?? "";
@@ -8923,6 +8929,9 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       expect(store.toastOverflowCount()).toBe(beforeOverflow - 1);
 
       // #94: compact/started + compact/completed update timeline & trigger toast
+      while (store.toasts().length > 0) {
+        store.dismissToast(store.toasts()[0]!.id);
+      }
       ws.emit({
         jsonrpc: "2.0",
         method: "event",
@@ -8983,6 +8992,161 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       await Bun.sleep(20);
       expect(getModelCount - modelCallsBeforeRetry).toBeLessThanOrEqual(1);
     } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  test("#72 & #88: FIFO toast overflow order, error preemption, cross-level upgrade, and notice/host/notice id forwarding", async () => {
+    const ws = new SessionMockWs();
+    const origSetTimeout = globalThis.setTimeout;
+    const recordedTimeouts: number[] = [];
+    globalThis.setTimeout = ((fn: any, ms?: number, ...rest: any[]) => {
+      if (typeof ms === "number" && ms >= 4000) recordedTimeouts.push(ms);
+      return origSetTimeout(fn, ms, ...rest);
+    }) as any;
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+    });
+
+    ws.onSend = (msg, emit) => {
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.2",
+          server: { name: "mare", version: "1.4.0" },
+          capabilities: { methods: ["session.list", "session.load", "session.list_items", "ui.attach", "events.subscribe", "commands.run"] },
+          session: { session_id: "s-toast", session_epoch: "ep1", cwd: "/repo", loaded: true },
+        });
+        return;
+      }
+      if (msg.method === "session.list") return reply({ data: [{ session_id: "s-toast", cwd: "/repo", loaded: true }] });
+      if (msg.method === "session.load") return reply({ session_id: "s-toast", session_epoch: "ep1", baseline: [], items: [] });
+      if (msg.method === "ui.attach") return reply({ session_id: "s-toast", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+      if (msg.method === "events.subscribe") return reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+      if (msg.method === "commands.run" && String(msg.params?.line ?? "") === "/theme nonexistent_xyz") {
+        queueMicrotask(() => {
+          emit({
+            jsonrpc: "2.0",
+            method: "ui.notify",
+            params: { text: "unknown theme: nonexistent_xyz", level: "warning" },
+          });
+          emit({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: "unknown theme: nonexistent_xyz" },
+          });
+        });
+        return;
+      }
+      reply({ data: [] });
+    };
+
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      // 1. #88: 8-toast info burst preserves strict chronological FIFO order (1..5 visible, then 6 -> 7 -> 8)
+      for (let i = 1; i <= 8; i++) {
+        store.notify(`burst toast ${i}`, "info");
+      }
+      expect(store.toasts().map((t) => t.text)).toEqual([
+        "burst toast 1",
+        "burst toast 2",
+        "burst toast 3",
+        "burst toast 4",
+        "burst toast 5",
+      ]);
+      expect(store.toastOverflowCount()).toBe(3);
+      const revealed: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        store.dismissToast(store.toasts()[0]!.id);
+        revealed.push(store.toasts()[store.toasts().length - 1]!.text);
+      }
+      expect(revealed).toEqual(["burst toast 6", "burst toast 7", "burst toast 8"]);
+      expect(store.toastOverflowCount()).toBe(0);
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      // 2. #88: incoming error preempts newest non-error (5) and unshifts it so FIFO order 1..4, err, 5, 6 holds
+      for (let i = 1; i <= 5; i++) store.notify(`fifo ${i}`, "info");
+      store.notify("urgent error", "error");
+      store.notify("fifo 6", "info");
+      expect(store.toasts().map((t) => t.text)).toEqual([
+        "fifo 1",
+        "fifo 2",
+        "fifo 3",
+        "fifo 4",
+        "urgent error",
+      ]);
+      expect(store.toastOverflowCount()).toBe(2);
+      store.dismissToast(store.toasts()[0]!.id);
+      expect(store.toasts().map((t) => t.text)).toEqual([
+        "fifo 2",
+        "fifo 3",
+        "fifo 4",
+        "urgent error",
+        "fifo 5",
+      ]);
+      store.dismissToast(store.toasts()[0]!.id);
+      expect(store.toasts().map((t) => t.text)).toEqual([
+        "fifo 3",
+        "fifo 4",
+        "urgent error",
+        "fifo 5",
+        "fifo 6",
+      ]);
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      // 3. #72: /theme nonexistent_xyz warning + rejected RPC error upgrades in-place to 1 error toast with 10s timer
+      recordedTimeouts.length = 0;
+      await store.sendPrompt("/theme nonexistent_xyz").catch(() => {});
+      await Bun.sleep(10);
+      expect(store.toasts().length).toBe(1);
+      expect(store.toasts()[0]!.text).toBe("unknown theme: nonexistent_xyz");
+      expect(store.toasts()[0]!.level).toBe("error");
+      expect(store.toasts()[0]!.count).toBeUndefined();
+      expect(recordedTimeouts).toContain(5000);
+      expect(recordedTimeouts).toContain(10000);
+
+      // Info toast with identical text also upgrades to error in-place
+      store.notify("same info error msg", "info");
+      store.notify("same info error msg", "error");
+      const infoUpgraded = store.toasts().filter((t) => t.text === "same info error msg");
+      expect(infoUpgraded.length).toBe(1);
+      expect(infoUpgraded[0]!.level).toBe("error");
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      // 4. #88: session stream notice & host/notice forward data.id for in-place replacement
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "notice",
+          session_id: "s-toast",
+          data: { id: "stream-prog-1", text: "Syncing 1/2", level: "info" },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.toasts().some((t) => t.text === "Syncing 1/2")).toBe(true);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "host/notice",
+          session_id: "s-toast",
+          data: { id: "stream-prog-1", text: "Sync complete", level: "success" },
+        },
+      });
+      await Bun.sleep(10);
+      expect(store.toasts().some((t) => t.text === "Syncing 1/2")).toBe(false);
+      expect(store.toasts().some((t) => t.text === "Sync complete" && t.level === "success")).toBe(true);
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
       store.stop();
       localStorage.clear();
       sessionStorage.clear();

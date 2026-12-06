@@ -41,6 +41,7 @@ export async function startMareWebHarness(opts?: {
   fauxScript?: unknown[];
   preset?: string;
   extraPlugins?: Record<string, string>;
+  extraPluginDirs?: Record<string, string>;
 }): Promise<MareTestHarness> {
   const mareBin = process.env.MARE_BIN || "mare";
   if (!existsSync(DIST_INDEX)) {
@@ -110,6 +111,25 @@ export async function startMareWebHarness(opts?: {
       runGit(extraRepo, ["config", "user.email", "smoke@example.com"], env);
       runGit(extraRepo, ["add", "-A"], env);
       runGit(extraRepo, ["commit", "-m", `plugin ${pluginName}`], env);
+      pluginSpecs.push(`  { "file://${extraRepo}", branch = "release" },`);
+    }
+  }
+  if (opts?.extraPluginDirs) {
+    for (const [pluginName, srcDir] of Object.entries(opts.extraPluginDirs)) {
+      const extraRepo = join(workDir, `extra-dir-pkg-${pluginName}`);
+      const pDir = join(extraRepo, "plugins", pluginName);
+      mkdirSync(join(extraRepo, "plugins"), { recursive: true });
+      cpSync(join(REPO_ROOT, "LICENSE"), join(extraRepo, "LICENSE"));
+      cpSync(srcDir, pDir, { recursive: true });
+      writeFileSync(
+        join(extraRepo, "mare-plugin.toml"),
+        `name = "test/${pluginName}"\nversion = "1.0.0"\nrequires = ">=1.0.0"\n`,
+      );
+      runGit(extraRepo, ["init", "-b", "release"], env);
+      runGit(extraRepo, ["config", "user.name", "smoke"], env);
+      runGit(extraRepo, ["config", "user.email", "smoke@example.com"], env);
+      runGit(extraRepo, ["add", "-A"], env);
+      runGit(extraRepo, ["commit", "-m", `plugin dir ${pluginName}`], env);
       pluginSpecs.push(`  { "file://${extraRepo}", branch = "release" },`);
     }
   }

@@ -1594,33 +1594,65 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         return;
       }
     } else {
+      const canUpgradeOrDedupe = (existingLevel: ToastNotice["level"]) =>
+        existingLevel === level ||
+        (level === "error" && (existingLevel === "warning" || existingLevel === "info"));
+
       const dupVisible = toasts().find(
-        (t) => !t.notifyId && t.level === level && t.text === text,
+        (t) => !t.notifyId && t.text === text && canUpgradeOrDedupe(t.level),
       );
       if (dupVisible) {
         clearToastTimer(dupVisible.id);
         const newId = nextToastId++;
+        const nextCount = dupVisible.level === level ? (dupVisible.count ?? 1) + 1 : dupVisible.count;
         setToasts((prev) =>
           prev.map((t) =>
-            t.id === dupVisible.id ? { ...t, id: newId, count: (t.count ?? 1) + 1 } : t,
+            t.id === dupVisible.id
+              ? { ...t, id: newId, level, ...(nextCount ? { count: nextCount } : {}) }
+              : t,
           ),
         );
         startToastTimer(newId, level);
         return;
       }
       const dupQueued = toastOverflowQueue.find(
-        (q) => !q.notifyId && q.level === level && q.text === text,
+        (q) => !q.notifyId && q.text === text && canUpgradeOrDedupe(q.level),
       );
       if (dupQueued) {
-        dupQueued.count = (dupQueued.count ?? 1) + 1;
+        if (dupQueued.level === level) {
+          dupQueued.count = (dupQueued.count ?? 1) + 1;
+        } else {
+          dupQueued.level = level;
+        }
         return;
       }
     }
 
     const current = toasts();
     if (current.length >= MAX_VISIBLE_TOASTS) {
-      const evictIdx = current.findIndex((t) => t.level !== "error");
-      const victim = current[evictIdx >= 0 ? evictIdx : 0]!;
+      let newestNonErrorIdx = -1;
+      if (level === "error") {
+        for (let i = current.length - 1; i >= 0; i -= 1) {
+          if (current[i]!.level !== "error") {
+            newestNonErrorIdx = i;
+            break;
+          }
+        }
+      }
+
+      if (newestNonErrorIdx < 0) {
+        if (toastOverflowQueue.length < MAX_QUEUED_TOASTS) {
+          toastOverflowQueue.push({
+            level,
+            text,
+            ...(notifyId ? { notifyId } : {}),
+          });
+          setToastOverflowCount(toastOverflowQueue.length);
+        }
+        return;
+      }
+
+      const victim = current[newestNonErrorIdx]!;
       clearToastTimer(victim.id);
       if (toastOverflowQueue.length < MAX_QUEUED_TOASTS) {
         toastOverflowQueue.unshift({
@@ -2910,7 +2942,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         data.level === "warning" || data.level === "error" || data.level === "success"
           ? data.level
           : "info";
-      pushToast(data.text, lvl);
+      const notifyId = typeof data.id === "string" && data.id ? data.id : undefined;
+      pushToast(data.text, lvl, notifyId ? { notifyId } : undefined);
     } else if (ev.type === "theme/changed") {
       const candidate =
         data && typeof data === "object" && "snapshot" in data

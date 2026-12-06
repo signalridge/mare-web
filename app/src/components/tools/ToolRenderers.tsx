@@ -1,7 +1,7 @@
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
 import { For, Show, type JSX } from "solid-js";
-import { countDiffLines, formatWorkspaceRelativePath } from "../../lib/utils";
+import { countDiffLines, formatWorkspaceRelativePath, getDiffLineTexts } from "../../lib/utils";
 import type { ToolCallView } from "../../state/timeline";
 import { DiffView, type DiffViewProps } from "../DiffView";
 import { CodeBlock, isSafeHref, Markdown } from "../Markdown";
@@ -76,24 +76,39 @@ function rawOutputText(tool: ToolCallView): string {
   return tool.resultText ?? tool.output ?? "";
 }
 
-export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const details = asRecord(parseToolPayload(props.tool));
+function getTodoViewModel(tool: ToolCallView) {
+  const details = asRecord(parseToolPayload(tool));
   const rawTodos =
-    (Array.isArray(props.tool.arguments?.todos) ? props.tool.arguments?.todos : null) ??
+    (Array.isArray(tool.arguments?.todos) ? tool.arguments?.todos : null) ??
     (Array.isArray(details?.todos) ? details?.todos : null);
   if (!rawTodos) return null;
-
   const items = rawTodos
     .map((x) => asRecord(x))
-    .filter((x): x is Record<string, unknown> => Boolean(x));
-  const doneCount = items.filter((i) => i.status === "completed").length;
-  const pct = items.length > 0 ? Math.round((doneCount / items.length) * 100) : 0;
+    .filter((x): x is Record<string, unknown> => Boolean(x))
+    .map((item) => {
+      const status = String(item.status ?? "pending");
+      const label =
+        status === "in_progress" && typeof item.activeForm === "string" && item.activeForm
+          ? item.activeForm
+          : String(item.content ?? item.title ?? item.text ?? "");
+      return { status, label };
+    });
   const explanation =
-    typeof props.tool.arguments?.explanation === "string"
-      ? props.tool.arguments.explanation
+    typeof tool.arguments?.explanation === "string"
+      ? tool.arguments.explanation
       : typeof details?.explanation === "string"
         ? details.explanation
         : undefined;
+  return { items, explanation };
+}
+
+export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null {
+  const vm = getTodoViewModel(props.tool);
+  if (!vm) return null;
+
+  const { items, explanation } = vm;
+  const doneCount = items.filter((i) => i.status === "completed").length;
+  const pct = items.length > 0 ? Math.round((doneCount / items.length) * 100) : 0;
 
   return (
     <div class="rich-tool-panel" data-rich-tool="todo">
@@ -115,16 +130,11 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
         <ul class="rich-list m-0 p-0 list-none">
           <For each={items}>
             {(item) => {
-              const status = String(item.status ?? "pending");
-              const glyph = status === "completed" ? "✓" : status === "in_progress" ? "◔" : "○";
-              const label =
-                status === "in_progress" && typeof item.activeForm === "string" && item.activeForm
-                  ? item.activeForm
-                  : String(item.content ?? item.title ?? item.text ?? "");
+              const glyph = item.status === "completed" ? "✓" : item.status === "in_progress" ? "◔" : "○";
               const toneClass =
-                status === "completed"
+                item.status === "completed"
                   ? "text-success"
-                  : status === "in_progress"
+                  : item.status === "in_progress"
                     ? "text-warning"
                     : "text-dim-foreground";
               return (
@@ -132,15 +142,15 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
                   <span class={`font-mono font-semibold w-4 shrink-0 ${toneClass}`} aria-hidden="true">{glyph}</span>
                   <span
                     class={
-                      status === "completed"
+                      item.status === "completed"
                         ? "line-through text-muted-foreground flex-1 min-w-0 break-words"
                         : "text-foreground flex-1 min-w-0 break-words"
                     }
                     style={{ "overflow-wrap": "anywhere" }}
                   >
-                    <BidiText text={label} />
+                    <BidiText text={item.label} />
                   </span>
-                  <span class="tool-meta-inline shrink-0">{status.replace("_", " ")}</span>
+                  <span class="tool-meta-inline shrink-0">{item.status.replace("_", " ")}</span>
                 </li>
               );
             }}
@@ -300,8 +310,8 @@ export function MermaidToolView(props: { tool: ToolCallView }): JSX.Element | nu
   );
 }
 
-export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const payload = asRecord(parseToolPayload(props.tool));
+function getTerminalViewModel(tool: ToolCallView) {
+  const payload = asRecord(parseToolPayload(tool));
   const list = Array.isArray(payload?.sessions)
     ? payload.sessions
     : Array.isArray(payload?.jobs)
@@ -310,6 +320,38 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
 
   if (list) {
     const rows = list.map((x) => asRecord(x)).filter((x): x is Record<string, unknown> => Boolean(x));
+    return { kind: "list" as const, rows };
+  }
+
+  const cmd =
+    typeof tool.arguments?.command === "string"
+      ? tool.arguments.command
+      : typeof tool.arguments?.text === "string"
+        ? tool.arguments.text
+        : undefined;
+  const outputRaw = typeof payload?.output === "string" ? payload.output : rawOutputText(tool);
+  const cleaned = stripAnsi(outputRaw);
+  const exitCode =
+    typeof payload?.code === "number"
+      ? payload.code
+      : typeof payload?.command_exit_code === "number"
+        ? payload.command_exit_code
+        : undefined;
+  const sid =
+    typeof payload?.session_id === "string"
+      ? payload.session_id
+      : typeof tool.arguments?.session_id === "string"
+        ? tool.arguments.session_id
+        : undefined;
+  const waitReason = typeof payload?.wait_reason === "string" ? payload.wait_reason : undefined;
+  return { kind: "single" as const, cmd, cleaned, exitCode, sid, waitReason };
+}
+
+export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | null {
+  const vm = getTerminalViewModel(props.tool);
+
+  if (vm.kind === "list") {
+    const { rows } = vm;
     return (
       <div class="rich-tool-panel" data-rich-tool="terminal-list">
         <div class="rich-tool-header">
@@ -341,28 +383,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
     );
   }
 
-  const cmd =
-    typeof props.tool.arguments?.command === "string"
-      ? props.tool.arguments.command
-      : typeof props.tool.arguments?.text === "string"
-        ? props.tool.arguments.text
-        : undefined;
-  const outputRaw =
-    typeof payload?.output === "string" ? payload.output : rawOutputText(props.tool);
-  const cleaned = stripAnsi(outputRaw);
-  const exitCode =
-    typeof payload?.code === "number"
-      ? payload.code
-      : typeof payload?.command_exit_code === "number"
-        ? payload.command_exit_code
-        : undefined;
-  const sid =
-    typeof payload?.session_id === "string"
-      ? payload.session_id
-      : typeof props.tool.arguments?.session_id === "string"
-        ? props.tool.arguments.session_id
-        : undefined;
-  const waitReason = typeof payload?.wait_reason === "string" ? payload.wait_reason : undefined;
+  const { cmd, cleaned, exitCode, sid, waitReason } = vm;
 
   return (
     <div class="rich-terminal-frame" data-rich-tool="terminal">
@@ -756,29 +777,50 @@ function compactDisplayPath(path: string | undefined, workspaceCwd?: string): st
   return `…/${parts.slice(-3).join("/")}`;
 }
 
+function getFileToolViewModel(
+  tool: ToolCallView,
+  diff?: DiffViewProps | null,
+  workspaceCwd?: string,
+) {
+  const details = asRecord(parseToolPayload(tool));
+  const path =
+    (typeof details?.path === "string" ? details.path : undefined) ??
+    (typeof tool.arguments?.path === "string" ? tool.arguments.path : undefined) ??
+    diff?.path;
+  const lang = inferLangFromPath(path);
+  const contentArg =
+    typeof tool.arguments?.content === "string" ? tool.arguments.content : undefined;
+  const rawOut = rawOutputText(tool);
+
+  const isWrite = tool.name === "write";
+  const isEdit = tool.name === "edit" || tool.name === "apply_patch";
+  const diffData = diff ?? null;
+
+  if (tool.isError || tool.images?.length) return null;
+  if (!isWrite && !isEdit && !rawOut && !contentArg && !diffData) return null;
+  if (isWrite && contentArg === undefined && !diffData && !rawOut) return null;
+  if (isEdit && !diffData && !rawOut) return null;
+
+  return {
+    path,
+    displayPath: compactDisplayPath(path, workspaceCwd),
+    lang,
+    contentArg,
+    rawOut,
+    isWrite,
+    isEdit,
+    diffData,
+  };
+}
+
 export function FileToolView(props: {
   tool: ToolCallView;
   diff?: DiffViewProps | null;
   workspaceCwd?: string;
 }): JSX.Element | null {
-  const details = asRecord(parseToolPayload(props.tool));
-  const path =
-    (typeof details?.path === "string" ? details.path : undefined) ??
-    (typeof props.tool.arguments?.path === "string" ? props.tool.arguments.path : undefined) ??
-    props.diff?.path;
-  const lang = inferLangFromPath(path);
-  const contentArg =
-    typeof props.tool.arguments?.content === "string" ? props.tool.arguments.content : undefined;
-  const rawOut = rawOutputText(props.tool);
-
-  const isWrite = props.tool.name === "write";
-  const isEdit = props.tool.name === "edit" || props.tool.name === "apply_patch";
-  const diffData = props.diff ?? null;
-
-  if (props.tool.isError || props.tool.images?.length) return null;
-  if (!isWrite && !isEdit && !rawOut && !contentArg && !diffData) return null;
-  if (isWrite && contentArg === undefined && !diffData && !rawOut) return null;
-  if (isEdit && !diffData && !rawOut) return null;
+  const vm = getFileToolViewModel(props.tool, props.diff, props.workspaceCwd);
+  if (!vm) return null;
+  const { path, displayPath, lang, contentArg, rawOut, isWrite, isEdit, diffData } = vm;
 
   const diffStats = diffData ? countDiffLines(diffData) : null;
   const writeLineCount =
@@ -794,7 +836,7 @@ export function FileToolView(props: {
         <div class="flex items-center gap-2 min-w-0">
           <span class="file-path-chip" title={path ? stripBidiControls(path) : undefined}>
             <Icon size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
-            <BidiLabel class="truncate" text={compactDisplayPath(path, props.workspaceCwd)} />
+            <BidiLabel class="truncate" text={displayPath} />
           </span>
           <Show when={lang !== "text"}>
             <span class="tool-meta-inline">{lang}</span>
@@ -857,4 +899,246 @@ export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null
       </Show>
     </div>
   );
+}
+
+/**
+ * Return the text strings rendered with `<mark class="search-highlight">` support
+ * when a tool's rich body is expanded, or `null` if the rich renderer yields `null`
+ * (meaning `ToolCard` falls back to its default Arguments/Diff/Output/Details body).
+ */
+export function getRichToolHighlightTexts(
+  tool: ToolCallView,
+  diff: DiffViewProps | null,
+  workspaceCwd?: string,
+): string[] | null {
+  const n = tool.name;
+  if (n === "read" || n === "write" || n === "edit" || n === "apply_patch") {
+    const vm = getFileToolViewModel(tool, diff, workspaceCwd);
+    if (!vm) return null;
+    const out: string[] = [vm.displayPath];
+    if (vm.isWrite && vm.contentArg !== undefined) {
+      out.push(vm.contentArg);
+    } else if (!vm.isWrite && !vm.isEdit && vm.rawOut) {
+      out.push(vm.rawOut);
+    } else if (vm.diffData) {
+      out.push(...getDiffLineTexts(vm.diffData));
+    }
+    if (vm.rawOut && (vm.isWrite || vm.isEdit)) {
+      out.push(vm.rawOut);
+    }
+    return out;
+  }
+
+  if (n === "bash" || n === "powershell" || n.startsWith("terminal_") || n.startsWith("job_")) {
+    const vm = getTerminalViewModel(tool);
+    if (vm.kind === "list") {
+      return vm.rows.map((r) => String(r.cwd ?? r.command ?? ""));
+    }
+    return [vm.cmd || tool.name, ...(vm.cleaned ? [vm.cleaned] : [])];
+  }
+
+  if (n === "todo_write") {
+    const vm = getTodoViewModel(tool);
+    if (!vm) return null;
+    return [
+      ...(vm.explanation ? [vm.explanation] : []),
+      ...vm.items.map((item) => item.label),
+    ];
+  }
+
+  if (n === "exit_plan_mode") {
+    const details = asRecord(parseToolPayload(tool));
+    const planText =
+      typeof tool.arguments?.plan === "string"
+        ? tool.arguments.plan
+        : typeof details?.plan === "string"
+          ? details.plan
+          : undefined;
+    const output = rawOutputText(tool);
+    if (!planText && !output) return null;
+    return [
+      ...(planText ? [planText] : []),
+      ...(output && output !== planText ? [output] : []),
+    ];
+  }
+
+  if (n === "get_goal" || n === "create_goal" || n === "update_goal") {
+    const payload = asRecord(parseToolPayload(tool));
+    const goal = asRecord(payload?.goal) ?? (typeof payload?.objective === "string" ? payload : null);
+    const objective =
+      (typeof goal?.objective === "string" ? goal.objective : undefined) ??
+      (typeof tool.arguments?.objective === "string" ? tool.arguments.objective : undefined);
+    if (!objective && !payload) return null;
+    const status = typeof goal?.status === "string" ? goal.status : String(tool.arguments?.status ?? "active");
+    const blocker = asRecord(goal?.blocker);
+    return [
+      objective || "Active goal",
+      status,
+      ...(blocker && typeof blocker.message === "string" ? [blocker.message] : []),
+    ];
+  }
+
+  if (n === "ask_user_question") {
+    const qs = Array.isArray(tool.arguments?.questions) ? tool.arguments.questions : [];
+    const payload = asRecord(parseToolPayload(tool));
+    const answers = asRecord(payload?.answers) ?? asRecord(payload);
+    const rawOut = rawOutputText(tool);
+    if (qs.length === 0 && !rawOut) return null;
+    const out: string[] = [];
+    qs.map((q) => asRecord(q))
+      .filter((q): q is Record<string, unknown> => Boolean(q))
+      .forEach((q, idx) => {
+        out.push(String(q.question ?? ""));
+        if (typeof q.header === "string") out.push(q.header);
+        const key = typeof q.id === "string" ? q.id : String(idx);
+        const rawAns = answers?.[key];
+        if (rawAns !== undefined && rawAns !== null) {
+          out.push(
+            Array.isArray(rawAns)
+              ? rawAns.join(", ")
+              : typeof rawAns === "string"
+                ? rawAns
+                : JSON.stringify(rawAns),
+          );
+        }
+      });
+    if (rawOut && !answers) out.push(rawOut);
+    return out;
+  }
+
+  if (n === "mermaid") {
+    const source = typeof tool.arguments?.source === "string" ? tool.arguments.source : "";
+    const hasImgs = Boolean(tool.images && tool.images.length > 0);
+    if (!source && !hasImgs) return null;
+    return [];
+  }
+
+  if (n === "codemode" || n === "codemode_wait") {
+    const input = typeof tool.arguments?.input === "string" ? tool.arguments.input : "";
+    const cellId = typeof tool.arguments?.cell_id === "string" ? tool.arguments.cell_id : undefined;
+    const out = rawOutputText(tool);
+    if (!input && !cellId && !out) return null;
+    return [...(input ? [input] : []), ...(out ? [out] : [])];
+  }
+
+  if (n.startsWith("subagent")) {
+    const payload = asRecord(parseToolPayload(tool));
+    if (Array.isArray(payload?.agents)) return [];
+    const prompt = typeof tool.arguments?.prompt === "string" ? tool.arguments.prompt : undefined;
+    const text = (typeof payload?.text === "string" ? payload.text : undefined) ?? rawOutputText(tool);
+    return [...(prompt ? [prompt] : []), ...(text ? [text] : [])];
+  }
+
+  if (n === "web_search" || n === "web_fetch") {
+    const payload = asRecord(parseToolPayload(tool));
+    const queries = Array.isArray(tool.arguments?.queries)
+      ? tool.arguments.queries.filter((q): q is string => typeof q === "string")
+      : [];
+    const targetUrl =
+      (typeof payload?.url === "string" ? payload.url : undefined) ??
+      (typeof tool.arguments?.url === "string" ? tool.arguments.url : undefined);
+    const results = Array.isArray(payload?.data)
+      ? payload.data.map((r) => asRecord(r)).filter((r): r is Record<string, unknown> => Boolean(r))
+      : [];
+    const out = [...queries, ...(targetUrl ? [targetUrl] : [])];
+    for (const item of results) {
+      const url = typeof item.url === "string" ? item.url : "";
+      out.push(String(item.title ?? url));
+      if (typeof item.snippet === "string") out.push(item.snippet);
+    }
+    const rawOut = rawOutputText(tool);
+    if (results.length === 0 && rawOut) out.push(rawOut);
+    return out;
+  }
+
+  if (n.startsWith("session_")) {
+    const payload = asRecord(parseToolPayload(tool));
+    const hits = Array.isArray(payload?.hits)
+      ? payload.hits
+      : Array.isArray(payload?.results)
+        ? payload.results
+        : Array.isArray(payload?.events)
+          ? payload.events
+          : null;
+    const query =
+      typeof tool.arguments?.query === "string"
+        ? tool.arguments.query
+        : typeof tool.arguments?.title_query === "string"
+          ? tool.arguments.title_query
+          : undefined;
+    const out: string[] = query ? [query] : [];
+    if (hits && hits.length > 0) {
+      for (const h of hits.slice(0, 20).map((x) => asRecord(x)).filter((x): x is Record<string, unknown> => Boolean(x))) {
+        const snippet = h.snippet ?? h.text ?? h.summary;
+        if (typeof snippet === "string") out.push(snippet);
+      }
+    } else {
+      out.push(rawOutputText(tool) || "No matches returned");
+    }
+    return out;
+  }
+
+  if (n.startsWith("worktree_")) {
+    const payload = asRecord(parseToolPayload(tool));
+    const worktrees = Array.isArray(payload?.worktrees) ? payload.worktrees : null;
+    if (worktrees && worktrees.length > 0) {
+      return worktrees
+        .map((w) => asRecord(w))
+        .filter((w): w is Record<string, unknown> => Boolean(w))
+        .map((w) => String(w.path ?? ""));
+    }
+    const rawOut = rawOutputText(tool);
+    return rawOut ? [rawOut] : [];
+  }
+
+  if (n.startsWith("peer_")) {
+    const payload = asRecord(parseToolPayload(tool));
+    const peers = Array.isArray(payload?.peers)
+      ? payload.peers
+      : Array.isArray(payload?.data)
+        ? payload.data
+        : null;
+    if (peers && peers.length > 0) {
+      const out: string[] = [];
+      for (const p of peers.map((x) => asRecord(x)).filter((x): x is Record<string, unknown> => Boolean(x))) {
+        out.push(String(p.name ?? p.session_id ?? "peer"));
+        out.push(String(p.cwd ?? ""));
+      }
+      return out;
+    }
+    return [rawOutputText(tool) || "No active peers"];
+  }
+
+  if (n.startsWith("schedule_")) {
+    const payload = asRecord(parseToolPayload(tool));
+    const tasks = Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.tasks)
+        ? payload.tasks
+        : null;
+    const single =
+      asRecord(payload?.task) ??
+      (typeof payload?.title === "string" || typeof tool.arguments?.title === "string"
+        ? { ...tool.arguments, ...payload }
+        : null);
+    const out: string[] = [];
+    if (single) out.push(String(single.title ?? "Scheduled job"));
+    if (tasks && tasks.length > 0) {
+      for (const t of tasks.map((x) => asRecord(x)).filter((x): x is Record<string, unknown> => Boolean(x))) {
+        out.push(String(t.title ?? t.id ?? "task"));
+      }
+    }
+    const rawOut = rawOutputText(tool);
+    if (!single && (!tasks || tasks.length === 0) && rawOut) out.push(rawOut);
+    return out;
+  }
+
+  if (n === "read_spill") {
+    const handle = typeof tool.arguments?.handle === "string" ? tool.arguments.handle : undefined;
+    const out = rawOutputText(tool);
+    if (!handle && !out) return null;
+    return [handle || "spill", ...(out ? [out] : [])];
+  }
+
+  return null;
 }

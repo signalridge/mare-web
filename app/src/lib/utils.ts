@@ -2,7 +2,7 @@ import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { stripBidiControls } from "@mare-web/node-renderer";
 import type { CommandInfo } from "../rpc/types";
-export { applyUnifiedPatch, countDiffLines } from "@mare-web/node-renderer";
+export { applyUnifiedPatch, countDiffLines, getDiffLineTexts } from "@mare-web/node-renderer";
 
 /** Merge conditional Tailwind class names following the shadcn/solid convention. */
 export function cn(...inputs: ClassValue[]): string {

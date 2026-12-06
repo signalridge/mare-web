@@ -3,6 +3,7 @@ import {
   applyUnifiedPatch,
   countDiffLines,
   formatWorkspaceRelativePath,
+  getDiffLineTexts,
   splitMultiFileDiff,
 } from "../lib/utils";
 import type { TimelineEntry, ToolCallView } from "../state/timeline";
@@ -11,6 +12,7 @@ import {
   AskUserQuestionView,
   CodemodeToolView,
   FileToolView,
+  getRichToolHighlightTexts,
   GoalToolView,
   MermaidToolView,
   parseToolDetailsRecord,
@@ -752,4 +754,57 @@ export function summarizeFileChangeTotals(
     dels += item.dels;
   }
   return { adds, dels };
+}
+
+export const TOOL_OUTPUT_PREVIEW_CHARS = 16_000;
+
+export function formatToolArgumentsText(tool: ToolCallView): string {
+  if (!tool.arguments || Object.keys(tool.arguments).length === 0) return "";
+  return typeof tool.arguments.command === "string"
+    ? tool.arguments.command
+    : JSON.stringify(tool.arguments, null, 2);
+}
+
+export function formatToolExtraDetails(tool: ToolCallView, diff: DiffViewProps | null): string {
+  const d = tool.details;
+  if (!d || typeof d !== "object") return "";
+  const entries = Object.entries(d).filter(
+    ([k]) => !(diff && (k === "diff" || k === "old" || k === "new")),
+  );
+  if (entries.length === 0) return "";
+  return JSON.stringify(Object.fromEntries(entries), null, 2);
+}
+
+/**
+ * Collect the exact text segments rendered with `<mark class="search-highlight">`
+ * when `ToolCard` auto-expands for a transcript search match.
+ */
+export function getToolRenderedHighlightTexts(
+  tool: ToolCallView,
+  workspaceCwd?: string,
+): string[] {
+  const presenter = resolveToolPresenter(tool.name);
+  const out: string[] = [presenter.summarize(tool, workspaceCwd)];
+  const diff = presenter.extractDiff?.(tool) ?? null;
+
+  if (presenter.renderBody) {
+    const bodyDiff = tool.name === "write" ? extractStoredDiff(tool) : diff;
+    const richTexts = getRichToolHighlightTexts(tool, bodyDiff, workspaceCwd);
+    if (richTexts !== null) {
+      out.push(...richTexts);
+      return out;
+    }
+  }
+
+  const argsText = formatToolArgumentsText(tool);
+  if (argsText) out.push(argsText);
+  if (diff) {
+    out.push(diff.path ?? "diff");
+    out.push(...getDiffLineTexts(diff));
+  }
+  const rawBody = tool.resultText ?? tool.output ?? "";
+  if (rawBody) out.push(rawBody.slice(0, TOOL_OUTPUT_PREVIEW_CHARS));
+  const extraDetails = formatToolExtraDetails(tool, diff);
+  if (extraDetails) out.push(extraDetails);
+  return out;
 }

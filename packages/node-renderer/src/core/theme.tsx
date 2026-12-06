@@ -196,8 +196,8 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
   const rawCodeBgHex = isSafeCssColor(theme.styles?.MareCodeBlock?.bg);
   const rawCodeBgLum = hexLuminance(rawCodeBgHex);
   const worstCaseSurfaceLum = isLight
-    ? Math.min(0.8, rawCodeBgLum ?? 0.9)
-    : Math.max(0.025, rawCodeBgLum ?? 0.015);
+    ? Math.min(0.68, rawCodeBgLum ?? 0.85)
+    : Math.max(0.075, (rawCodeBgLum ?? 0.015) + 0.06);
   const styleOklch = (name: string, channel: "fg" | "bg", minContrast = 0): string | undefined => {
     const raw = isSafeCssColor(theme.styles?.[name]?.[channel]);
     if (!raw) return undefined;
@@ -205,14 +205,14 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
     return hexToOklch(adjusted);
   };
   const accentOk =
-    styleOklch("MareAccent", "fg") ??
-    styleOklch("MareTitle", "fg") ??
-    (isLight ? "oklch(0.49 0.16 212)" : "oklch(0.74 0.145 205)");
+    styleOklch("MareAccent", "fg", 4.8) ??
+    styleOklch("MareTitle", "fg", 4.8) ??
+    (isLight ? "oklch(0.45 0.16 212)" : "oklch(0.74 0.145 205)");
   const codeBgOk =
     styleOklch("MareCodeBlock", "bg") ??
     (isLight ? "oklch(0.958 0.006 250)" : "oklch(0.145 0.014 252)");
   const fgOk =
-    styleOklch("MareText", "fg") ??
+    styleOklch("MareText", "fg", 5.5) ??
     (isLight ? "oklch(0.21 0.018 252)" : "oklch(0.92 0.012 248)");
   const bgApp = isLight
     ? `color-mix(in oklch, ${codeBgOk} 28%, oklch(0.985 0.003 250))`
@@ -229,10 +229,10 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
 
   const mutedOk =
     styleOklch("MareMuted", "fg", 4.8) ??
-    `color-mix(in oklch, ${fgOk} 82%, ${bgApp})`;
+    `color-mix(in oklch, ${fgOk} 90%, ${bgApp})`;
   const dimOk =
-    styleOklch("MareDim", "fg", 4.7) ??
-    `color-mix(in oklch, ${fgOk} 74%, ${bgApp})`;
+    styleOklch("MareDim", "fg", 4.8) ??
+    `color-mix(in oklch, ${fgOk} 82%, ${bgApp})`;
   const borderSeedOk =
     styleOklch("MareBorder", "fg") ??
     `color-mix(in oklch, ${fgOk} 26%, ${bgApp})`;
@@ -244,24 +244,24 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
     styleOklch("MareModeReadOnly", "fg") ??
     (isLight ? "oklch(0.99 0.002 250)" : "oklch(0.15 0.02 220)");
   const successOk =
-    styleOklch("MareSuccess", "fg") ??
-    (isLight ? "oklch(0.47 0.14 156)" : "oklch(0.78 0.135 156)");
+    styleOklch("MareSuccess", "fg", 4.8) ??
+    (isLight ? "oklch(0.44 0.14 156)" : "oklch(0.78 0.135 156)");
   const warningOk =
-    styleOklch("MareWarning", "fg") ??
-    (isLight ? "oklch(0.56 0.15 72)" : "oklch(0.83 0.13 78)");
+    styleOklch("MareWarning", "fg", 4.8) ??
+    (isLight ? "oklch(0.48 0.14 70)" : "oklch(0.83 0.13 78)");
   const dangerOk =
-    styleOklch("MareError", "fg") ??
-    (isLight ? "oklch(0.52 0.19 18)" : "oklch(0.71 0.175 18)");
+    styleOklch("MareError", "fg", 4.8) ??
+    (isLight ? "oklch(0.48 0.19 18)" : "oklch(0.71 0.175 18)");
   const infoOk =
-    styleOklch("MareInfo", "fg") ??
-    styleOklch("MareLink", "fg") ??
-    (isLight ? "oklch(0.50 0.14 232)" : "oklch(0.76 0.115 225)");
+    styleOklch("MareInfo", "fg", 4.8) ??
+    styleOklch("MareLink", "fg", 4.8) ??
+    (isLight ? "oklch(0.45 0.14 232)" : "oklch(0.76 0.115 225)");
   const diffAddBgOk =
     styleOklch("MareDiffAdd", "bg") ?? `color-mix(in oklch, ${successOk} 15%, transparent)`;
-  const diffAddFgOk = styleOklch("MareDiffAddText", "fg") ?? successOk;
+  const diffAddFgOk = styleOklch("MareDiffAddText", "fg", 4.8) ?? successOk;
   const diffDelBgOk =
     styleOklch("MareDiffDelete", "bg") ?? `color-mix(in oklch, ${dangerOk} 15%, transparent)`;
-  const diffDelFgOk = styleOklch("MareDiffDeleteText", "fg") ?? dangerOk;
+  const diffDelFgOk = styleOklch("MareDiffDeleteText", "fg", 4.8) ?? dangerOk;
 
   const appTokens = [
     `  --bg-app: ${bgApp};`,

@@ -17,11 +17,15 @@ import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer"
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
-import { getToolPath, resolveToolPresenter } from "./tool-registry";
+import {
+  formatToolArgumentsText,
+  formatToolExtraDetails,
+  getToolPath,
+  resolveToolPresenter,
+  TOOL_OUTPUT_PREVIEW_CHARS,
+} from "./tool-registry";
 import { Button } from "./ui/button";
 import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
-
-const OUTPUT_PREVIEW_CHARS = 16_000;
 
 function ToolTypeIcon(props: { name: string }) {
   const n = props.name;
@@ -120,29 +124,22 @@ export function ToolCard(props: {
 
   const rawBodyText = createMemo(() => (open() ? (props.tool.resultText ?? props.tool.output ?? "") : ""));
   const isTruncatedOutput = createMemo(
-    () => open() && !showFullOutput() && rawBodyText().length > OUTPUT_PREVIEW_CHARS,
+    () => open() && !showFullOutput() && rawBodyText().length > TOOL_OUTPUT_PREVIEW_CHARS,
   );
   const bodyText = createMemo(() =>
     !open()
       ? ""
       : isTruncatedOutput()
-        ? rawBodyText().slice(0, OUTPUT_PREVIEW_CHARS)
+        ? rawBodyText().slice(0, TOOL_OUTPUT_PREVIEW_CHARS)
         : rawBodyText(),
   );
-  const extraDetails = createMemo(() => {
-    if (!open()) return "";
-    const d = props.tool.details;
-    if (!d || typeof d !== "object") return "";
-    const diff = diffProps();
-    const entries = Object.entries(d).filter(
-      ([k]) => !(diff && (k === "diff" || k === "old" || k === "new")),
-    );
-    if (entries.length === 0) return "";
-    return JSON.stringify(Object.fromEntries(entries), null, 2);
-  });
-  const hasArguments = createMemo(
-    () => open() && Boolean(props.tool.arguments && Object.keys(props.tool.arguments).length > 0),
+  const extraDetails = createMemo(() =>
+    open() ? formatToolExtraDetails(props.tool, diffProps()) : "",
   );
+  const argumentsText = createMemo(() =>
+    open() ? formatToolArgumentsText(props.tool) : "",
+  );
+  const hasArguments = createMemo(() => Boolean(argumentsText()));
   const hasAnyBody = createMemo(
     () =>
       open() &&
@@ -211,13 +208,7 @@ export function ToolCard(props: {
                   <div class="tool-section">
                     <div class="tool-section-label">Arguments</div>
                     <pre class="tool-pre">
-                      <BidiLabel
-                        text={
-                          typeof props.tool.arguments?.command === "string"
-                            ? props.tool.arguments.command
-                            : JSON.stringify(props.tool.arguments, null, 2)
-                        }
-                      />
+                      <BidiLabel text={argumentsText()} />
                     </pre>
                   </div>
                 </Show>

@@ -10,25 +10,6 @@ function assert(cond: unknown, msg: string): asserts cond {
   }
 }
 
-function srgbToLinear(c255: number): number {
-  const c = c255 / 255;
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-
-function relativeLuminance(rgb: [number, number, number]): number {
-  return (
-    0.2126 * srgbToLinear(rgb[0]) +
-    0.7152 * srgbToLinear(rgb[1]) +
-    0.0722 * srgbToLinear(rgb[2])
-  );
-}
-
-function wcagRatio(fg: [number, number, number], bg: [number, number, number]): number {
-  const l1 = relativeLuminance(fg);
-  const l2 = relativeLuminance(bg);
-  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-}
-
 async function waitForConnected(page: Page) {
   await page.waitForSelector('[data-component="mare-app"]');
   await page.waitForFunction(
@@ -92,6 +73,22 @@ const w3PluginScript = `return {
       run = function()
       end,
     })
+    ctx.commands:register("w3-burst6", {
+      description = "Emit 6 sequential info toasts for FIFO testing",
+      run = function()
+        for i = 1, 6 do
+          mare.ui.notify("burst toast " .. tostring(i), "info")
+        end
+      end,
+    })
+    ctx.commands:register("w3-burst8", {
+      description = "Emit 8 sequential info toasts for FIFO testing",
+      run = function()
+        for i = 1, 8 do
+          mare.ui.notify("fifo8 toast " .. tostring(i), "info")
+        end
+      end,
+    })
   end,
 }
 `;
@@ -131,7 +128,14 @@ const fauxScript = [
       {
         name: "todo_write",
         arguments: {
-          todos: [{ content: LONG_UNBROKEN_TODO, status: "in_progress" }],
+          explanation: "Executing W3 verification checklist across inspector and timeline views.",
+          todos: [
+            { content: LONG_UNBROKEN_TODO, status: "in_progress" },
+            { content: "Verify inspector panel iframe height", status: "completed" },
+            { content: "Audit WCAG AA contrast across Studio and TUI", status: "pending" },
+            { content: "Validate collapsed diff match counter", status: "pending" },
+            { content: "Confirm FIFO toast overflow queue ordering", status: "pending" },
+          ],
         },
       },
       {
@@ -157,33 +161,192 @@ const fauxScript = [
     ].join("\n"),
   },
   {
-    text: "Turn 2 conversation message after tree/archive readiness.",
+    text: "Reading and editing demo.txt with repeated search needle...",
+    tool_calls: [
+      {
+        name: "read",
+        arguments: {
+          path: "demo.txt",
+        },
+      },
+      {
+        name: "edit",
+        arguments: {
+          path: "demo.txt",
+          old_string: "before line",
+          new_string: "first editUniqueNeedle and second editUniqueNeedle",
+        },
+      },
+    ],
+  },
+  {
+    text: "Turn 2 conversation message after editing demo.txt.",
   },
 ];
 
-async function sampleComputedRgba(page: Page, selector: string, prop: "color" | "backgroundColor"): Promise<[number, number, number] | null> {
-  return page.evaluate(
-    ({ sel, p }) => {
-      const el = document.querySelector(sel) as HTMLElement | null;
-      if (!el) return null;
-      const val = getComputedStyle(el)[p];
-      const m = /rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/.exec(val);
-      if (!m) return null;
-      return [Number(m[1]), Number(m[2]), Number(m[3])] as [number, number, number];
-    },
-    { sel: selector, p: prop },
+async function scanWcagContrast(page: Page, contextLabel: string): Promise<void> {
+  await page.waitForTimeout(350);
+  const failures = await page.evaluate(() => {
+    const colorCanvas = document.createElement("canvas");
+    colorCanvas.width = 1;
+    colorCanvas.height = 1;
+    const colorCtx = colorCanvas.getContext("2d", { willReadFrequently: true });
+    const parseCssColor = (raw: string): [number, number, number, number] | null => {
+      if (!raw || raw === "transparent" || raw === "rgba(0, 0, 0, 0)") return null;
+      const mRgb = /rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d+(?:\.\d+)?))?\s*\)/.exec(raw);
+      if (mRgb) {
+        return [Number(mRgb[1]), Number(mRgb[2]), Number(mRgb[3]), mRgb[4] !== undefined ? Number(mRgb[4]) : 1];
+      }
+      const mSrgb = /color\(srgb\s+([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)(?:\s*\/\s*([\d.-]+))?\)/.exec(raw);
+      if (mSrgb) {
+        const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+        return [clamp(Number(mSrgb[1])), clamp(Number(mSrgb[2])), clamp(Number(mSrgb[3])), mSrgb[4] !== undefined ? Number(mSrgb[4]) : 1];
+      }
+      const mOklch = /oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+([\d.]+)(?:deg)?(?:\s*\/\s*([\d.]+%?))?\s*\)/.exec(raw);
+      if (mOklch) {
+        const L = mOklch[1]!.endsWith("%") ? parseFloat(mOklch[1]!) / 100 : parseFloat(mOklch[1]!);
+        const C = parseFloat(mOklch[2]!);
+        const hDeg = parseFloat(mOklch[3]!);
+        const aRaw = mOklch[4];
+        const alpha = !aRaw ? 1 : aRaw.endsWith("%") ? parseFloat(aRaw) / 100 : parseFloat(aRaw);
+        const h = (hDeg * Math.PI) / 180;
+        const a = C * Math.cos(h);
+        const b = C * Math.sin(h);
+        const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+        const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+        const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+        const l = l_ * l_ * l_;
+        const m = m_ * m_ * m_;
+        const s = s_ * s_ * s_;
+        const to255 = (lin: number) => {
+          const cl = Math.max(0, Math.min(1, lin));
+          const srgb = cl <= 0.0031308 ? 12.92 * cl : 1.055 * Math.pow(cl, 1 / 2.4) - 0.055;
+          return Math.round(srgb * 255);
+        };
+        return [
+          to255(+4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+          to255(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+          to255(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
+          alpha,
+        ];
+      }
+      if (colorCtx) {
+        colorCtx.clearRect(0, 0, 1, 1);
+        colorCtx.fillStyle = "#000000";
+        colorCtx.fillStyle = raw;
+        colorCtx.fillRect(0, 0, 1, 1);
+        const d = colorCtx.getImageData(0, 0, 1, 1).data;
+        const alpha = (d[3] ?? 0) / 255;
+        if (alpha <= 0.01) return null;
+        return [
+          Math.min(255, Math.round((d[0] ?? 0) / alpha)),
+          Math.min(255, Math.round((d[1] ?? 0) / alpha)),
+          Math.min(255, Math.round((d[2] ?? 0) / alpha)),
+          alpha,
+        ];
+      }
+      return null;
+    };
+
+    const srgbLin = (c: number) => {
+      const n = c / 255;
+      return n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+    };
+    const lum = (rgb: [number, number, number]) =>
+      0.2126 * srgbLin(rgb[0]) + 0.7152 * srgbLin(rgb[1]) + 0.0722 * srgbLin(rgb[2]);
+    const ratio = (fg: [number, number, number], bg: [number, number, number]) => {
+      const l1 = lum(fg);
+      const l2 = lum(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const compositeOver = (fg: [number, number, number, number], bg: [number, number, number]): [number, number, number] => {
+      const a = fg[3];
+      return [
+        Math.round(fg[0] * a + bg[0] * (1 - a)),
+        Math.round(fg[1] * a + bg[1] * (1 - a)),
+        Math.round(fg[2] * a + bg[2] * (1 - a)),
+      ];
+    };
+
+    const isLight = document.documentElement.dataset.mareAppearance === "light";
+    const baseBgParsed = parseCssColor(getComputedStyle(document.body).backgroundColor);
+    const rootBase: [number, number, number] =
+      baseBgParsed && baseBgParsed[3] > 0.9
+        ? [baseBgParsed[0], baseBgParsed[1], baseBgParsed[2]]
+        : isLight
+          ? [255, 255, 255]
+          : [11, 11, 13];
+
+    const resolveBg = (el: HTMLElement): [number, number, number] => {
+      const layers: Array<[number, number, number, number]> = [];
+      let cur: HTMLElement | null = el;
+      while (cur) {
+        const parsed = parseCssColor(getComputedStyle(cur).backgroundColor);
+        if (parsed && parsed[3] > 0.01) {
+          layers.push(parsed);
+          if (parsed[3] >= 0.99) break;
+        }
+        cur = cur.parentElement;
+      }
+      let acc = rootBase;
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        acc = compositeOver(layers[i]!, acc);
+      }
+      return acc;
+    };
+
+    const bad: Array<{ text: string; cls: string; fg: string; bg: string; ratio: number }> = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const txt = node.textContent?.trim() ?? "";
+      if (!txt) continue;
+      const el = node.parentElement;
+      if (!el) continue;
+      if (el.closest(".sr-only, [aria-hidden='true'], :disabled, [aria-disabled='true'], svg")) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.95) continue;
+      const fgParsed = parseCssColor(cs.color);
+      if (!fgParsed) continue;
+      const bg = resolveBg(el);
+      const fg = fgParsed[3] < 0.99 ? compositeOver(fgParsed, bg) : ([fgParsed[0], fgParsed[1], fgParsed[2]] as [number, number, number]);
+      const r = ratio(fg, bg);
+      if (r < 4.5) {
+        bad.push({
+          text: txt.slice(0, 48),
+          cls: `${el.tagName.toLowerCase()}.${String(el.className).replace(/\s+/g, ".")}`,
+          fg: `rgb(${fg.join(",")})`,
+          bg: `rgb(${bg.join(",")})`,
+          ratio: Number(r.toFixed(2)),
+        });
+      }
+    }
+    return bad;
+  });
+
+  assert(
+    failures.length === 0,
+    `#86 WCAG 2.1 AA contrast failures in ${contextLabel}: ${JSON.stringify(failures.slice(0, 8))}`,
   );
 }
 
 async function runRealMareW3Suite() {
   console.log("[e2e:w3] Part A: Running live mare + Chromium suite across viewports...");
+  const officialPluginsDir =
+    process.env.MARE_OFFICIAL_PLUGINS_DIR || "/mnt/riku/wt/fix-mare-plugins-wave4/plugins";
+  const todoPluginDir = join(officialPluginsDir, "todo");
+  const hasTodoPlugin = existsSync(join(todoPluginDir, "mare-plugin.toml"));
   const harness = await startMareWebHarness({
     fauxScript,
     preset: "full-access",
     extraPlugins: { "w3-e2e": w3PluginScript },
+    ...(hasTodoPlugin ? { extraPluginDirs: { todo: todoPluginDir } } : {}),
   });
   mkdirSync(join(harness.wsDir, "src/deeply/nested/workspace"), { recursive: true });
   writeFileSync(join(harness.wsDir, "attach-note.txt"), "Attachment payload for target sizing\n", "utf8");
+  writeFileSync(join(harness.wsDir, "demo.txt"), "before line\n", "utf8");
 
   const browser = await chromium.launch({ headless: true });
   try {
@@ -363,8 +526,70 @@ async function runRealMareW3Suite() {
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
     await inspToggle.click();
+
+    // #101: Real mare + real official todo plugin at 1440x900 -> >= 3 full todo cards visible without scrolling
+    if (hasTodoPlugin) {
+      await page.locator('#workbench-inspector [role="tab"]', { hasText: "Runtime" }).click();
+      const todoLauncher = page.locator('[data-panel-launcher="todo:checklist"]');
+      await todoLauncher.waitFor({ state: "visible", timeout: 5_000 });
+      await todoLauncher.click();
+      const todoIframe = page.locator(".inspector-panel-slot iframe");
+      await todoIframe.waitFor({ state: "visible", timeout: 5_000 });
+      const todoFrame = page.frameLocator(".inspector-panel-slot iframe");
+      await todoFrame.locator(".card", { hasText: "5." }).waitFor({ state: "visible", timeout: 8_000 });
+      await page.waitForTimeout(150);
+      const hostMetrics = await page.evaluate(() => {
+        const slot = document.querySelector(".inspector-panel-slot") as HTMLElement | null;
+        const iframe = document.querySelector(".inspector-panel-slot iframe") as HTMLIFrameElement | null;
+        return {
+          slotH: slot ? Math.round(slot.getBoundingClientRect().height) : 0,
+          iframeH: iframe ? Math.round(iframe.getBoundingClientRect().height) : 0,
+        };
+      });
+      const frameMetrics = await todoFrame.locator("body").evaluate(() => {
+        const vh = window.innerHeight;
+        const itemCards = Array.from(document.querySelectorAll(".card")).filter((el) =>
+          /^[1-5]\./.test((el.textContent ?? "").trim()),
+        );
+        const visibleCards = itemCards.filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.height > 0 && r.top >= 0 && r.bottom <= vh;
+        });
+        return {
+          vh,
+          totalCards: itemCards.length,
+          visibleCards: visibleCards.length,
+          rects: itemCards.map((el) => {
+            const r = el.getBoundingClientRect();
+            return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) };
+          }),
+        };
+      });
+      const todoLayout = { ...hostMetrics, ...frameMetrics };
+      assert(
+        todoLayout.slotH >= 420 &&
+          todoLayout.iframeH >= 380 &&
+          todoLayout.totalCards === 5 &&
+          todoLayout.visibleCards >= 3,
+        `#101: expected >= 3 full todo item cards visible without scrolling in real todo panel, got ${JSON.stringify(todoLayout)}`,
+      );
+      await page.locator('button[aria-label="Close inspector panel"]').click();
+      await page.locator('#workbench-inspector [role="tab"]', { hasText: "Changes" }).click();
+    }
+
     await page.locator("#workbench-inspector .inspector-close-btn").click();
     await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+
+    // Submit Turn 2 (edit demo.txt with 2 occurrences of editUniqueNeedle)
+    await textarea.fill("Edit demo.txt");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("Turn 2 conversation message after editing demo.txt.") &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
+      null,
+      { timeout: 15_000 },
+    );
 
     // #67: Ctrl+F transcript search highlights <mark class="search-highlight"> and auto-expands collapsed ToolCard / ReasoningBlock
     await textarea.focus();
@@ -377,7 +602,220 @@ async function runRealMareW3Suite() {
       () => Array.from(document.querySelectorAll('.collapsible-trigger[aria-expanded="true"]')).length,
     );
     assert(autoExpandedCount >= 1, "#67: matching collapsed block did not auto-expand during transcript search");
+
+    // #67 multi-hit collapsed edit tool: 2 diff hits -> "1 of 2", 2 <mark> nodes, Next -> "2 of 2"
+    await searchInput.fill("editUniqueNeedle");
+    try {
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() === "1 of 2" &&
+          document.querySelectorAll("mark.search-highlight").length === 2,
+        null,
+        { timeout: 5_000 },
+      );
+    } catch {
+      const diag = await page.evaluate(() => ({
+        count: document.querySelector('[data-component="search-match-count"]')?.textContent?.trim(),
+        marks: Array.from(document.querySelectorAll("mark.search-highlight")).map((m) => m.textContent),
+        timelineText: document.querySelector("#main-timeline")?.textContent?.slice(-800),
+      }));
+      throw new Error(`#67 editUniqueNeedle mismatch: ${JSON.stringify(diag)}`);
+    }
+    const firstMarkActive = await page.evaluate(() => {
+      const marks = Array.from(document.querySelectorAll("mark.search-highlight"));
+      return marks.length === 2 && marks[0]!.classList.contains("search-highlight-current");
+    });
+    assert(firstMarkActive, "#67: expected first <mark> of 2 edit diff matches to carry search-highlight-current");
+    await page.locator('button[aria-label="Next match"]').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() === "2 of 2",
+      null,
+      { timeout: 3_000 },
+    );
+    const secondMarkActive = await page.evaluate(() => {
+      const marks = Array.from(document.querySelectorAll("mark.search-highlight"));
+      return marks.length === 2 && marks[1]!.classList.contains("search-highlight-current");
+    });
+    assert(secondMarkActive, "#67: clicking Next did not advance search-highlight-current to 2nd mark");
     await page.keyboard.press("Escape");
+
+    // #88 & #72: FIFO toast bursts (6 & 8 toasts) + /theme nonexistent_xyz single upgraded error toast
+    const clearAllToasts = async () => {
+      while ((await page.locator(".toast-item .toast-dismiss").count()) > 0) {
+        await page.locator(".toast-item .toast-dismiss").first().click();
+        await page.waitForTimeout(30);
+      }
+    };
+    await clearAllToasts();
+
+    await textarea.fill("/w3-burst6");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: 5_000 });
+    const burst6Texts = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".toast-item .toast-text")).map((el) => el.textContent?.trim()),
+    );
+    assert(
+      JSON.stringify(burst6Texts) === JSON.stringify([
+        "burst toast 1",
+        "burst toast 2",
+        "burst toast 3",
+        "burst toast 4",
+        "burst toast 5",
+      ]),
+      `#88: burst6 must keep 1..5 visible without evicting #1, got ${JSON.stringify(burst6Texts)}`,
+    );
+    await page.locator(".toast-item .toast-dismiss").first().click();
+    await page.waitForTimeout(60);
+    const burst6After = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".toast-item .toast-text")).map((el) => el.textContent?.trim()),
+    );
+    assert(
+      JSON.stringify(burst6After) === JSON.stringify([
+        "burst toast 2",
+        "burst toast 3",
+        "burst toast 4",
+        "burst toast 5",
+        "burst toast 6",
+      ]),
+      `#88: burst6 after dismiss must dequeue #6 at bottom, got ${JSON.stringify(burst6After)}`,
+    );
+    await clearAllToasts();
+
+    await textarea.fill("/w3-burst8");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: 5_000 });
+    const revealed8: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await page.locator(".toast-item .toast-dismiss").first().click();
+      await page.waitForTimeout(50);
+      const lastTxt = await page.evaluate(() => {
+        const items = document.querySelectorAll(".toast-item .toast-text");
+        return items[items.length - 1]?.textContent?.trim() ?? "";
+      });
+      revealed8.push(lastTxt);
+    }
+    assert(
+      JSON.stringify(revealed8) === JSON.stringify(["fifo8 toast 6", "fifo8 toast 7", "fifo8 toast 8"]),
+      `#88: burst8 FIFO dequeue order failed, got ${JSON.stringify(revealed8)}`,
+    );
+    await clearAllToasts();
+
+    await textarea.fill("/theme nonexistent_xyz");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(
+      () => document.querySelectorAll(".toast-item.error").length >= 1,
+      null,
+      { timeout: 5_000 },
+    );
+    await page.waitForTimeout(150);
+    const themeErrToasts = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".toast-item")).map((el) => ({
+        cls: el.className,
+        text: el.querySelector(".toast-text")?.textContent?.trim() ?? el.textContent?.trim(),
+      })),
+    );
+    const matchingThemeToasts = themeErrToasts.filter((t) => t.text?.includes("nonexistent_xyz"));
+    assert(
+      matchingThemeToasts.length === 1 && matchingThemeToasts[0]!.cls.includes("error"),
+      `#72: /theme nonexistent_xyz must upgrade warning->error into 1 error toast, got ${JSON.stringify(themeErrToasts)}`,
+    );
+    await clearAllToasts();
+
+    // #74 & #86: Comprehensive WCAG 2.1 AA contrast audit across Studio Dark, Studio Light, TUI Dark, and TUI Light
+    const toggleAppBtn = page.locator('button[title="Toggle appearance"]');
+    await toggleAppBtn.waitFor({ state: "visible", timeout: 5_000 });
+
+    const auditAllViewsInTheme = async (themeLabel: string) => {
+      // Workbench (with Inspector Runtime open if todo plugin present so .panel-pill-info is scanned)
+      if (hasTodoPlugin) {
+        await inspToggle.click();
+        await page.locator('#workbench-inspector [role="tab"]', { hasText: "Runtime" }).click();
+        await page.waitForTimeout(100);
+      }
+      await scanWcagContrast(page, `${themeLabel} / Workbench`);
+      if (hasTodoPlugin) {
+        await page.locator("#workbench-inspector .inspector-close-btn").click();
+        await page.waitForFunction(
+          () => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"),
+          null,
+          { timeout: 3_000 },
+        );
+      }
+
+      // Command Palette
+      await page.keyboard.press("Control+k");
+      await page.locator('[data-component="command-palette"]').waitFor({ state: "visible", timeout: 5_000 });
+      await scanWcagContrast(page, `${themeLabel} / Command Palette`);
+      await page.keyboard.press("Escape");
+      await page.locator('[data-component="command-palette"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+      // Model Picker
+      await page.locator('button[title="Select model and reasoning effort"]').click();
+      await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: 5_000 });
+      await scanWcagContrast(page, `${themeLabel} / Model Picker`);
+      await page.keyboard.press("Escape");
+      await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+      // Plugins & Settings
+      await page.locator("#sessions-sidebar button", { hasText: "Plugins" }).click();
+      await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+      await scanWcagContrast(page, `${themeLabel} / Plugins`);
+
+      await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
+      await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+      await scanWcagContrast(page, `${themeLabel} / Settings`);
+
+      await page.locator('button[aria-label="Back to thread"]').click();
+      await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
+    };
+
+    const switchShellThemeViaPalette = async (target: "TUI" | "Studio") => {
+      await page.keyboard.press("Control+k");
+      const pal = page.locator('[data-component="command-palette"] input');
+      await pal.waitFor({ state: "visible", timeout: 5_000 });
+      await pal.fill(`Switch web shell to ${target} theme`);
+      await page.waitForTimeout(80);
+      await pal.press("Enter");
+      await page.waitForFunction(
+        (expected) => document.documentElement.dataset.mareShellTheme === expected,
+        target.toLowerCase(),
+        { timeout: 3_000 },
+      );
+    };
+
+    // 1. Studio Dark
+    if ((await page.evaluate(() => document.documentElement.dataset.mareAppearance)) !== "dark") {
+      await toggleAppBtn.click();
+      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: 3_000 });
+    }
+    await auditAllViewsInTheme("Studio Dark");
+
+    // 2. Studio Light + reload persistence (#74)
+    await toggleAppBtn.click();
+    await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: 3_000 });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForConnected(page);
+    const appLightAfterReload = await page.evaluate(() => document.documentElement.dataset.mareAppearance);
+    assert(appLightAfterReload === "light", `#74: light mode did not persist after reload: ${appLightAfterReload}`);
+    await auditAllViewsInTheme("Studio Light");
+
+    // 3. TUI Dark
+    await switchShellThemeViaPalette("TUI");
+    if ((await page.evaluate(() => document.documentElement.dataset.mareAppearance)) !== "dark") {
+      await toggleAppBtn.click();
+      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: 3_000 });
+    }
+    await auditAllViewsInTheme("TUI Dark");
+
+    // 4. TUI Light
+    if ((await page.evaluate(() => document.documentElement.dataset.mareAppearance)) !== "light") {
+      await toggleAppBtn.click();
+      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: 3_000 });
+    }
+    await auditAllViewsInTheme("TUI Light");
+
+    // Restore Studio theme for remaining checks
+    await switchShellThemeViaPalette("Studio");
 
     // #56: Responsive 768x800 & 1024x844 mutual exclusion keeps center comfortably wide
     for (const vp of [{ width: 768, height: 800 }, { width: 1024, height: 844 }]) {
@@ -532,28 +970,6 @@ async function runRealMareW3Suite() {
       () => Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent ?? "").find((t) => t.includes("Archived")) ?? "",
     );
     assert(!archiveToast.includes(".jsonl") && !archiveToast.includes("Ctrl+A"), `#94: raw .jsonl/Ctrl+A leaked in /archive toast: ${archiveToast}`);
-
-    // #74 & #86: WCAG AA contrast check in Dark mode -> toggle Light -> persist across reload -> contrast in Light mode
-    const toggleAppBtn = page.locator('button[title="Toggle appearance"]');
-    await toggleAppBtn.waitFor({ state: "visible", timeout: 5_000 });
-    if ((await page.evaluate(() => document.documentElement.dataset.mareAppearance)) !== "dark") {
-      await toggleAppBtn.click();
-      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: 3_000 });
-    }
-    const darkDimRgb = await sampleComputedRgba(page, ".status-trigger-btn", "color");
-    const darkBgRgb = await sampleComputedRgba(page, "body", "backgroundColor");
-    assert(darkDimRgb && darkBgRgb && wcagRatio(darkDimRgb, darkBgRgb) >= 4.5, `#86: dark secondary contrast failed: ${darkDimRgb} vs ${darkBgRgb}`);
-
-    await toggleAppBtn.click();
-    await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: 3_000 });
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await waitForConnected(page);
-    const appLightAfterReload = await page.evaluate(() => document.documentElement.dataset.mareAppearance);
-    assert(appLightAfterReload === "light", `#74: light mode did not persist after reload: ${appLightAfterReload}`);
-
-    const lightDimRgb = await sampleComputedRgba(page, ".status-trigger-btn", "color");
-    const lightBgRgb = await sampleComputedRgba(page, "body", "backgroundColor");
-    assert(lightDimRgb && lightBgRgb && wcagRatio(lightDimRgb, lightBgRgb) >= 4.5, `#86: light secondary contrast failed: ${lightDimRgb} vs ${lightBgRgb}`);
 
     // #75 & #76: URL hash routing & unsaved Settings dialog
     await page.locator("#sessions-sidebar button", { hasText: "Plugins" }).click();

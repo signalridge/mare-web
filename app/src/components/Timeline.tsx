@@ -42,8 +42,8 @@ import { MareLogoMark } from "./MareLogoMark";
 import { Markdown } from "./Markdown";
 import {
   aggregateEntryFileChanges,
+  getToolRenderedHighlightTexts,
   parseToolDetailsRecord,
-  resolveToolPresenter,
 } from "./tool-registry";
 import { ToolCard, toolMatchesSearchQuery } from "./ToolCard";
 import { Button } from "./ui/button";
@@ -240,15 +240,12 @@ function countSubstringOccurrences(haystack: string, lowerQuery: string): number
 
 function countToolMatches(tool: ToolCallView, q: string, workspaceCwd?: string): number {
   const lower = q.toLowerCase();
-  const summary = resolveToolPresenter(tool.name).summarize(tool, workspaceCwd);
-  let count =
-    countSubstringOccurrences(summary, lower) +
-    countSubstringOccurrences(tool.resultText ?? tool.output ?? "", lower);
+  let count = 0;
+  for (const text of getToolRenderedHighlightTexts(tool, workspaceCwd)) {
+    count += countSubstringOccurrences(text, lower);
+  }
   if (count === 0 && toolMatchesSearchQuery(tool, q, workspaceCwd)) {
     count = 1;
-  } else {
-    const argHits = countSubstringOccurrences(tool.argumentsText, lower);
-    if (argHits > 0 && count === 0) count = argHits;
   }
   return count;
 }

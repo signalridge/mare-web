@@ -10,6 +10,7 @@ import {
   countDiffLines,
   DiffView,
   formatDurationMs,
+  getDiffLineTexts,
   hexToOklch,
   Markdown,
   MareThemeProvider,
@@ -786,5 +787,37 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     await Bun.sleep(10);
     expect(diffRoot.querySelector(".diff-header-path")?.getAttribute("title")).toBe("very/deep/nested/file.ts");
     expect(diffRoot.querySelector(".diff-header-meta")?.textContent).toContain("+1");
+
+    // #67: getDiffLineTexts extracts exact rendered DiffView line texts
+    expect(
+      getDiffLineTexts({
+        path: "demo.txt",
+        oldText: "old line",
+        newText: "editUniqueNeedle and editUniqueNeedle",
+      }),
+    ).toContain("editUniqueNeedle and editUniqueNeedle");
+
+    // #86: buildThemeStylesheet clamps low-contrast semantic tokens in both dark & light themes
+    const darkHoverSafeCss = buildThemeStylesheet({
+      appearance: "dark",
+      revision: 3,
+      styles: {
+        MareCodeBlock: { bg: "#1a1b26" },
+        MareDim: { fg: "#6b7089" },
+        MareWarning: { fg: "#7a5c22" },
+      },
+    });
+    expect(darkHoverSafeCss).not.toContain("--mare-MareDim-fg: #6b7089;\n  --text-dim: oklch(0.55");
+    expect(darkHoverSafeCss).toContain("--text-dim:");
+    const lightSemanticSafeCss = buildThemeStylesheet({
+      appearance: "light",
+      revision: 4,
+      styles: {
+        MareCodeBlock: { bg: "#ffffff" },
+        MareWarning: { fg: "#d97706" },
+        MareInfo: { fg: "#3b82f6" },
+      },
+    });
+    expect(lightSemanticSafeCss).not.toContain("--warning: oklch(0.68");
   });
 });

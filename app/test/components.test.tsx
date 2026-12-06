@@ -8933,4 +8933,98 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       sessionStorage.clear();
     }
   });
+
+  test("#67: collapsed edit tool with 2 diff hits reports '1 of 2', auto-expands to 2 search marks, and Next moves to '2 of 2'", async () => {
+    const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+    const OrigRO = globalThis.ResizeObserver;
+    (globalThis as any).ResizeObserver = class MockResizeObserver {
+      private rec: { cb: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: new Set() };
+        observers.push(this.rec);
+      }
+      observe(el: Element) {
+        this.rec.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.rec.targets.delete(el);
+      }
+      disconnect() {}
+    };
+
+    try {
+      const entries: TimelineEntry[] = [
+        {
+          kind: "assistant",
+          id: "a-edit-search",
+          entryId: "e-edit-search",
+          streaming: false,
+          blocks: [
+            {
+              type: "tool_call",
+              id: "tc-edit-1",
+              name: "edit",
+              status: "completed",
+              arguments: {
+                path: "/repo/demo.txt",
+                old_string: "before line",
+                new_string: "first editUniqueNeedle and second editUniqueNeedle",
+              },
+              argumentsText: JSON.stringify({
+                path: "/repo/demo.txt",
+                old_string: "before line",
+                new_string: "first editUniqueNeedle and second editUniqueNeedle",
+              }),
+              output: "Edited demo.txt",
+              resultText: "Edited demo.txt",
+            },
+          ],
+        },
+      ];
+
+      const root = mount(() => (
+        <Timeline
+          searchOpen={true}
+          workspaceCwd="/repo"
+          entries={entries}
+        />
+      ));
+      const scrollEl = root.querySelector(".timeline-scroll") as HTMLElement;
+      Object.defineProperty(scrollEl, "clientWidth", { value: 800, configurable: true });
+      Object.defineProperty(scrollEl, "clientHeight", { value: 600, configurable: true });
+      for (const obs of observers) {
+        if (obs.targets.has(scrollEl)) {
+          obs.cb([{ target: scrollEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+      await Bun.sleep(20);
+
+      // Initially collapsed before query
+      const trigger = root.querySelector(".collapsible-trigger") as HTMLButtonElement;
+      expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+
+      const searchInput = root.querySelector('input[aria-label="Search transcript"]') as HTMLInputElement;
+      searchInput.value = "editUniqueNeedle";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(25);
+
+      expect(root.querySelector('[data-component="search-match-count"]')?.textContent?.trim()).toBe("1 of 2");
+      expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+      const marks = Array.from(root.querySelectorAll("mark.search-highlight"));
+      expect(marks.length).toBe(2);
+      expect(marks[0]?.classList.contains("search-highlight-current")).toBe(true);
+      expect(marks[1]?.classList.contains("search-highlight-current")).toBe(false);
+
+      const nextBtn = root.querySelector('button[aria-label="Next match"]') as HTMLButtonElement;
+      nextBtn.click();
+      await Bun.sleep(25);
+
+      expect(root.querySelector('[data-component="search-match-count"]')?.textContent?.trim()).toBe("2 of 2");
+      const marksAfter = Array.from(root.querySelectorAll("mark.search-highlight"));
+      expect(marksAfter[0]?.classList.contains("search-highlight-current")).toBe(false);
+      expect(marksAfter[1]?.classList.contains("search-highlight-current")).toBe(true);
+    } finally {
+      (globalThis as any).ResizeObserver = OrigRO;
+    }
+  });
 });

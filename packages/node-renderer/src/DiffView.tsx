@@ -62,26 +62,48 @@ function parseUnifiedDiff(unified: string): DiffLine[] {
   return out;
 }
 
+function extractDiffLines(diff: {
+  unified?: string;
+  oldText?: string;
+  newText?: string;
+  path?: string;
+}): DiffLine[] {
+  if (diff.unified) {
+    return parseUnifiedDiff(diff.unified);
+  }
+  if (diff.oldText !== undefined || diff.newText !== undefined) {
+    const patch = createTwoFilesPatch(
+      diff.path ?? "file",
+      diff.path ?? "file",
+      diff.oldText ?? "",
+      diff.newText ?? "",
+    );
+    return parseUnifiedDiff(patch);
+  }
+  return [];
+}
+
+/** Return the ordered line text strings rendered inside `<DiffView>` for search matching. */
+export function getDiffLineTexts(diff: {
+  unified?: string;
+  oldText?: string;
+  newText?: string;
+  path?: string;
+}): string[] {
+  return extractDiffLines(diff).map((line) => line.text);
+}
+
 export function countDiffLines(diff: {
   unified?: string;
   oldText?: string;
   newText?: string;
   path?: string;
 }): { adds: number; dels: number } {
-  const patchText =
-    diff.unified ??
-    (diff.oldText !== undefined || diff.newText !== undefined
-      ? createTwoFilesPatch(
-          diff.path ?? "file",
-          diff.path ?? "file",
-          diff.oldText ?? "",
-          diff.newText ?? "",
-        )
-      : "");
-  if (!patchText) return { adds: 0, dels: 0 };
+  const parsed = extractDiffLines(diff);
+  if (parsed.length === 0) return { adds: 0, dels: 0 };
   let adds = 0;
   let dels = 0;
-  for (const line of parseUnifiedDiff(patchText)) {
+  for (const line of parsed) {
     if (line.kind === "add") adds++;
     else if (line.kind === "del") dels++;
   }
@@ -89,21 +111,7 @@ export function countDiffLines(diff: {
 }
 
 export function DiffView(props: DiffViewProps) {
-  const lines = createMemo<DiffLine[]>(() => {
-    if (props.unified) {
-      return parseUnifiedDiff(props.unified);
-    }
-    if (props.oldText !== undefined || props.newText !== undefined) {
-      const patch = createTwoFilesPatch(
-        props.path ?? "file",
-        props.path ?? "file",
-        props.oldText ?? "",
-        props.newText ?? "",
-      );
-      return parseUnifiedDiff(patch);
-    }
-    return [];
-  });
+  const lines = createMemo<DiffLine[]>(() => extractDiffLines(props));
 
   const stats = createMemo(() => {
     let adds = 0;
