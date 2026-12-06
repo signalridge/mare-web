@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
 import { buildCiFixturePanelHtml } from "../packages/panel-sdk/fixtures/ci-panel/build";
+import { buildWebBuildManifest } from "./gen-web-build-manifest";
 import { startMareWebHarness } from "./mare-harness";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -63,7 +65,7 @@ const w3PluginScript = `return {
       end,
     })
     ctx.commands:register("retry", {
-      description = "Retry branch from tree checkpoint",
+      description = "Retry branch from /tree checkpoint",
       run = function()
         mare.ui.notify("retried-turn", "info")
       end,
@@ -332,24 +334,138 @@ async function scanWcagContrast(page: Page, contextLabel: string): Promise<void>
   );
 }
 
+async function createTodoFixturePluginDir(): Promise<{ pluginDir: string; cleanup: () => void }> {
+  const root = mkdtempSync(join(tmpdir(), "mare-todo-fixture-"));
+  const distDir = join(root, "dist");
+  mkdirSync(distDir, { recursive: true });
+  const sdkEntry = resolve(import.meta.dir, "..", "packages", "panel-sdk", "src", "index.ts");
+  const entryTs = join(root, "panel-main.ts");
+  writeFileSync(
+    entryTs,
+    `import { mountMarePanel, type SanitizedThemeSnapshot } from ${JSON.stringify(sdkEntry)};
+function applyTheme(root: HTMLElement, theme: SanitizedThemeSnapshot | null) {
+  if (!theme) return;
+  const bg = theme.styles.MarePanel?.bg ?? theme.styles.Normal?.bg;
+  const fg = theme.styles.MareText?.fg ?? theme.styles.Normal?.fg;
+  const border = theme.styles.MareBorder?.fg;
+  const accent = theme.styles.MareAccent?.fg;
+  if (bg) root.style.setProperty("--panel-bg", bg);
+  if (fg) root.style.setProperty("--panel-fg", fg);
+  if (border) root.style.setProperty("--panel-border", border);
+  if (accent) root.style.setProperty("--panel-accent", accent);
+}
+const rootEl = document.getElementById("panel-root") ?? document.body;
+void mountMarePanel((ctx) => {
+  applyTheme(rootEl, ctx.theme);
+  const stopTheme = ctx.onThemeChange((t) => applyTheme(rootEl, t));
+  rootEl.innerHTML = [1, 2, 3, 4, 5]
+    .map((n) => \`<div class="card">\${n}. Todo fixture checklist item \${n}</div>\`)
+    .join("");
+  return () => {
+    stopTheme();
+    rootEl.replaceChildren();
+  };
+});
+`,
+    "utf8",
+  );
+  const buildRes = await Bun.build({
+    entrypoints: [entryTs],
+    target: "browser",
+    format: "iife",
+    minify: false,
+  });
+  if (!buildRes.success || buildRes.outputs.length === 0) {
+    rmSync(root, { recursive: true, force: true });
+    throw new Error("Failed to bundle todo fixture panel HTML");
+  }
+  const bundledJs = (await buildRes.outputs[0]!.text()).replace(/<\/script/gi, "<\\/script");
+  rmSync(entryTs, { force: true });
+  writeFileSync(
+    join(distDir, "index.html"),
+    `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Todos</title>
+<style>
+  :root { --panel-bg: #141824; --panel-fg: #e2e8f0; --panel-border: #2a3347; --panel-accent: #7aa2f7; }
+  html, body { margin: 0; padding: 0; background: var(--panel-bg); color: var(--panel-fg); font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
+  #panel-root { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .card { border: 1px solid var(--panel-border); border-radius: 8px; padding: 10px 12px; }
+</style>
+</head>
+<body>
+  <div id="panel-root">Loading todos…</div>
+  <script>${bundledJs}</script>
+</body>
+</html>
+`,
+    "utf8",
+  );
+  buildWebBuildManifest({
+    distDir,
+    manifestPath: join(root, "web-build.json"),
+    plugin: "todo",
+  });
+  writeFileSync(
+    join(root, "mare-plugin.toml"),
+    `name = "todo"\nversion = "0.1.0"\ndescription = "CI fixture todo inspector panel"\ncategory = "tools"\nrequires = ">=1.0.0"\nlicense = "MIT"\n`,
+    "utf8",
+  );
+  writeFileSync(
+    join(root, "init.lua"),
+    `return {
+  name = "todo",
+  web = {
+    dir = "dist",
+    prefix = "/panels/todo",
+    index = "index.html",
+    build_manifest = "web-build.json",
+    panels = {
+      {
+        panel_id = "checklist",
+        title = "Todos",
+        slot = "inspector",
+        scope = "session",
+        entry = "index.html",
+        order = 10,
+      },
+    },
+  },
+}
+`,
+    "utf8",
+  );
+  return {
+    pluginDir: root,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
 async function runRealMareW3Suite() {
   console.log("[e2e:w3] Part A: Running live mare + Chromium suite across viewports...");
-  const officialPluginsDir =
-    process.env.MARE_OFFICIAL_PLUGINS_DIR || "/mnt/riku/wt/fix-mare-plugins-wave4/plugins";
-  const todoPluginDir = join(officialPluginsDir, "todo");
+  const envPluginsDir = process.env.MARE_OFFICIAL_PLUGINS_DIR;
+  const envTodoDir = envPluginsDir ? join(envPluginsDir, "todo") : "";
+  const useEnvTodo = Boolean(envTodoDir && existsSync(join(envTodoDir, "mare-plugin.toml")));
+  const tempTodo = useEnvTodo ? null : await createTodoFixturePluginDir();
+  const todoPluginDir = useEnvTodo ? envTodoDir : tempTodo!.pluginDir;
   const hasTodoPlugin = existsSync(join(todoPluginDir, "mare-plugin.toml"));
-  const harness = await startMareWebHarness({
-    fauxScript,
-    preset: "full-access",
-    extraPlugins: { "w3-e2e": w3PluginScript },
-    ...(hasTodoPlugin ? { extraPluginDirs: { todo: todoPluginDir } } : {}),
-  });
-  mkdirSync(join(harness.wsDir, "src/deeply/nested/workspace"), { recursive: true });
-  writeFileSync(join(harness.wsDir, "attach-note.txt"), "Attachment payload for target sizing\n", "utf8");
-  writeFileSync(join(harness.wsDir, "demo.txt"), "before line\n", "utf8");
-
-  const browser = await chromium.launch({ headless: true });
+  assert(hasTodoPlugin, "#101: todo fixture plugin must be available");
+  let harness: Awaited<ReturnType<typeof startMareWebHarness>> | null = null;
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
   try {
+    harness = await startMareWebHarness({
+      fauxScript,
+      preset: "full-access",
+      extraPlugins: { "w3-e2e": w3PluginScript },
+      extraPluginDirs: { todo: todoPluginDir },
+    });
+    mkdirSync(join(harness.wsDir, "src/deeply/nested/workspace"), { recursive: true });
+    writeFileSync(join(harness.wsDir, "attach-note.txt"), "Attachment payload for target sizing\n", "utf8");
+    writeFileSync(join(harness.wsDir, "demo.txt"), "before line\n", "utf8");
+
+    browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     const errors: string[] = [];
@@ -391,11 +507,19 @@ async function runRealMareW3Suite() {
     }
     const composerRing = await page.evaluate(() => {
       const ta = document.querySelector("textarea#composer-input") as HTMLTextAreaElement;
-      ta.focus();
       const box = document.querySelector(".composer-box") as HTMLElement;
-      return getComputedStyle(box).boxShadow;
+      ta.blur();
+      const unfocusedShadow = getComputedStyle(box).boxShadow;
+      ta.focus();
+      const focusedShadow = getComputedStyle(box).boxShadow;
+      return { unfocusedShadow, focusedShadow };
     });
-    assert(composerRing !== "none" && composerRing.length > 4, `#85: expected composer box ring, got ${composerRing}`);
+    assert(
+      composerRing.focusedShadow !== "none" &&
+        composerRing.focusedShadow.length > 4 &&
+        composerRing.focusedShadow !== composerRing.unfocusedShadow,
+      `#85: expected focused composer box ring to differ from unfocused: ${JSON.stringify(composerRing)}`,
+    );
 
     // #79: Attach file and verify remove target >= 24x24px on desktop and >= 44x44px on mobile
     await page.setInputFiles('input[type="file"].sr-only', join(harness.wsDir, "attach-note.txt"));
@@ -508,18 +632,33 @@ async function runRealMareW3Suite() {
     );
 
     // #98: Long diff header path truncates cleanly & inspector close button + Escape work on desktop 1440px
+    const firstInspectorChangeTrigger = inspPane.locator(".inspector-row button.collapsible-trigger").first();
+    if ((await firstInspectorChangeTrigger.getAttribute("aria-expanded")) !== "true") {
+      await firstInspectorChangeTrigger.click();
+      await page.waitForTimeout(80);
+    }
     const diffTruncCheck = await page.evaluate(() => {
       const pane = document.querySelector("#workbench-inspector") as HTMLElement;
       const hdr = pane.querySelector(".diff-header") as HTMLElement | null;
+      const fileEl = hdr?.querySelector(".diff-header-file") as HTMLElement | null;
       const closeBtn = pane.querySelector(".inspector-close-btn") as HTMLButtonElement | null;
       return {
         paneOverflow: pane.scrollWidth > pane.clientWidth + 2,
-        hdrOverflow: hdr ? hdr.scrollWidth > hdr.clientWidth + 2 : false,
+        hdrOverflow: hdr ? hdr.scrollWidth > hdr.clientWidth : false,
+        hasFileEl: Boolean(fileEl),
+        fileTruncated: fileEl ? fileEl.scrollWidth > fileEl.clientWidth + 1 : false,
+        fileText: fileEl?.textContent ?? "",
         closeVisible: closeBtn ? getComputedStyle(closeBtn).display !== "none" : false,
       };
     });
     assert(diffTruncCheck.closeVisible, "#98: inspector-close-btn must be visible at 1440px desktop");
-    assert(!diffTruncCheck.paneOverflow && !diffTruncCheck.hdrOverflow, `#98: diff header overflowed inspector: ${JSON.stringify(diffTruncCheck)}`);
+    assert(
+      !diffTruncCheck.paneOverflow &&
+        !diffTruncCheck.hdrOverflow &&
+        diffTruncCheck.hasFileEl &&
+        !diffTruncCheck.fileTruncated,
+      `#98: diff header overflowed or truncated filename: ${JSON.stringify(diffTruncCheck)}`,
+    );
 
     // Close via Escape while focus is inside #workbench-inspector, reopen, close via X
     await page.locator("#workbench-inspector .inspector-close-btn").focus();
@@ -866,6 +1005,44 @@ async function runRealMareW3Suite() {
     });
     assert(!sidebarOverlap, "#79: session-item-actions overlapped session-item-time/diff");
 
+    // #79 & search bar height at 1024px: idle title >= 120px, zero overlap on hover, single-row search bar <= 60px
+    await page.setViewportSize({ width: 1024, height: 844 });
+    await page.waitForTimeout(100);
+    const idleTitleWidths = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".session-item.session-row .session-item-title")).map((el) =>
+        Math.round(el.getBoundingClientRect().width),
+      ),
+    );
+    assert(
+      idleTitleWidths.length > 0 && idleTitleWidths.every((w) => w >= 120),
+      `#79: expected idle sidebar title width >= 120px at 1024px, got ${JSON.stringify(idleTitleWidths)}`,
+    );
+    await page.locator(".session-item.session-row").first().hover();
+    await page.waitForTimeout(80);
+    const hoverOverlap1024 = await page.evaluate(() => {
+      const row = document.querySelector(".session-item.session-row") as HTMLElement | null;
+      const title = row?.querySelector(".session-item-title") as HTMLElement | null;
+      const time = row?.querySelector(".session-item-time") as HTMLElement | null;
+      const acts = row?.querySelector(".session-item-actions") as HTMLElement | null;
+      if (!row || !acts) return false;
+      const ar = acts.getBoundingClientRect();
+      const tr = time?.getBoundingClientRect();
+      const titler = title?.getBoundingClientRect();
+      return (
+        (tr && tr.width > 0 && ar.width > 0 && tr.right > ar.left + 1) ||
+        (titler && titler.width > 0 && ar.width > 0 && titler.right > ar.left + 1)
+      );
+    });
+    assert(!hoverOverlap1024, "#79: hovered session-item-actions overlapped title/time/diff at 1024px");
+    await page.keyboard.press("Control+f");
+    await page.locator(".timeline-search-bar").waitFor({ state: "visible", timeout: 3_000 });
+    const searchBarH = await page.evaluate(
+      () => Math.round(document.querySelector(".timeline-search-bar")?.getBoundingClientRect().height ?? 0),
+    );
+    assert(searchBarH > 0 && searchBarH <= 60, `Expected single-row search bar <= 60px, got ${searchBarH}px`);
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     // #89 item 1: Scrollable overlay-body tabIndex=0 + PageDown (use /help at compact height so it overflows)
     await page.setViewportSize({ width: 1024, height: 420 });
     await textarea.fill("/help");
@@ -934,7 +1111,7 @@ async function runRealMareW3Suite() {
     await page.waitForFunction(
       () =>
         Array.from(document.querySelectorAll(".toast-item")).some((t) =>
-          t.textContent?.includes("/mermaid <diagram>"),
+          t.textContent?.includes("Usage: /mermaid [view|on|off|toggle|prefs|copy"),
         ),
       null,
       { timeout: 5_000 },
@@ -1005,15 +1182,24 @@ async function runRealMareW3Suite() {
     );
     const mobileOverflow = await page.evaluate(() => ({
       docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
-      mermaidOverflow: Array.from(document.querySelectorAll(".mermaid-card")).some((c) => c.getBoundingClientRect().width > 390),
+      mermaidOverflow: Array.from(document.querySelectorAll(".mermaid-card")).some(
+        (c) => c.getBoundingClientRect().width > 390 || c.scrollWidth > c.clientWidth + 2,
+      ),
+      richMermaidOverflow: Array.from(document.querySelectorAll('[data-rich-tool="mermaid"] .mermaid-card')).some(
+        (c) => c.scrollWidth > c.clientWidth + 2,
+      ),
     }));
-    assert(!mobileOverflow.docOverflow && !mobileOverflow.mermaidOverflow, `#100: mobile overflow detected: ${JSON.stringify(mobileOverflow)}`);
+    assert(
+      !mobileOverflow.docOverflow && !mobileOverflow.mermaidOverflow && !mobileOverflow.richMermaidOverflow,
+      `#100: mobile overflow detected: ${JSON.stringify(mobileOverflow)}`,
+    );
 
     assert(errors.length === 0, `Unexpected browser errors in Part A: ${errors.join(" | ")}`);
     console.log("[e2e:w3] Part A real mare suite passed!");
   } finally {
-    await browser.close();
-    await harness.cleanup();
+    await browser?.close();
+    harness?.cleanup();
+    tempTodo?.cleanup();
   }
 }
 
@@ -1310,11 +1496,25 @@ async function runMockedW3Suite() {
       { timeout: 3_000 },
     );
 
-    // #72 & #88: Toast deduplication + overflow badge
+    // #72 & #88: Toast deduplication + overflow badge + non-overlap with inspector controls
     for (let i = 0; i < 3; i++) {
       ws.send(JSON.stringify({ jsonrpc: "2.0", method: "ui.notify", params: { text: "Repeated RPC error", level: "error" } }));
     }
     await page.waitForFunction(() => document.querySelector(".toast-count-badge")?.textContent?.includes("×3"), null, { timeout: 3_000 });
+    const toastOverlap = await page.evaluate(() => {
+      const stack = document.querySelector(".toast-stack") as HTMLElement | null;
+      const closeBtn = document.querySelector("#workbench-inspector .inspector-close-btn") as HTMLElement | null;
+      const tabs = document.querySelector("#workbench-inspector .segmented-tabs") as HTMLElement | null;
+      if (!stack) return false;
+      const sr = stack.getBoundingClientRect();
+      const hits = (el: HTMLElement | null) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && sr.left < r.right && sr.right > r.left && sr.top < r.bottom && sr.bottom > r.top;
+      };
+      return hits(closeBtn) || hits(tabs);
+    });
+    assert(!toastOverlap, "#72: toast-stack overlapped inspector close button or tabs");
 
     // #94: compact/started -> compact/completed surfaces compaction banner & toast
     ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "compact/started", session_id: "w3-mock", data: { compact_id: "c1" } } }));

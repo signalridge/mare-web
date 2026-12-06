@@ -368,7 +368,7 @@ const EMPTY_CONTRIBUTIONS: readonly ToolDiffContribution[] = [];
 const EMPTY_AGGREGATED: readonly AggregatedFileChange[] = [];
 const toolDiffCache = new WeakMap<ToolCallView, readonly ToolDiffContribution[]>();
 const entryContribCache = new WeakMap<TimelineEntry, readonly ToolDiffContribution[]>();
-const entryChangesCache = new WeakMap<TimelineEntry, readonly AggregatedFileChange[]>();
+const entryChangesCache = new WeakMap<TimelineEntry, Map<string, readonly AggregatedFileChange[]>>();
 
 function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribution[] {
   if (tool.status !== "completed" || tool.isError) return EMPTY_CONTRIBUTIONS;
@@ -407,22 +407,37 @@ function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribu
     const resolvedDiff: DiffViewProps = { ...diff, path };
     const st = countDiffLines(resolvedDiff);
     const hasExactPair = resolvedDiff.oldText !== undefined && resolvedDiff.newText !== undefined;
-    const isFullWrite =
-      tool.name === "write" &&
-      (hasExactPair || typeof tool.arguments?.content === "string" || typeof details?.new === "string");
-    const exactOld = hasExactPair
-      ? resolvedDiff.oldText
-      : isFullWrite
-        ? typeof details?.old === "string"
-          ? details.old
-          : ""
-        : undefined;
-    const exactNew = hasExactPair
-      ? resolvedDiff.newText
-      : isFullWrite
-        ? (typeof details?.new === "string" ? details.new : undefined) ??
-          (typeof tool.arguments?.content === "string" ? tool.arguments.content : undefined)
-        : undefined;
+    let exactOld: string | undefined;
+    let exactNew: string | undefined;
+    let isFullWrite = false;
+    if (hasExactPair) {
+      exactOld = resolvedDiff.oldText;
+      exactNew = resolvedDiff.newText;
+    } else {
+      const detailsNew = typeof details?.new === "string" ? details.new : undefined;
+      const contentArg =
+        tool.name === "write" && typeof tool.arguments?.content === "string"
+          ? tool.arguments.content
+          : undefined;
+      isFullWrite = tool.name === "write" && (contentArg !== undefined || detailsNew !== undefined);
+      if (isFullWrite) {
+        exactOld = typeof details?.old === "string" ? details.old : "";
+        exactNew = detailsNew ?? contentArg;
+      } else {
+        const detailsOld = typeof details?.old === "string" ? details.old : undefined;
+        if (detailsOld !== undefined && detailsNew !== undefined) {
+          exactOld = detailsOld;
+          exactNew = detailsNew;
+        } else {
+          const argOld = tool.arguments?.old_string;
+          const argNew = tool.arguments?.new_string;
+          if (typeof argOld === "string" && typeof argNew === "string") {
+            exactOld = argOld;
+            exactNew = argNew;
+          }
+        }
+      }
+    }
     contributions.push({
       path,
       lastTool: tool.name,
@@ -480,15 +495,73 @@ function replaceTextOccurrence(
   return haystack.slice(0, idx) + replacement + haystack.slice(idx + needle.length);
 }
 
+function normalizeToolContributionPath(rawPath: string, workspaceCwd?: string): string {
+  const rel = workspaceCwd ? formatWorkspaceRelativePath(rawPath, workspaceCwd) : rawPath;
+  return rel.length > 2 && rel.startsWith("./") ? rel.slice(2) : rel;
+}
+
+function mergeSnippetContribution(
+  pendingSnippets: Array<{ initial: string; current: string }>,
+  oldText: string,
+  newText: string,
+  replaceAll?: boolean,
+): void {
+  for (const snip of pendingSnippets) {
+    const updated = replaceTextOccurrence(snip.current, oldText, newText, replaceAll);
+    if (updated !== null) {
+      snip.current = updated;
+      return;
+    }
+  }
+
+  // Reverse containment + transitive collapse when a later edit spans prior snippet(s).
+  const parts: Array<{ text: string; restored: boolean }> = [{ text: oldText, restored: false }];
+  const absorbed = new Set<number>();
+  for (let idx = 0; idx < pendingSnippets.length; idx += 1) {
+    const snip = pendingSnippets[idx]!;
+    if (!snip.current) continue;
+    for (let pIdx = 0; pIdx < parts.length; pIdx += 1) {
+      const part = parts[pIdx]!;
+      if (part.restored) continue;
+      const matchIdx = part.text.indexOf(snip.current);
+      if (matchIdx < 0) continue;
+      const nextParts: Array<{ text: string; restored: boolean }> = [];
+      if (matchIdx > 0) {
+        nextParts.push({ text: part.text.slice(0, matchIdx), restored: false });
+      }
+      nextParts.push({ text: snip.initial, restored: true });
+      const after = part.text.slice(matchIdx + snip.current.length);
+      if (after) {
+        nextParts.push({ text: after, restored: false });
+      }
+      parts.splice(pIdx, 1, ...nextParts);
+      absorbed.add(idx);
+      break;
+    }
+  }
+
+  if (absorbed.size > 0) {
+    const reconstructedInitial = parts.map((p) => p.text).join("");
+    const kept = pendingSnippets.filter((_, idx) => !absorbed.has(idx));
+    pendingSnippets.length = 0;
+    pendingSnippets.push(...kept, { initial: reconstructedInitial, current: newText });
+    return;
+  }
+
+  pendingSnippets.push({ initial: oldText, current: newText });
+}
+
 function mergeContributionsInto(
   byPath: Map<string, NetFileAccumulator>,
   contributions: readonly ToolDiffContribution[],
+  workspaceCwd?: string,
 ): void {
   for (const c of contributions) {
-    let acc = byPath.get(c.path);
+    const normPath = normalizeToolContributionPath(c.path, workspaceCwd);
+    let acc = byPath.get(normPath);
     if (!acc) {
       acc = {
-        path: c.path,
+        path: normPath,
         ops: 1,
         lastTool: c.lastTool,
         singleContrib: c,
@@ -503,7 +576,7 @@ function mergeContributionsInto(
       } else {
         acc.fallbackDiffs.push(c.diff);
       }
-      byPath.set(c.path, acc);
+      byPath.set(normPath, acc);
       continue;
     }
 
@@ -538,18 +611,7 @@ function mergeContributionsInto(
     }
 
     if (c.oldText !== undefined && c.newText !== undefined) {
-      let merged = false;
-      for (const snip of acc.pendingSnippets) {
-        const updated = replaceTextOccurrence(snip.current, c.oldText, c.newText, c.replaceAll);
-        if (updated !== null) {
-          snip.current = updated;
-          merged = true;
-          break;
-        }
-      }
-      if (!merged) {
-        acc.pendingSnippets.push({ initial: c.oldText, current: c.newText });
-      }
+      mergeSnippetContribution(acc.pendingSnippets, c.oldText, c.newText, c.replaceAll);
       continue;
     }
 
@@ -606,10 +668,13 @@ function finalizeNetFileChanges(byPath: Map<string, NetFileAccumulator>): Aggreg
 }
 
 /** Aggregate per-file net diff statistics across completed tool calls, deduplicated by path. */
-export function aggregateFileChangesFromTools(tools: Iterable<ToolCallView>): AggregatedFileChange[] {
+export function aggregateFileChangesFromTools(
+  tools: Iterable<ToolCallView>,
+  workspaceCwd?: string,
+): AggregatedFileChange[] {
   const byPath = new Map<string, NetFileAccumulator>();
   for (const tool of tools) {
-    mergeContributionsInto(byPath, getToolDiffContributions(tool));
+    mergeContributionsInto(byPath, getToolDiffContributions(tool), workspaceCwd);
   }
   return finalizeNetFileChanges(byPath);
 }
@@ -645,15 +710,20 @@ function getEntryDiffContributions(entry: TimelineEntry): readonly ToolDiffContr
 }
 
 /** Cached per-entry file diff aggregation; safe across immutable streaming entry updates. */
-export function aggregateEntryFileChanges(entry: TimelineEntry): readonly AggregatedFileChange[] {
-  const cached = entryChangesCache.get(entry);
+export function aggregateEntryFileChanges(
+  entry: TimelineEntry,
+  workspaceCwd?: string,
+): readonly AggregatedFileChange[] {
+  const cacheKey = workspaceCwd ?? "";
+  const cachedMap = entryChangesCache.get(entry);
+  const cached = cachedMap?.get(cacheKey);
   if (cached) return cached;
 
   const contribs = getEntryDiffContributions(entry);
   let result: readonly AggregatedFileChange[] = EMPTY_AGGREGATED;
   if (contribs.length > 0) {
     const byPath = new Map<string, NetFileAccumulator>();
-    mergeContributionsInto(byPath, contribs);
+    mergeContributionsInto(byPath, contribs, workspaceCwd);
     result = finalizeNetFileChanges(byPath);
   }
 
@@ -665,7 +735,12 @@ export function aggregateEntryFileChanges(entry: TimelineEntry): readonly Aggreg
         (b) => b.type === "tool_call" && (b.status === "running" || b.status === "pending"),
       ));
   if (!hasRunningTool) {
-    entryChangesCache.set(entry, result);
+    let map = cachedMap;
+    if (!map) {
+      map = new Map();
+      entryChangesCache.set(entry, map);
+    }
+    map.set(cacheKey, result);
   }
   return result;
 }
@@ -736,10 +811,11 @@ export function reconcileAggregatedFileChanges(
 /** Cached timeline-wide net file diff aggregation reusing per-entry and per-tool caches. */
 export function aggregateTimelineFileChanges(
   entries: readonly TimelineEntry[],
+  workspaceCwd?: string,
 ): AggregatedFileChange[] {
   const byPath = new Map<string, NetFileAccumulator>();
   for (const entry of entries) {
-    mergeContributionsInto(byPath, getEntryDiffContributions(entry));
+    mergeContributionsInto(byPath, getEntryDiffContributions(entry), workspaceCwd);
   }
   return finalizeNetFileChanges(byPath);
 }

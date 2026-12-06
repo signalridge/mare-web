@@ -80,6 +80,7 @@ import type {
   WebAssetInfo,
   WebCatalogChangedEvent,
 } from "../rpc/types";
+import { formatErrorText } from "../lib/utils";
 import { measureViewport } from "../lib/viewport";
 import {
   applyTimelineEvent,
@@ -1596,7 +1597,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     } else {
       const canUpgradeOrDedupe = (existingLevel: ToastNotice["level"]) =>
         existingLevel === level ||
-        (level === "error" && (existingLevel === "warning" || existingLevel === "info"));
+        (level === "error" && (existingLevel === "warning" || existingLevel === "info")) ||
+        (existingLevel === "error" && (level === "warning" || level === "info"));
 
       const dupVisible = toasts().find(
         (t) => !t.notifyId && t.text === text && canUpgradeOrDedupe(t.level),
@@ -1604,15 +1606,17 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       if (dupVisible) {
         clearToastTimer(dupVisible.id);
         const newId = nextToastId++;
+        const nextLevel: ToastNotice["level"] =
+          dupVisible.level === "error" || level === "error" ? "error" : level;
         const nextCount = dupVisible.level === level ? (dupVisible.count ?? 1) + 1 : dupVisible.count;
         setToasts((prev) =>
           prev.map((t) =>
             t.id === dupVisible.id
-              ? { ...t, id: newId, level, ...(nextCount ? { count: nextCount } : {}) }
+              ? { ...t, id: newId, level: nextLevel, ...(nextCount ? { count: nextCount } : {}) }
               : t,
           ),
         );
-        startToastTimer(newId, level);
+        startToastTimer(newId, nextLevel);
         return;
       }
       const dupQueued = toastOverflowQueue.find(
@@ -1621,7 +1625,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       if (dupQueued) {
         if (dupQueued.level === level) {
           dupQueued.count = (dupQueued.count ?? 1) + 1;
-        } else {
+        } else if (dupQueued.level !== "error") {
           dupQueued.level = level;
         }
         return;
@@ -2921,21 +2925,30 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     } else if (ev.type === "compact/completed") {
       const sid = activeSession()?.session_id;
       if (sid) void refreshUsage(sid);
-      if (!data.cancelled && !data.error && (data.changed || data.status === "completed")) {
-        const fmtTok = (n: unknown) =>
-          typeof n === "number" && Number.isFinite(n)
-            ? n >= 1000
-              ? `${Math.floor(n / 1000)}k`
-              : String(n)
-            : null;
-        const b = fmtTok(data.tokens_before);
-        const a = fmtTok(data.tokens_after);
-        pushToast(
-          b && a
-            ? `Compacted conversation (${b} → ${a} tokens)`
-            : "Conversation compacted.",
-          "success",
-        );
+      if (!data.cancelled) {
+        if (!data.error && (data.changed || data.status === "completed")) {
+          const fmtTok = (n: unknown) =>
+            typeof n === "number" && Number.isFinite(n)
+              ? n >= 1000
+                ? `${Math.floor(n / 1000)}k`
+                : String(n)
+              : null;
+          const b = fmtTok(data.tokens_before);
+          const a = fmtTok(data.tokens_after);
+          pushToast(
+            b && a
+              ? `Compacted conversation (${b} → ${a} tokens)`
+              : "Conversation compacted.",
+            "success",
+          );
+        } else {
+          const errText = formatErrorText(data.error);
+          if (!errText || /not_compacted/i.test(errText)) {
+            pushToast("Nothing to compact right now.", "info");
+          } else {
+            pushToast(errText, "error");
+          }
+        }
       }
     } else if ((ev.type === "host/notice" || ev.type === "notice") && typeof data.text === "string") {
       const lvl =
@@ -5407,7 +5420,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
             );
           } else if (isBareMermaidCmd) {
             pushToast(
-              "Usage: /mermaid <diagram> or ask the assistant to render a mermaid code block.",
+              "Usage: /mermaid [view|on|off|toggle|prefs|copy [index]|zoom <50-200|in|out|reset|status>|status]",
               "info",
             );
           }

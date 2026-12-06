@@ -776,7 +776,9 @@ function AssistantEntry(props: {
   onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
   onCancelSubagent?: (subagentId: string) => Promise<void>;
 }) {
-  const turnFileChanges = createMemo(() => aggregateEntryFileChanges(props.entry));
+  const turnFileChanges = createMemo(() =>
+    aggregateEntryFileChanges(props.entry, props.workspaceCwd),
+  );
   const turnSubagents = createMemo(() =>
     collectTurnSubagents(props.entry.blocks, props.subagents ?? []),
   );
@@ -860,7 +862,7 @@ function AssistantEntry(props: {
                   <Show when={label().ext}>
                     {(ext) => <span class="turn-file-ext">{ext()}</span>}
                   </Show>
-                  <BidiLabel class="turn-file-name" text={label().basename} />
+                  <BidiLabel class="turn-file-name" text={label().basename} highlightQuery="" />
                   <span class="turn-file-stats">
                     <Show when={file.adds > 0}>
                       <span class="file-stat-add">+{file.adds}</span>
@@ -1241,10 +1243,41 @@ export function Timeline(props: {
       typeof requestAnimationFrame === "function"
         ? requestAnimationFrame(applyCurrentMark)
         : undefined;
+    let observerRaf: number | undefined;
+    let observerMicrotask = false;
+    let mo: MutationObserver | undefined;
+    if (
+      props.searchOpen &&
+      cur &&
+      q &&
+      scrollRef &&
+      typeof MutationObserver !== "undefined"
+    ) {
+      mo = new MutationObserver(() => {
+        if (typeof requestAnimationFrame === "function") {
+          if (observerRaf !== undefined) return;
+          observerRaf = requestAnimationFrame(() => {
+            observerRaf = undefined;
+            applyCurrentMark();
+          });
+        } else if (!observerMicrotask) {
+          observerMicrotask = true;
+          queueMicrotask(() => {
+            observerMicrotask = false;
+            applyCurrentMark();
+          });
+        }
+      });
+      mo.observe(scrollRef, { childList: true, subtree: true });
+    }
     onCleanup(() => {
       if (raf !== undefined && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(raf);
       }
+      if (observerRaf !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(observerRaf);
+      }
+      mo?.disconnect();
     });
   });
 

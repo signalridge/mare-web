@@ -9145,6 +9145,84 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       await Bun.sleep(10);
       expect(store.toasts().some((t) => t.text === "Syncing 1/2")).toBe(false);
       expect(store.toasts().some((t) => t.text === "Sync complete" && t.level === "success")).toBe(true);
+
+      // 5. #72: error-then-warning and error-then-info dedupe into existing error toast (visible & queued)
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+      recordedTimeouts.length = 0;
+      store.notify("Already failed once", "error");
+      store.notify("Already failed once", "warning");
+      store.notify("Already failed once", "info");
+      const errOnly = store.toasts().filter((t) => t.text === "Already failed once");
+      expect(errOnly.length).toBe(1);
+      expect(errOnly[0]!.level).toBe("error");
+      expect(recordedTimeouts.filter((ms) => ms === 10000).length).toBe(3);
+
+      // Also test queued error absorbing subsequent warning/info
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+      for (let i = 1; i <= 5; i++) store.notify(`err fill ${i}`, "error");
+      store.notify("Queued err text", "error");
+      store.notify("Queued err text", "warning");
+      store.notify("Queued err text", "info");
+      expect(store.toastOverflowCount()).toBe(1);
+      store.dismissToast(store.toasts()[0]!.id);
+      const dequeued = store.toasts().find((t) => t.text === "Queued err text");
+      expect(dequeued?.level).toBe("error");
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      // 6. #94: compact/completed no-op (not_compacted or !changed) and real error toast + bare /mermaid fallback
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/completed",
+          session_id: "s-toast",
+          data: { compact_id: "c-noop-1", error: "not_compacted" },
+        },
+      });
+      await Bun.sleep(10);
+      expect(
+        store.toasts().some((t) => t.text === "Nothing to compact right now." && t.level === "info"),
+      ).toBe(true);
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/completed",
+          session_id: "s-toast",
+          data: { compact_id: "c-noop-2", status: "skipped", changed: false },
+        },
+      });
+      await Bun.sleep(10);
+      expect(
+        store.toasts().some((t) => t.text === "Nothing to compact right now." && t.level === "info"),
+      ).toBe(true);
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "compact/completed",
+          session_id: "s-toast",
+          data: { compact_id: "c-err", error: { code: "compact_failed", message: "Backend error" } },
+        },
+      });
+      await Bun.sleep(10);
+      expect(
+        store.toasts().some((t) => t.text.includes("Backend error") && t.level === "error"),
+      ).toBe(true);
+      while (store.toasts().length > 0) store.dismissToast(store.toasts()[0]!.id);
+
+      await store.sendPrompt("/mermaid");
+      expect(
+        store.toasts().some(
+          (t) =>
+            t.text ===
+            "Usage: /mermaid [view|on|off|toggle|prefs|copy [index]|zoom <50-200|in|out|reset|status>|status]",
+        ),
+      ).toBe(true);
     } finally {
       globalThis.setTimeout = origSetTimeout;
       store.stop();

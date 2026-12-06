@@ -33,6 +33,87 @@ export function isSafeHref(href: string | undefined | null): string | null {
   return null;
 }
 
+function appendTokenSlice(parent: Node, slice: string, color?: string): void {
+  if (!slice) return;
+  if (color) {
+    const span = document.createElement("span");
+    span.style.color = color;
+    appendBidiBalancedText(span, slice);
+    parent.appendChild(span);
+  } else {
+    appendBidiBalancedText(parent, slice);
+  }
+}
+
+function appendHighlightedCodeLine(
+  frag: DocumentFragment,
+  line: readonly ThemedToken[],
+  rawQuery: string,
+): void {
+  const fullLine = line.map((t) => t.content).join("");
+  const hasBidi = BIDI_EXPLICIT_TEST_RE.test(fullLine);
+  const lineContainer: Node = hasBidi ? document.createElement("span") : frag;
+  if (hasBidi) {
+    frag.appendChild(lineContainer);
+  }
+
+  const q = rawQuery.trim();
+  const matchRanges: Array<[number, number]> = [];
+  if (q && fullLine) {
+    const lowerLine = fullLine.toLowerCase();
+    const lowerQ = q.toLowerCase();
+    let pos = 0;
+    while (pos < fullLine.length) {
+      const idx = lowerLine.indexOf(lowerQ, pos);
+      if (idx < 0) break;
+      matchRanges.push([idx, idx + q.length]);
+      pos = idx + q.length;
+    }
+  }
+
+  if (matchRanges.length === 0) {
+    for (let j = 0; j < line.length; j += 1) {
+      const tok = line[j]!;
+      appendTokenSlice(lineContainer, tok.content, tok.color);
+    }
+    return;
+  }
+
+  let rangeIdx = 0;
+  let activeMark: HTMLElement | null = null;
+  let offset = 0;
+  for (let j = 0; j < line.length; j += 1) {
+    const tok = line[j]!;
+    const tokLen = tok.content.length;
+    if (tokLen === 0) continue;
+    let localPos = 0;
+    while (localPos < tokLen) {
+      const absPos = offset + localPos;
+      const curRange = rangeIdx < matchRanges.length ? matchRanges[rangeIdx]! : null;
+      if (curRange && absPos >= curRange[0] && absPos < curRange[1]) {
+        if (!activeMark) {
+          activeMark = document.createElement("mark");
+          activeMark.className = "search-highlight";
+          lineContainer.appendChild(activeMark);
+        }
+        const takeEnd = Math.min(tokLen, curRange[1] - offset);
+        appendTokenSlice(activeMark, tok.content.slice(localPos, takeEnd), tok.color);
+        localPos = takeEnd;
+        if (offset + localPos >= curRange[1]) {
+          activeMark = null;
+          rangeIdx += 1;
+        }
+      } else {
+        activeMark = null;
+        const takeEnd = curRange ? Math.min(tokLen, curRange[0] - offset) : tokLen;
+        appendTokenSlice(lineContainer, tok.content.slice(localPos, takeEnd), tok.color);
+        localPos = takeEnd;
+      }
+    }
+    offset += tokLen;
+  }
+}
+
 export function CodeBlock(props: {
   code: string;
   lang?: string;
@@ -90,42 +171,7 @@ export function CodeBlock(props: {
     if (!codeRef) return;
     const frag = document.createDocumentFragment();
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i]!;
-      let lineText: string | null = null;
-      for (let j = 0; j < line.length; j += 1) {
-        const tok = line[j]!;
-        if (BIDI_EXPLICIT_TEST_RE.test(tok.content)) {
-          lineText = line.map((t) => t.content).join("");
-          break;
-        }
-      }
-      if (lineText !== null) {
-        const lineWrap = document.createElement("span");
-        for (let j = 0; j < line.length; j += 1) {
-          const tok = line[j]!;
-          if (tok.color) {
-            const span = document.createElement("span");
-            span.style.color = tok.color;
-            appendBidiBalancedText(span, tok.content, hl);
-            lineWrap.appendChild(span);
-          } else {
-            appendBidiBalancedText(lineWrap, tok.content, hl);
-          }
-        }
-        frag.appendChild(lineWrap);
-      } else {
-        for (let j = 0; j < line.length; j += 1) {
-          const tok = line[j]!;
-          if (tok.color) {
-            const span = document.createElement("span");
-            span.style.color = tok.color;
-            appendBidiBalancedText(span, tok.content, hl);
-            frag.appendChild(span);
-          } else if (tok.content) {
-            appendBidiBalancedText(frag, tok.content, hl);
-          }
-        }
-      }
+      appendHighlightedCodeLine(frag, lines[i]!, hl);
       if (i < lines.length - 1) {
         frag.appendChild(document.createTextNode("\n"));
       }

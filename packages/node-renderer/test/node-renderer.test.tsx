@@ -761,7 +761,7 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
       render(
         () => (
           <Markdown
-            text={"| ColA | ColB |\n|---|---|\n| 1 | 2 |".slice(0, streaming() ? 22 : undefined)}
+            text={"| ColA | ColB |\n|---|---|\n| 1 | 2 |".slice(0, streaming() ? 21 : undefined)}
             streaming={streaming()}
             renderNode={(n) => <NodeView node={n} />}
           />
@@ -770,12 +770,13 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
       ),
     );
     await Bun.sleep(15);
+    expect(mdRoot.textContent).not.toContain("|---|");
     expect(mdRoot.textContent).not.toContain("---");
     setStreaming(false);
     await Bun.sleep(15);
     expect(mdRoot.querySelector("table")).not.toBeNull();
 
-    // #98: DiffView renders .diff-header-path + .diff-header-meta
+    // #98: DiffView renders .diff-header-path (.diff-header-dir + .diff-header-file) + .diff-header-meta
     const diffRoot = document.createElement("div");
     document.body.appendChild(diffRoot);
     cleanupFns.push(
@@ -786,6 +787,8 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     );
     await Bun.sleep(10);
     expect(diffRoot.querySelector(".diff-header-path")?.getAttribute("title")).toBe("very/deep/nested/file.ts");
+    expect(diffRoot.querySelector(".diff-header-dir")?.textContent).toBe("very/deep/nested/");
+    expect(diffRoot.querySelector(".diff-header-file")?.textContent).toBe("file.ts");
     expect(diffRoot.querySelector(".diff-header-meta")?.textContent).toContain("+1");
 
     // #67: getDiffLineTexts extracts exact rendered DiffView line texts
@@ -819,5 +822,41 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
       },
     });
     expect(lightSemanticSafeCss).not.toContain("--warning: oklch(0.68");
+  });
+
+  test("#67: CodeBlock highlights multi-token Shiki matches while preserving inner syntax token colors", async () => {
+    const [q, setQ] = createSignal("export const a");
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    cleanupFns.push(
+      render(
+        () => (
+          <SearchHighlightProvider query={q}>
+            <CodeBlock code="export const a = 1;" lang="ts" appearance="dark" />
+          </SearchHighlightProvider>
+        ),
+        root,
+      ),
+    );
+
+    // Wait for async Shiki tokenization to complete (produces colored spans inside <code>)
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      if (root.querySelectorAll("code span[style]").length >= 3) break;
+      await Bun.sleep(25);
+    }
+    expect(root.querySelectorAll("code span[style]").length).toBeGreaterThanOrEqual(3);
+
+    const marks1 = Array.from(root.querySelectorAll("mark.search-highlight"));
+    expect(marks1.length).toBe(1);
+    expect(marks1[0]?.textContent).toBe("export const a");
+    expect(marks1[0]?.querySelectorAll("span[style]").length).toBeGreaterThanOrEqual(2);
+
+    setQ("A = 1");
+    await Bun.sleep(20);
+    const marks2 = Array.from(root.querySelectorAll("mark.search-highlight"));
+    expect(marks2.length).toBe(1);
+    expect(marks2[0]?.textContent).toBe("a = 1");
+    expect(marks2[0]?.querySelectorAll("span[style]").length).toBeGreaterThanOrEqual(2);
   });
 });

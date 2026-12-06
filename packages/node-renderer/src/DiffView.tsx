@@ -161,13 +161,29 @@ export function DiffView(props: DiffViewProps) {
     onCleanup(() => cancelAnimationFrame(raf));
   });
 
+  const splitHeaderPath = createMemo(() => {
+    const full = props.path ?? "diff";
+    const lastSep = Math.max(full.lastIndexOf("/"), full.lastIndexOf("\\"));
+    if (lastSep < 0) return { dir: "", file: full };
+    return { dir: full.slice(0, lastSep + 1), file: full.slice(lastSep + 1) };
+  });
+
   return (
     <Show when={lines().length > 0}>
       <div class="diff-view" data-component="diff-view">
         <Show when={!props.hideHeader || (props.onFullDiffViewed && !reviewed())}>
           <div class="diff-header">
             <span class="diff-header-path" title={stripBidiControls(props.path ?? "diff")}>
-              <BidiLabel text={props.path ?? "diff"} />
+              <Show when={splitHeaderPath().dir}>
+                {(dir) => (
+                  <span class="diff-header-dir">
+                    <BidiLabel text={dir()} />
+                  </span>
+                )}
+              </Show>
+              <span class="diff-header-file">
+                <BidiLabel text={splitHeaderPath().file} />
+              </span>
             </span>
             <span class="diff-header-meta" style={{ display: "flex", "align-items": "center", gap: "8px" }}>
               <span>

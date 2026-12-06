@@ -155,6 +155,27 @@ export function ToolCard(props: {
       : null,
   );
   const summaryText = createMemo(() => presenter().summarize(props.tool, props.workspaceCwd));
+  const summaryPathParts = createMemo<{ dir: string; file: string } | null>(() => {
+    const isFileTool =
+      props.tool.name === "read" ||
+      props.tool.name === "write" ||
+      props.tool.name === "edit" ||
+      props.tool.name === "ls" ||
+      Boolean(getToolPath(props.tool));
+    if (!isFileTool) return null;
+    const summary = summaryText();
+    const openIdx = summary.indexOf("(");
+    const hasParen = openIdx >= 0 && summary.endsWith(")");
+    const prefix = hasParen ? summary.slice(0, openIdx + 1) : "";
+    const inner = hasParen ? summary.slice(openIdx + 1, -1) : summary;
+    const suffix = hasParen ? ")" : "";
+    const lastSep = Math.max(inner.lastIndexOf("/"), inner.lastIndexOf("\\"));
+    if (lastSep < 0) return null;
+    return {
+      dir: prefix + inner.slice(0, lastSep + 1),
+      file: inner.slice(lastSep + 1) + suffix,
+    };
+  });
   const rawPathTooltip = createMemo(() => {
     const p = getToolPath(props.tool);
     return p ? stripBidiControls(p) : undefined;
@@ -171,8 +192,21 @@ export function ToolCard(props: {
         <span class="collapsible-trigger-left">
           <span class={`status-dot dot-${props.tool.status}`} aria-hidden="true" />
           <ToolTypeIcon name={props.tool.name} />
-          <span class="collapsible-title" title={rawPathTooltip()}>
-            <BidiLabel text={summaryText()} />
+          <span
+            class={summaryPathParts() ? "collapsible-title change-path" : "collapsible-title"}
+            title={rawPathTooltip()}
+          >
+            <Show
+              when={summaryPathParts()}
+              fallback={<BidiLabel text={summaryText()} />}
+            >
+              {(parts) => (
+                <>
+                  <BidiLabel class="change-path-dir" text={parts().dir} />
+                  <BidiLabel class="change-path-file" text={parts().file} />
+                </>
+              )}
+            </Show>
           </span>
         </span>
         <span class="inline-flex items-center gap-1.5 text-[13px] text-dim-foreground tabular-nums shrink-0">

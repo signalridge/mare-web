@@ -496,13 +496,13 @@
   background: transparent;
   border: 0;
   border-radius: 8px;
-  padding: 0 10px;
+  padding: 0 8px;
   color: inherit;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .session-item:hover {
@@ -575,9 +575,12 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-right: 4px;
+  width: 0;
+  overflow: hidden;
+  margin-right: 0;
   flex-shrink: 0;
-  opacity: 0.72;
+  opacity: 0;
+  pointer-events: none;
   transition: opacity 120ms var(--ease-studio);
 }
 
@@ -587,9 +590,12 @@
 }
 
 .session-item:hover .session-item-actions,
-.session-item:focus-within .session-item-actions,
-.session-item.active .session-item-actions {
+.session-item:focus-within .session-item-actions {
+  width: auto;
+  overflow: visible;
+  margin-right: 4px;
   opacity: 1;
+  pointer-events: auto;
 }
 
 @container sidebar (max-width: 240px) {
@@ -1037,6 +1043,12 @@
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface);
   font-size: var(--text-sm);
+}
+
+.timeline-search-bar .sidebar-search {
+  flex: 1 1 160px;
+  width: auto;
+  min-width: 0;
 }
 
 .timeline-scroll {
@@ -2790,8 +2802,9 @@
 /* Toast Stack */
 .toast-stack {
   position: fixed;
-  top: 56px;
+  bottom: 44px;
   right: 16px;
+  top: auto;
   z-index: 60;
   display: flex;
   flex-direction: column;
@@ -3328,6 +3341,11 @@
     display: flex;
     opacity: 1;
     pointer-events: auto;
+  }
+  .session-item-actions {
+    width: auto;
+    overflow: visible;
+    margin-right: 4px;
   }
   .btn,
   .btn-icon-sm,
@@ -3980,12 +3998,31 @@
 }
 
 /* Compact / Tablet viewport sizing (761px - 1024px) */
+@media (max-width: 1024px) {
+  .inspector-header {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .inspector-header .segmented-tabs {
+    gap: 1px;
+  }
+  .inspector-header .segmented-tab {
+    padding: 4px 6px;
+    gap: 3px;
+    font-size: 12.5px;
+  }
+}
+
 @media (min-width: 761px) and (max-width: 1024px) {
   .sidebar {
     width: min(224px, 30vw);
   }
   .inspector-pane {
     width: min(312px, 40vw);
+  }
+  .inspector-header .inspector-close-btn {
+    padding: 0 6px;
+    min-width: 28px;
   }
 }
 
@@ -4063,6 +4100,11 @@
     display: flex;
     opacity: 1;
     pointer-events: auto;
+  }
+  .session-item-actions {
+    width: auto;
+    overflow: visible;
+    margin-right: 4px;
   }
   .topbar {
     height: auto;
@@ -4154,8 +4196,10 @@
     max-height: 90dvh;
   }
   .toast-stack {
+    bottom: 52px;
     left: 10px;
     right: 10px;
+    top: auto;
     max-width: none;
   }
   .approval-dock {

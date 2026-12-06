@@ -596,7 +596,7 @@ export function App(props: AppProps) {
 
   const activeThreadToolCalls = createMemo(() => collectTimelineToolCalls(store.timeline()));
   const activeThreadFileChanges = createMemo(() =>
-    aggregateTimelineFileChanges(store.timeline()),
+    aggregateTimelineFileChanges(store.timeline(), store.activeSession()?.cwd),
   );
   const activeThreadDiffStats = createMemo(() =>
     summarizeFileChangeTotals(activeThreadFileChanges()),
@@ -676,6 +676,7 @@ export function App(props: AppProps) {
         title: "New session",
         shortcut: "Ctrl+Shift+O",
         run: () => {
+          sidebarApi?.clearFilter?.();
           requestViewChange("thread", () => void store.createSession());
         },
       },

@@ -217,9 +217,22 @@ export function Composer(props: ComposerProps) {
         null;
       const preTypedText = !prevSessionId ? untrack(text) : "";
       const preTypedAtts = !prevSessionId ? untrack(attachments) : [];
-      const nextText = saved?.text ? saved.text : preTypedText;
-      const nextAtts = saved?.attachments?.length ? [...saved.attachments] : [...preTypedAtts];
+      const hasPreTyped = preTypedText.length > 0 || preTypedAtts.length > 0;
+      const nextText = preTypedText.length > 0 ? preTypedText : (saved?.text ?? "");
+      const nextAtts =
+        preTypedAtts.length > 0
+          ? [...preTypedAtts]
+          : saved?.attachments?.length
+            ? [...saved.attachments]
+            : [];
       const nextHist = saved?.history ? [...saved.history] : [];
+      if (hasPreTyped) {
+        persistSessionDraft(nextSid, {
+          text: nextText,
+          attachments: nextAtts,
+          history: nextHist,
+        });
+      }
       setHistory(nextHist);
       setText(nextText);
       setCaretPos(nextText.length);

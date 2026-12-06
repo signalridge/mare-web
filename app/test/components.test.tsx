@@ -8560,10 +8560,37 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(compRoot.querySelector("#composer-slash-listbox")?.textContent).not.toContain("/hotkeys");
     expect(compRoot.querySelector(".slash-item")?.textContent).toContain("/tree");
 
-    // Pre-session typed draft survives initial sessionId assignment (#100)
+    // Pre-session typed draft survives initial sessionId assignment even when attaching session has a saved draft (#100.4)
     setCompSid("s-attached");
     await Bun.sleep(15);
     expect(compTa.value).toBe("/tr");
+
+    const [earlySid, setEarlySid] = createSignal<string | undefined>(undefined);
+    const savedDraftsBySid = new Map<string, { text: string; attachments: any[]; history: string[] }>([
+      ["s-with-draft", { text: "OLD SAVED", attachments: [], history: ["old-cmd"] }],
+    ]);
+    const earlyCompRoot = mount(() => (
+      <Composer
+        sessionId={earlySid()}
+        disabled={false}
+        canSubmit={Boolean(earlySid())}
+        busy={false}
+        queue={[]}
+        getSessionDraft={(sid) => savedDraftsBySid.get(sid) ?? null}
+        saveSessionDraft={(sid, draft) => savedDraftsBySid.set(sid, draft)}
+        onSend={async () => {}}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+      />
+    ));
+    const earlyTa = earlyCompRoot.querySelector("textarea#composer-input") as HTMLTextAreaElement;
+    earlyTa.value = "EARLY";
+    earlyTa.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    setEarlySid("s-with-draft");
+    await Bun.sleep(15);
+    expect(earlyTa.value).toBe("EARLY");
+    expect(savedDraftsBySid.get("s-with-draft")?.text).toBe("EARLY");
 
     // #100: ui.select empty filter state
     const [selDlg, setSelDlg] = createSignal<any>({
@@ -8718,6 +8745,25 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(cwdMatches.length).toBe(1);
     expect(apRoot.textContent).toContain("Allow matching requests in this session only");
 
+    // #89.7: Target-scoped path approval uses "for this target in this session" copy
+    const apPathRoot = mount(() => (
+      <ApprovalCard
+        approval={{
+          rpcId: 902,
+          params: {
+            kind: "tool",
+            tool: "edit",
+            arguments: { path: "src/secret.ts" },
+          },
+        }}
+        onAnswer={() => {}}
+      />
+    ));
+    await Bun.sleep(10);
+    expect(apPathRoot.textContent).toContain(
+      "Allow matching requests for this target in this session (until session or permissions change)",
+    );
+
     // #89 item 8: Subagent Steer form closes cleanly when subagent status leaves running
     const [subStatus, setSubStatus] = createSignal<"running" | "completed">("running");
     const saTlRoot = mount(() => (
@@ -8788,7 +8834,18 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(createCalls).toBe(1);
     expect(sbFilter.value).toBe("");
 
-    // #76 & #91 & #74 & #75 & #56 & #81 & #82 & #84 & #98: App integration checks
+    // #76 & #91 & #74 & #75 & #56 & #78 & #81 & #82 & #84 & #98: App integration checks
+    const origMatchMedia = window.matchMedia;
+    (window as any).matchMedia = (query: string) => ({
+      matches: query.includes("prefers-color-scheme: dark"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    });
     localStorage.setItem("mare:appearance-override", "light");
     window.location.hash = "#/settings";
     let appSent: any[] = [];
@@ -8810,6 +8867,10 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
+      emitClose(code = 1008, reason = "Unauthorized") {
+        this.readyState = 3;
+        this.listeners.get("close")?.forEach((fn) => fn({ code, reason, wasClean: false }));
+      }
       send(raw: string) {
         const msg = JSON.parse(raw);
         appSent.push(msg);
@@ -8818,7 +8879,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
             protocol_version: "3.2",
             server: { name: "mare", version: "1.0.0" },
             capabilities: {
-              methods: ["session.list", "session.load", "ui.attach", "events.subscribe", "llm.list_models", "llm.get_model", "commands.list", "config.describe", "options.get", "options.set", "theme.get", "status.get", "permission.get", "usage.get"],
+              methods: ["session.list", "session.load", "session.create", "ui.attach", "events.subscribe", "llm.list_models", "llm.get_model", "commands.list", "config.describe", "options.get", "options.set", "theme.get", "status.get", "permission.get", "usage.get"],
               callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
             },
             session: { session_id: "s1", session_epoch: "ep1", name: "Primary", cwd: "/repo", loaded: true },
@@ -8827,8 +8888,11 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
           this.reply(msg.id, { appearance: "dark", preference: "auto", revision: 1, styles: { MareCodeBlock: { bg: "#111114" } } });
         } else if (msg.method === "session.list") {
           this.reply(msg.id, { data: [{ session_id: "s1", name: "Primary", cwd: "/repo", loaded: true }] });
+        } else if (msg.method === "session.create") {
+          this.reply(msg.id, { session_id: "s2", session_epoch: "ep2", name: "New", cwd: "/repo", loaded: true });
         } else if (msg.method === "session.load") {
-          this.reply(msg.id, { session_id: "s1", session_epoch: "ep1", baseline: [], items: [] });
+          const sid = msg.params?.session_id ?? "s1";
+          this.reply(msg.id, { session_id: sid, session_epoch: sid === "s2" ? "ep2" : "ep1", baseline: [], items: [] });
         } else if (msg.method === "llm.list_models") {
           this.reply(msg.id, { data: [{ ref: "no-effort/model", name: "NoEffort", ready: true, efforts: [] }] });
         } else if (msg.method === "llm.get_model") {
@@ -8904,10 +8968,32 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       // #84: Second skip link points to #composer-input
       expect(appRoot.querySelector('a.skip-link[href="#composer-input"]')).not.toBeNull();
 
-      // #82: Alt+. when model has no effort levels notifies user cleanly
+      // #82: Alt+. when model has no effort levels notifies user cleanly, and Command Palette hides Raise/Lower effort actions
       window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", altKey: true, bubbles: true }));
       await Bun.sleep(10);
       expect(appStore.toasts().some((t) => t.text.includes("does not support reasoning effort"))).toBe(true);
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+      await Bun.sleep(20);
+      const palTextsNoEffort = Array.from(
+        document.body.querySelectorAll('[data-component="command-palette"] .cmd-palette-title'),
+      ).map((el) => el.textContent ?? "");
+      expect(palTextsNoEffort).not.toContain("Raise reasoning effort");
+      expect(palTextsNoEffort).not.toContain("Lower reasoning effort");
+
+      // #78: Command Palette "New session" clears the sidebar filter
+      const sbFilter = appRoot.querySelector('input[aria-label="Search sessions"]') as HTMLInputElement;
+      sbFilter.value = "nomatch-filter";
+      sbFilter.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(10);
+      expect(sbFilter.value).toBe("nomatch-filter");
+      const newSessItem = Array.from(
+        document.body.querySelectorAll('[data-component="command-palette"] .cmd-palette-item'),
+      ).find((el) => el.textContent?.includes("New session")) as HTMLButtonElement;
+      expect(newSessItem).not.toBeUndefined();
+      newSessItem.click();
+      await Bun.sleep(25);
+      expect(sbFilter.value).toBe("");
 
       // #56: At 900px width, opening Inspector collapses Sidebar cleanly; #98 Escape inside inspector closes it on desktop
       const inspToggle = appRoot.querySelector('button[aria-label="Toggle workbench inspector"]') as HTMLButtonElement;
@@ -8925,7 +9011,31 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       inspClose.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await Bun.sleep(15);
       expect(inspEl.classList.contains("collapsed")).toBe(true);
+
+      // #74: Reload with dark OS colorScheme preserves persisted "light" override across fresh store mount
+      appStore.stop();
+      const appStoreReloaded = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (appWs = new W3AppWs()),
+      });
+      try {
+        const reloadedRoot = mount(() => <App store={appStoreReloaded} />);
+        await Bun.sleep(0);
+        appWs.open();
+        await Bun.sleep(50);
+        expect(document.documentElement.dataset.mareAppearance).toBe("light");
+
+        // #81: auth_required disconnect with protocol 3.2 renders 3.1+ mare web url guidance
+        appWs.emitClose(1008, "Unauthorized");
+        await Bun.sleep(20);
+        const authBannerText = reloadedRoot.querySelector(".auth-banner")?.textContent ?? "";
+        expect(authBannerText).toContain("mare web url");
+        expect(authBannerText).not.toContain("on 3.1+");
+      } finally {
+        appStoreReloaded.stop();
+      }
     } finally {
+      window.matchMedia = origMatchMedia;
       appStore.stop();
       Object.defineProperty(window, "innerWidth", { value: origW, configurable: true, writable: true });
       window.location.hash = "";
@@ -9023,6 +9133,175 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       const marksAfter = Array.from(root.querySelectorAll("mark.search-highlight"));
       expect(marksAfter[0]?.classList.contains("search-highlight-current")).toBe(false);
       expect(marksAfter[1]?.classList.contains("search-highlight-current")).toBe(true);
+    } finally {
+      (globalThis as any).ResizeObserver = OrigRO;
+    }
+  });
+
+  test("#71: pre-existing multi-edit net diff aggregation with unified details.diff, reverse containment, transitive collapse, and mixed paths", () => {
+    const makeEditEntry = (
+      id: string,
+      path: string,
+      oldStr: string,
+      newStr: string,
+    ): TimelineEntry => ({
+      kind: "tool_call",
+      id,
+      tool: {
+        type: "tool_call",
+        toolCallId: id,
+        name: "edit",
+        status: "completed",
+        argumentsText: "",
+        arguments: { path, old_string: oldStr, new_string: newStr },
+        details: {
+          path,
+          diff: `@@ -1,1 +1,1 @@\n-${oldStr}\n+${newStr}\n`,
+        },
+        output: "ok",
+        outputByteOffset: 0,
+      },
+    });
+
+    // 1. b -> B, d -> D, B -> b => net +1 / -1 (not +3 / -3)
+    const netRevert = aggregateTimelineFileChanges([
+      makeEditEntry("e1", "src/pre.txt", "b", "B"),
+      makeEditEntry("e2", "src/pre.txt", "d", "D"),
+      makeEditEntry("e3", "src/pre.txt", "B", "b"),
+    ]);
+    expect(netRevert.length).toBe(1);
+    expect(netRevert[0]!.ops).toBe(3);
+    expect(netRevert[0]!.adds).toBe(1);
+    expect(netRevert[0]!.dels).toBe(1);
+
+    // 2. Overlapping reverse containment: b -> B, then a\nB\nc -> a\nC\nc => net +1 / -1 (not +2 / -2)
+    const netOverlap = aggregateTimelineFileChanges([
+      makeEditEntry("o1", "src/overlap.txt", "b", "B"),
+      makeEditEntry("o2", "src/overlap.txt", "a\nB\nc", "a\nC\nc"),
+    ]);
+    expect(netOverlap.length).toBe(1);
+    expect(netOverlap[0]!.ops).toBe(2);
+    expect(netOverlap[0]!.adds).toBe(1);
+    expect(netOverlap[0]!.dels).toBe(1);
+
+    // 3. Transitive collapse across two disjoint snippets: b -> B, d -> D, then B\nc\nD -> b\nc\nd => net 0 / 0
+    const netTransitive = aggregateTimelineFileChanges([
+      makeEditEntry("t1", "src/trans.txt", "b", "B"),
+      makeEditEntry("t2", "src/trans.txt", "d", "D"),
+      makeEditEntry("t3", "src/trans.txt", "B\nc\nD", "b\nc\nd"),
+    ]);
+    expect(netTransitive.length).toBe(1);
+    expect(netTransitive[0]!.ops).toBe(3);
+    expect(netTransitive[0]!.adds).toBe(0);
+    expect(netTransitive[0]!.dels).toBe(0);
+
+    // 4. Mixed workspace-relative and absolute paths merge cleanly when workspaceCwd is provided
+    const netMixed = aggregateTimelineFileChanges(
+      [
+        makeEditEntry("m1", "/repo/src/mix.txt", "b", "B"),
+        makeEditEntry("m2", "./src/mix.txt", "B", "b"),
+      ],
+      "/repo",
+    );
+    expect(netMixed.length).toBe(1);
+    expect(netMixed[0]!.path).toBe("src/mix.txt");
+    expect(netMixed[0]!.ops).toBe(2);
+    expect(netMixed[0]!.adds).toBe(0);
+    expect(netMixed[0]!.dels).toBe(0);
+  });
+
+  test("#66 & #67: ToolCard preserves filename via .change-path-file, .turn-file-chip suppresses uncounted marks, and async Shiki CodeBlock gets search-highlight-current", async () => {
+    const longPathTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-long-path",
+      name: "read",
+      status: "completed",
+      argumentsText: "{}",
+      arguments: { path: "/repo/src/deeply/nested/workspace/long_filename.ts" },
+      output: "ok",
+      outputByteOffset: 0,
+    };
+    const tcRoot = mount(() => <ToolCard tool={longPathTool} workspaceCwd="/repo" defaultExpanded={false} />);
+    await Bun.sleep(10);
+    const titleEl = tcRoot.querySelector(".collapsible-title.change-path");
+    expect(titleEl).not.toBeNull();
+    expect(titleEl?.querySelector(".change-path-dir")?.textContent).toBe(
+      "Read(src/deeply/nested/workspace/",
+    );
+    expect(titleEl?.querySelector(".change-path-file")?.textContent).toBe("long_filename.ts)");
+
+    const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+    const OrigRO = globalThis.ResizeObserver;
+    (globalThis as any).ResizeObserver = class MockResizeObserver {
+      private rec: { cb: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: new Set() };
+        observers.push(this.rec);
+      }
+      observe(el: Element) {
+        this.rec.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.rec.targets.delete(el);
+      }
+      disconnect() {}
+    };
+
+    try {
+      const entries: TimelineEntry[] = [
+        {
+          kind: "assistant",
+          id: "a-code-chip",
+          entryId: "e-code-chip",
+          streaming: false,
+          blocks: [
+            {
+              type: "text",
+              text: "```ts\nexport const alphaMatch = 1;\n```",
+            },
+            {
+              type: "tool_call",
+              id: "tc-chip-1",
+              name: "write",
+              status: "completed",
+              argumentsText: "{}",
+              arguments: { path: "/repo/alphaMatch.ts", content: "const x = 1;\n" },
+              output: "Created",
+            },
+          ],
+        },
+      ];
+      const tlRoot = mount(() => (
+        <Timeline searchOpen={true} workspaceCwd="/repo" entries={entries} />
+      ));
+      const scrollEl = tlRoot.querySelector(".timeline-scroll") as HTMLElement;
+      Object.defineProperty(scrollEl, "clientWidth", { value: 800, configurable: true });
+      Object.defineProperty(scrollEl, "clientHeight", { value: 600, configurable: true });
+      for (const obs of observers) {
+        if (obs.targets.has(scrollEl)) {
+          obs.cb([{ target: scrollEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+      await Bun.sleep(20);
+
+      const searchInput = tlRoot.querySelector('input[aria-label="Search transcript"]') as HTMLInputElement;
+      searchInput.value = "alphaMatch";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+      // Wait for async Shiki highlight + MutationObserver to attach search-highlight-current
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const curMark = tlRoot.querySelector('[data-component="code-block"] mark.search-highlight.search-highlight-current');
+        if (curMark) break;
+        await Bun.sleep(25);
+      }
+      expect(
+        tlRoot.querySelector('[data-component="code-block"] mark.search-highlight.search-highlight-current'),
+      ).not.toBeNull();
+
+      // .turn-file-chip must NOT render uncounted <mark> nodes inside .turn-file-name
+      const chipMarks = tlRoot.querySelectorAll(".turn-file-chip mark.search-highlight");
+      expect(chipMarks.length).toBe(0);
     } finally {
       (globalThis as any).ResizeObserver = OrigRO;
     }

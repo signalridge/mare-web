@@ -378,7 +378,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
         >
           <div>
             <span>
-              <strong>Allow session:</strong> Allow matching requests in this session only (until session or permissions change)
+              <strong>Allow session:</strong>{" "}
+              {typeof (p().arguments as Record<string, unknown> | undefined)?.path === "string"
+                ? "Allow matching requests for this target in this session (until session or permissions change)"
+                : "Allow matching requests in this session only (until session or permissions change)"}
             </span>
           </div>
           <Show when={amendmentRule()}>

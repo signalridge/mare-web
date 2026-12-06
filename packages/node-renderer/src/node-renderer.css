@@ -295,10 +295,23 @@
 }
 
 .diff-header-path {
+  display: inline-flex;
+  align-items: baseline;
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
+  white-space: nowrap;
+}
+
+.diff-header-dir {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-header-file {
+  flex-shrink: 0;
   white-space: nowrap;
 }
 
