@@ -1,4 +1,6 @@
 import {
+  Archive,
+  ArchiveRestore,
   Blocks,
   ChevronDown,
   ChevronRight,
@@ -14,6 +16,7 @@ import {
 import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { SessionSummary, SubagentSummary } from "../rpc/types";
+import { resolveSessionDisplayTitle } from "../state/composerDrafts";
 import type { DiffStatTotals } from "./tool-registry";
 import { MareLogoMark } from "./MareLogoMark";
 import { Button } from "./ui/button";
@@ -74,16 +77,47 @@ function formatShortDuration(startedMs?: number, endedMs?: number): string {
 
 export interface SidebarChildNode {
   id: string;
+  kind: "session" | "subagent";
   label: string;
   status: string;
   metaText: string;
   tooltip: string;
+  depth?: number;
+  directParentId?: string;
+}
+
+function resolveRootParentId(
+  parentId: string | undefined,
+  map: Map<string, SessionSummary>,
+  selfId?: string,
+): { rootId: string; depth: number } | undefined {
+  if (!parentId || parentId === selfId || !map.has(parentId)) return undefined;
+  const visited = new Set<string>();
+  if (selfId) visited.add(selfId);
+  let cur: string = parentId;
+  let depth = 1;
+  while (!visited.has(cur)) {
+    visited.add(cur);
+    const nextParent = map.get(cur)?.parent_session_id;
+    if (!nextParent || !map.has(nextParent)) {
+      return { rootId: cur, depth };
+    }
+    if (visited.has(nextParent)) {
+      return nextParent === selfId ? undefined : { rootId: cur, depth };
+    }
+    cur = nextParent;
+    depth += 1;
+  }
+  return undefined;
 }
 
 export interface SidebarProps {
   open: boolean;
   inert?: boolean;
   sessions: SessionSummary[];
+  sessionPreviews?: Record<string, string>;
+  forkedSessionIds?: ReadonlySet<string>;
+  archivedSessions?: SessionSummary[];
   subagents?: SubagentSummary[];
   activeSessionId?: string;
   activeThreadDiffStats?: DiffStatTotals;
@@ -92,21 +126,28 @@ export interface SidebarProps {
   onNavigateView?: (view: StudioView) => void;
   hasMore?: boolean;
   loadingMore?: boolean;
+  hasMoreArchived?: boolean;
+  loadingMoreArchived?: boolean;
   creatingSession?: boolean;
   onSelect: (sessionId: string) => void;
   onPeekSubagent?: (subagentId: string, parentSessionId?: string) => void;
   onCreate: () => void;
   onFork: (sessionId: string) => void;
+  onArchive?: (sessionId: string) => void;
+  onUnarchive?: (sessionId: string) => void;
   onDelete: (sessionId: string) => void;
   onLoadMore?: () => void;
+  onRefreshArchived?: () => void;
+  onLoadMoreArchived?: () => void;
   onToggleCollapse?: () => void;
   onClose?: () => void;
   onDialogOpenChange?: (open: boolean) => void;
-  onRegisterApi?: (api: { focusFirst: () => void }) => void;
+  onRegisterApi?: (api: { focusFirst: () => void; openArchived: () => void }) => void;
 }
 
 export function Sidebar(props: SidebarProps) {
   const [query, setQuery] = createSignal("");
+  const [showArchived, setShowArchived] = createSignal(false);
   const [expandedParents, setExpandedParents] = createSignal<Record<string, boolean>>({});
   const [confirmDelete, setConfirmDelete] = createSignal<{ sessionId: string; title: string } | null>(null);
   let restoreSelectEl: HTMLButtonElement | null = null;
@@ -121,6 +162,10 @@ export function Sidebar(props: SidebarProps) {
       } else {
         searchInputRef?.focus();
       }
+    },
+    openArchived: () => {
+      setShowArchived(true);
+      props.onRefreshArchived?.();
     },
   });
 
@@ -147,55 +192,86 @@ export function Sidebar(props: SidebarProps) {
     return map;
   });
 
+  const unnamedNoPreviewCount = createMemo(() => {
+    const previews = props.sessionPreviews;
+    let count = 0;
+    for (const s of props.sessions) {
+      if (!s.name?.trim() && !previews?.[s.session_id]) count += 1;
+    }
+    return count;
+  });
+
+  const sessionTitleOf = (s: SessionSummary) =>
+    resolveSessionDisplayTitle(s, props.sessionPreviews, unnamedNoPreviewCount() > 1);
+
+  createEffect(() => {
+    const activeSid = props.activeSessionId;
+    if (!activeSid) return;
+    const map = sessionById();
+    const active = map.get(activeSid);
+    const resolved = resolveRootParentId(active?.parent_session_id, map, activeSid);
+    if (resolved) {
+      setExpandedParents((prev) =>
+        prev[resolved.rootId] ? prev : { ...prev, [resolved.rootId]: true },
+      );
+    }
+  });
+
   const childrenByParent = createMemo(() => {
     const byParent = new Map<string, SidebarChildNode[]>();
     const map = sessionById();
-    const seenChildIds = new Map<string, Map<string, number>>();
+    const directChildren = new Map<string, SidebarChildNode[]>();
+    const seenByRoot = new Map<string, Map<string, SidebarChildNode>>();
 
-    const addChild = (parentId: string, node: SidebarChildNode) => {
-      let idxMap = seenChildIds.get(parentId);
-      if (!idxMap) {
-        idxMap = new Map();
-        seenChildIds.set(parentId, idxMap);
+    const addChild = (rootId: string, directParentId: string, node: SidebarChildNode) => {
+      let rootSeen = seenByRoot.get(rootId);
+      if (!rootSeen) {
+        rootSeen = new Map();
+        seenByRoot.set(rootId, rootSeen);
       }
-      const list = byParent.get(parentId) ?? [];
-      const existingIdx = idxMap.get(node.id);
-      if (existingIdx !== undefined) {
-        list[existingIdx] = {
-          ...list[existingIdx]!,
-          label: node.label || list[existingIdx]!.label,
-          status: node.status,
-          metaText: node.metaText || list[existingIdx]!.metaText,
-          tooltip: node.tooltip || list[existingIdx]!.tooltip,
-        };
-      } else {
-        idxMap.set(node.id, list.length);
-        list.push(node);
-        byParent.set(parentId, list);
+      const existing = rootSeen.get(node.id);
+      if (existing) {
+        existing.kind = node.kind;
+        existing.label = node.label || existing.label;
+        existing.status = node.status;
+        existing.metaText = node.metaText || existing.metaText;
+        existing.tooltip = node.tooltip || existing.tooltip;
+        existing.directParentId = node.directParentId || existing.directParentId;
+        return;
       }
+      const entry: SidebarChildNode = { ...node, directParentId };
+      rootSeen.set(node.id, entry);
+      const list = directChildren.get(directParentId) ?? [];
+      list.push(entry);
+      directChildren.set(directParentId, list);
     };
 
     for (const s of props.sessions) {
-      if (s.parent_session_id && map.has(s.parent_session_id)) {
-        const label = s.name || s.session_id.slice(0, 10);
-        const status = s.status === "busy" ? "running" : "idle";
-        addChild(s.parent_session_id, {
-          id: s.session_id,
-          label,
-          status,
-          metaText: formatRelativeTime(sessionTimestampMs(s)) || status,
-          tooltip: `${label}\n${s.session_id}`,
-        });
-      }
+      const resolved = resolveRootParentId(s.parent_session_id, map, s.session_id);
+      if (!resolved) continue;
+      const label = resolveSessionDisplayTitle(s, props.sessionPreviews, true);
+      const status = s.status === "busy" ? "running" : "idle";
+      const knownSubagent = (props.subagents ?? []).some((sa) => sa.subagent_id === s.session_id);
+      addChild(resolved.rootId, s.parent_session_id!, {
+        id: s.session_id,
+        kind: knownSubagent ? "subagent" : "session",
+        label,
+        status,
+        metaText: formatRelativeTime(sessionTimestampMs(s)) || status,
+        tooltip: `${label}\n${s.session_id}`,
+      });
     }
 
     for (const sa of props.subagents ?? []) {
       const parentId = sa.parent_session_id ?? props.activeSessionId;
       if (!parentId || !map.has(parentId)) continue;
+      const resolved = resolveRootParentId(parentId, map);
+      const rootId = resolved ? resolved.rootId : parentId;
       const label = sa.label || sa.name || sa.task || sa.subagent_id.slice(0, 10);
       const elapsed = formatShortDuration(sa.started_at_ms, sa.ended_at_ms);
-      addChild(parentId, {
+      addChild(rootId, parentId, {
         id: sa.subagent_id,
+        kind: "subagent",
         label,
         status: sa.status,
         metaText: elapsed || sa.status,
@@ -203,18 +279,50 @@ export function Sidebar(props: SidebarProps) {
       });
     }
 
+    for (const rootId of seenByRoot.keys()) {
+      const flat: SidebarChildNode[] = [];
+      const visited = new Set<string>([rootId]);
+      const visit = (parentId: string, depth: number) => {
+        for (const child of directChildren.get(parentId) ?? []) {
+          if (visited.has(child.id)) continue;
+          visited.add(child.id);
+          flat.push({ ...child, depth });
+          visit(child.id, depth + 1);
+        }
+      };
+      visit(rootId, 1);
+      for (const node of seenByRoot.get(rootId)!.values()) {
+        if (!visited.has(node.id)) {
+          visited.add(node.id);
+          flat.push({ ...node, depth: 1 });
+          visit(node.id, 2);
+        }
+      }
+      if (flat.length > 0) {
+        byParent.set(rootId, flat);
+      }
+    }
+
     return byParent;
   });
 
   const sessionMatchesQuery = (s: SessionSummary, q: string) =>
     (s.name ?? "").toLowerCase().includes(q) ||
+    (props.sessionPreviews?.[s.session_id] ?? "").toLowerCase().includes(q) ||
     s.session_id.toLowerCase().includes(q) ||
     s.cwd.toLowerCase().includes(q);
+
+  const filteredArchived = createMemo(() => {
+    const list = props.archivedSessions ?? [];
+    const q = query().trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((s) => sessionMatchesQuery(s, q));
+  });
 
   const filteredRoots = createMemo(() => {
     const map = sessionById();
     const roots = props.sessions.filter(
-      (s) => !(s.parent_session_id && map.has(s.parent_session_id)),
+      (s) => !resolveRootParentId(s.parent_session_id, map, s.session_id),
     );
     const q = query().trim().toLowerCase();
     if (!q) return roots;
@@ -339,7 +447,7 @@ export function Sidebar(props: SidebarProps) {
                         const isActive = () =>
                           session.session_id === props.activeSessionId &&
                           (props.activeView ?? "thread") === "thread";
-                        const title = () => stripBidiControls(session.name || "New thread");
+                        const title = () => sessionTitleOf(session);
                         const relTime = () => formatRelativeTime(sessionTimestampMs(session));
                         const activeDiffStats = () => {
                           if (
@@ -371,13 +479,25 @@ export function Sidebar(props: SidebarProps) {
                         };
                         const hasRunningChild = () =>
                           allChildren().some((c) => c.status === "running");
+                        const hasActiveChild = () =>
+                          allChildren().some(
+                            (c) => c.kind === "session" && c.id === props.activeSessionId,
+                          );
                         const isTreeExpanded = () => {
                           if (allChildren().length === 0) return false;
                           if (query().trim() && visibleChildren().length > 0 && !sessionMatchesQuery(session, query().trim().toLowerCase())) {
                             return true;
                           }
+                          if (hasActiveChild()) return true;
                           const manual = expandedParents()[session.session_id];
                           return manual !== undefined ? manual : hasRunningChild();
+                        };
+                        const childGroupLabel = () => {
+                          const kids = allChildren();
+                          const hasSession = kids.some((c) => c.kind === "session");
+                          const hasSubagent = kids.some((c) => c.kind === "subagent");
+                          if (hasSession && hasSubagent) return "child threads";
+                          return hasSubagent ? "subagents" : "forked sessions";
                         };
                         return (
                           <li class="sidebar-tree-group">
@@ -386,7 +506,7 @@ export function Sidebar(props: SidebarProps) {
                                 <button
                                   type="button"
                                   class="sidebar-tree-chevron"
-                                  aria-label={isTreeExpanded() ? `Collapse subagents for ${title()}` : `Expand subagents for ${title()}`}
+                                  aria-label={isTreeExpanded() ? `Collapse ${childGroupLabel()} for ${title()}` : `Expand ${childGroupLabel()} for ${title()}`}
                                   aria-expanded={isTreeExpanded()}
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -447,6 +567,18 @@ export function Sidebar(props: SidebarProps) {
                                 >
                                   <GitFork size={13} aria-hidden="true" />
                                 </button>
+                                <Show when={props.onArchive}>
+                                  <button
+                                    type="button"
+                                    class="icon-btn btn-icon-sm session-action-btn"
+                                    data-action="archive-session"
+                                    title="Archive session"
+                                    aria-label={`Archive session ${title()}`}
+                                    onClick={() => props.onArchive?.(session.session_id)}
+                                  >
+                                    <Archive size={13} aria-hidden="true" />
+                                  </button>
+                                </Show>
                                 <button
                                   type="button"
                                   class="icon-btn btn-icon-sm session-action-btn"
@@ -476,19 +608,38 @@ export function Sidebar(props: SidebarProps) {
                                           : child.status === "failed" || child.status === "error"
                                             ? "dot-error"
                                             : "dot-denied";
-                                    const isFocused = () => props.focusedSubagentId === child.id;
+                                    const isChildSessionActive = () =>
+                                      child.kind === "session" &&
+                                      child.id === props.activeSessionId &&
+                                      (props.activeView ?? "thread") === "thread";
+                                    const isFocused = () =>
+                                      isChildSessionActive() || props.focusedSubagentId === child.id;
                                     return (
                                       <button
                                         type="button"
-                                        class={`sidebar-tree-child ${isFocused() ? "active" : ""}`}
+                                        class={`sidebar-tree-child ${child.kind === "session" ? "session-item" : ""} ${isFocused() ? "active" : ""}`}
+                                        data-tree-depth={child.depth ?? 1}
+                                        style={
+                                          (child.depth ?? 1) > 1
+                                            ? { "padding-left": `${8 + Math.min((child.depth ?? 1) - 1, 4) * 12}px` }
+                                            : undefined
+                                        }
+                                        aria-current={isChildSessionActive() ? "true" : undefined}
                                         title={child.tooltip ? stripBidiControls(child.tooltip) : undefined}
-                                        aria-label={`Peek child ${stripBidiControls(child.label)}`}
+                                        aria-label={
+                                          child.kind === "session"
+                                            ? `Open forked session ${stripBidiControls(child.label)}`
+                                            : `Peek child ${stripBidiControls(child.label)}`
+                                        }
                                         onClick={() => {
-                                          if (props.onPeekSubagent) {
-                                            if (session.session_id !== props.activeSessionId) {
-                                              props.onSelect(session.session_id);
+                                          if (child.kind === "session") {
+                                            props.onSelect(child.id);
+                                          } else if (props.onPeekSubagent) {
+                                            const peekParentId = child.directParentId ?? session.session_id;
+                                            if (peekParentId !== props.activeSessionId) {
+                                              props.onSelect(peekParentId);
                                             }
-                                            props.onPeekSubagent(child.id, session.session_id);
+                                            props.onPeekSubagent(child.id, peekParentId);
                                           } else {
                                             props.onSelect(child.id);
                                           }
@@ -525,6 +676,103 @@ export function Sidebar(props: SidebarProps) {
             >
               {props.loadingMore ? "Loading…" : "Load more"}
             </Button>
+          </div>
+        </Show>
+
+        <Show when={props.onRefreshArchived || props.onUnarchive || (props.archivedSessions?.length ?? 0) > 0}>
+          <div class="pt-2 mt-2 border-t border-[var(--border)] px-1">
+            <button
+              type="button"
+              class={`sidebar-utility-btn w-full justify-between ${showArchived() ? "active" : ""}`}
+              data-action="toggle-archived-sessions"
+              aria-expanded={showArchived()}
+              onClick={() => {
+                const next = !showArchived();
+                setShowArchived(next);
+                if (next) props.onRefreshArchived?.();
+              }}
+            >
+              <span class="inline-flex items-center gap-2">
+                <Archive size={13} aria-hidden="true" />
+                <span>Archived sessions</span>
+              </span>
+              <Show when={(props.archivedSessions?.length ?? 0) > 0}>
+                <span class="text-[11px] text-dim-foreground tabular-nums">
+                  {props.archivedSessions!.length}
+                </span>
+              </Show>
+            </button>
+
+            <Show when={showArchived()}>
+              <div class="mt-1 flex flex-col gap-0.5" data-component="archived-sessions-list">
+                <Show
+                  when={filteredArchived().length > 0}
+                  fallback={
+                    <div class="px-2 py-2 text-[12.5px] text-dim-foreground">
+                      No archived sessions
+                    </div>
+                  }
+                >
+                  <For each={filteredArchived()}>
+                    {(arch) => {
+                      const archTitle = () =>
+                        resolveSessionDisplayTitle(arch, props.sessionPreviews, true);
+                      const archTime = () => formatRelativeTime(sessionTimestampMs(arch));
+                      return (
+                        <div class="session-item session-row" data-archived-session-id={arch.session_id}>
+                          <div class="session-item-select" title={`${archTitle()} (${arch.session_id.slice(0, 8)})`}>
+                            <span class="session-item-title">
+                              <span class="truncate"><BidiLabel text={archTitle()} /></span>
+                            </span>
+                            <Show when={archTime()}>
+                              <span class="session-item-time">{archTime()}</span>
+                            </Show>
+                          </div>
+                          <div class="session-item-actions" style={{ opacity: 1 }}>
+                            <Show when={props.onUnarchive}>
+                              <button
+                                type="button"
+                                class="icon-btn btn-icon-sm session-action-btn"
+                                data-action="unarchive-session"
+                                title="Unarchive session"
+                                aria-label={`Unarchive session ${archTitle()}`}
+                                onClick={() => props.onUnarchive?.(arch.session_id)}
+                              >
+                                <ArchiveRestore size={13} aria-hidden="true" />
+                              </button>
+                            </Show>
+                            <button
+                              type="button"
+                              class="icon-btn btn-icon-sm session-action-btn"
+                              title="Delete archived session"
+                              aria-label={`Delete archived session ${archTitle()}`}
+                              onClick={(e) => {
+                                restoreSelectEl = e.currentTarget as HTMLButtonElement;
+                                setConfirmDelete({ sessionId: arch.session_id, title: archTitle() });
+                              }}
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                  <Show when={props.hasMoreArchived && props.onLoadMoreArchived}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      class="w-full justify-center mt-1"
+                      disabled={Boolean(props.loadingMoreArchived)}
+                      data-action="load-more-archived-sessions"
+                      onClick={() => props.onLoadMoreArchived?.()}
+                    >
+                      {props.loadingMoreArchived ? "Loading…" : "Load more archived"}
+                    </Button>
+                  </Show>
+                </Show>
+              </div>
+            </Show>
           </div>
         </Show>
       </div>

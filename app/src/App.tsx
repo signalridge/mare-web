@@ -35,8 +35,9 @@ import {
   collectTimelineToolCalls,
   summarizeFileChangeTotals,
 } from "./components/tool-registry";
+import { resolveSessionDisplayTitle } from "./state/composerDrafts";
 import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
-import { isComposingKeyEvent } from "./lib/utils";
+import { focusElementSafely, isComposingKeyEvent, isUsableFocusElement } from "./lib/utils";
 import { CommandPalette, type PaletteItem } from "./surfaces/CommandPalette";
 import { OverlaySurface } from "./surfaces/OverlaySurface";
 import { measureViewport } from "./surfaces/viewport";
@@ -186,7 +187,7 @@ export function App(props: AppProps) {
   let inspectorToggleRef: HTMLButtonElement | undefined;
   let sessionTitleBtnRef: HTMLButtonElement | undefined;
   let renameInputRef: HTMLInputElement | undefined;
-  let sidebarApi: { focusFirst: () => void } | undefined;
+  let sidebarApi: { focusFirst: () => void; openArchived: () => void } | undefined;
   let statusTriggers: { openModel: () => void; openPermission: () => void } | undefined;
   let composerApi:
     | {
@@ -199,8 +200,50 @@ export function App(props: AppProps) {
   const [composerApiReady, setComposerApiReady] = createSignal(false);
   let lastSyncedEditorRev = -1;
 
+  const getComposerTextarea = () =>
+    typeof document !== "undefined"
+      ? document.querySelector<HTMLElement>("textarea.composer-textarea")
+      : null;
+
+  const focusComposerOrView = () => {
+    if (activeView() === "thread") {
+      if (composerApi) {
+        composerApi.focus();
+      } else {
+        focusElementSafely(getComposerTextarea());
+      }
+      return;
+    }
+    const mgmtTarget =
+      typeof document !== "undefined"
+        ? document.querySelector<HTMLElement>(
+            ".mgmt-scroll-wrap button, .mgmt-scroll-wrap input, .mgmt-scroll-wrap select, .mgmt-scroll-wrap textarea",
+          )
+        : null;
+    if (!focusElementSafely(mgmtTarget)) {
+      focusElementSafely(mainColRef);
+    }
+  };
+
+  let hadVisibleApproval = false;
+  createEffect(() => {
+    const curApproval = visibleApproval();
+    if (hadVisibleApproval && !curApproval && !userModalOpen() && !store.overlay()?.open) {
+      queueMicrotask(() => {
+        if (!visibleApproval() && !userModalOpen() && !store.overlay()?.open) {
+          const active = typeof document !== "undefined" ? document.activeElement : null;
+          if (!isUsableFocusElement(active)) {
+            focusComposerOrView();
+          }
+        }
+      });
+    }
+    hadVisibleApproval = Boolean(curApproval);
+  });
+
   createEffect(() => {
     const ed = store.editorState();
+    const activeSid = store.activeSession()?.session_id;
     const api = composerApiReady() ? composerApi : undefined;
     if (!ed) {
       lastSyncedEditorRev = -1;
@@ -211,7 +254,11 @@ export function App(props: AppProps) {
       return;
     }
     if (!api) return;
-    if (ed.revision > 0 && ed.revision !== lastSyncedEditorRev) {
+    if (
+      ed.revision > 0 &&
+      ed.revision !== lastSyncedEditorRev &&
+      (!ed.session_id || ed.session_id === activeSid)
+    ) {
       lastSyncedEditorRev = ed.revision;
       api.setDraft(ed.text);
       return;
@@ -611,11 +658,31 @@ export function App(props: AppProps) {
       items.push({
         id: `session:${sess.session_id}`,
         category: "Session",
-        title: stripBidiControls(sess.name || "New thread"),
+        title: resolveSessionDisplayTitle(sess, store.sessionPreviews()),
         subtitle: `${stripBidiControls(sess.cwd)} · ${sess.session_id.slice(0, 8)}`,
         run: () => void store.switchSession(sess.session_id),
       });
     }
+    if (store.activeSession()?.session_id) {
+      items.push({
+        id: "action:archive-session",
+        category: "Action",
+        title: "Archive current session",
+        run: () => {
+          const sid = store.activeSession()?.session_id;
+          if (sid) void store.archiveSession(sid);
+        },
+      });
+    }
+    items.push({
+      id: "action:view-archived-sessions",
+      category: "Action",
+      title: "View archived sessions",
+      run: () => {
+        setSidebarOpen(true);
+        sidebarApi?.openArchived();
+      },
+    });
     items.push(
       {
         id: "shortcut:palette",
@@ -704,14 +771,20 @@ export function App(props: AppProps) {
         );
       const lower = e.key.toLowerCase();
       if ((e.metaKey || e.ctrlKey) && !e.altKey && lower === "k") {
+        if (hasModal && !paletteOpen()) return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
         return;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey && lower === "x") {
+        if (paletteOpen()) {
+          e.preventDefault();
+          setPaletteOpen(false);
+          return;
+        }
         if (inTextInput || hasModal) return;
         e.preventDefault();
-        setPaletteOpen((v) => !v);
+        setPaletteOpen(true);
         return;
       }
       if (paletteOpen()) return;
@@ -728,11 +801,13 @@ export function App(props: AppProps) {
         return;
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "i") {
+        if (hasModal) return;
         e.preventDefault();
         toggleInspector();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lower === "f") {
+        if (hasModal) return;
         e.preventDefault();
         openSearch();
         return;
@@ -786,15 +861,16 @@ export function App(props: AppProps) {
           closeSidebarIfNarrow();
           return;
         }
+        if (activeView() !== "thread" && !activeTarget?.closest(".approval-dock")) {
+          e.preventDefault();
+          setActiveView("thread");
+          queueMicrotask(() => focusComposerOrView());
+          return;
+        }
         if (!hasApproval) {
           if (searchOpen()) {
             e.preventDefault();
             closeSearch(true);
-            return;
-          }
-          if (activeView() !== "thread") {
-            e.preventDefault();
-            setActiveView("thread");
             return;
           }
           if (store.busy()) {
@@ -860,14 +936,13 @@ export function App(props: AppProps) {
 
   const sessionTitle = () => {
     const s = store.activeSession();
-    if (!s) return "New thread";
-    return stripBidiControls(s.name || "New thread");
+    return resolveSessionDisplayTitle(s, store.sessionPreviews());
   };
 
   const sessionTitleTooltip = () => {
     const s = store.activeSession();
     if (!s) return "Click to rename thread";
-    return `${stripBidiControls(s.name || "New thread")} (${s.session_id.slice(0, 8)}) · ${stripBidiControls(s.cwd)}\nClick to rename`;
+    return `${sessionTitle()} (${s.session_id.slice(0, 8)}) · ${stripBidiControls(s.cwd)}\nClick to rename`;
   };
 
   createEffect(() => {
@@ -882,7 +957,7 @@ export function App(props: AppProps) {
     if (!searchOpen()) {
       const active = document.activeElement;
       searchRestoreEl =
-        active instanceof HTMLElement && !active.closest('[data-component="command-palette"]')
+        isUsableFocusElement(active) && !active.closest('[data-component="command-palette"]')
           ? active
           : null;
     }
@@ -896,10 +971,8 @@ export function App(props: AppProps) {
     searchRestoreEl = null;
     if (!restoreFocus) return;
     queueMicrotask(() => {
-      if (target && target.isConnected && !target.hasAttribute("disabled")) {
-        target.focus();
-      } else {
-        composerApi?.focus();
+      if (!focusElementSafely(target)) {
+        focusComposerOrView();
       }
     });
   };
@@ -938,9 +1011,12 @@ export function App(props: AppProps) {
     }
   });
 
+  let renameSettled = false;
+
   const startRename = () => {
     const s = store.activeSession();
     if (!s || store.sessionLoading()) return;
+    renameSettled = false;
     setRenameDraft(s.name ?? "");
     setRenaming(true);
     queueMicrotask(() => {
@@ -950,11 +1026,16 @@ export function App(props: AppProps) {
   };
 
   const cancelRename = () => {
+    if (renameSettled) return;
+    renameSettled = true;
     setRenaming(false);
+    setRenameDraft("");
     queueMicrotask(() => sessionTitleBtnRef?.focus());
   };
 
   const commitRename = async (restoreFocus = false) => {
+    if (renameSettled) return;
+    renameSettled = true;
     const s = store.activeSession();
     setRenaming(false);
     if (restoreFocus) {
@@ -1009,6 +1090,11 @@ export function App(props: AppProps) {
           open={sidebarOpen()}
           inert={overlayActive()}
           sessions={store.sessions()}
+          sessionPreviews={store.sessionPreviews()}
+          forkedSessionIds={store.forkedSessionIds()}
+          archivedSessions={store.archivedSessions()}
+          hasMoreArchived={store.hasMoreArchivedSessions()}
+          loadingMoreArchived={store.loadingMoreArchivedSessions()}
           subagents={store.subagents()}
           activeSessionId={store.activeSession()?.session_id}
           activeThreadDiffStats={activeThreadDiffStats()}
@@ -1037,6 +1123,10 @@ export function App(props: AppProps) {
             void store.forkSession(sid);
             closeSidebarIfNarrow();
           }}
+          onArchive={(sid) => void store.archiveSession(sid)}
+          onUnarchive={(sid) => void store.unarchiveSession(sid)}
+          onRefreshArchived={() => void store.refreshArchivedSessions()}
+          onLoadMoreArchived={() => void store.loadMoreArchivedSessions()}
           onDelete={(sid) => void store.deleteSession(sid)}
           onLoadMore={() => void store.loadMoreSessions()}
           onToggleCollapse={() => {
@@ -1490,6 +1580,8 @@ export function App(props: AppProps) {
                     onValidationError={(msg) => store.notify(msg, "error")}
                     onOpenHelp={() => setPaletteOpen(true)}
                     onDraftChange={(draft) => store.syncDraftText(draft)}
+                    getSessionDraft={store.getComposerDraft}
+                    saveSessionDraft={store.saveComposerDraft}
                     onRegisterApi={(api) => {
                       composerApi = api;
                       setComposerApiReady(true);
@@ -1639,6 +1731,7 @@ export function App(props: AppProps) {
           dialog={visibleDialog()}
           sessions={store.sessions()}
           activeSessionId={store.activeSession()?.session_id ?? null}
+          fallbackFocus={getComposerTextarea}
           onSwitchSession={(sid) => {
             setActiveView("thread");
             void store.switchSession(sid);
@@ -1669,7 +1762,17 @@ export function App(props: AppProps) {
                   type="button"
                   class="btn btn-ghost btn-sm btn-icon-sm toast-dismiss"
                   aria-label="Dismiss notification"
-                  onClick={() => store.dismissToast(t.id)}
+                  onClick={() => {
+                    store.dismissToast(t.id);
+                    queueMicrotask(() => {
+                      const nextDismiss = document.querySelector<HTMLElement>(
+                        ".toast-stack .toast-dismiss",
+                      );
+                      if (!focusElementSafely(nextDismiss)) {
+                        focusComposerOrView();
+                      }
+                    });
+                  }}
                 >
                   <X size={13} aria-hidden="true" />
                 </button>
@@ -1680,6 +1783,7 @@ export function App(props: AppProps) {
         <CommandPalette
           open={paletteOpen()}
           onClose={() => setPaletteOpen(false)}
+          onRestoreFallback={focusComposerOrView}
           items={paletteItems()}
         />
       </div>

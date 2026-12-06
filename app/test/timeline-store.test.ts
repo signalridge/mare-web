@@ -4,10 +4,12 @@ import {
   applyTimelineEventImmutable,
   buildTimelineFromBaseline,
   buildTimelineFromSessionItems,
+  extractUserMessageContent,
   mergeActiveItemsIntoTimeline,
   parseUserAttachedFiles,
   type TimelineEntry,
 } from "../src/state/timeline";
+import { formatSessionPreviewText, resolveSessionDisplayTitle } from "../src/state/composerDrafts";
 
 describe("timeline state reducer", () => {
   test("reconstructs user, assistant, reasoning, and tool_call results from baseline entries", () => {
@@ -7268,6 +7270,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     } finally {
       store.stop();
       localStorage.clear();
+      sessionStorage.clear();
     }
   });
 
@@ -7915,6 +7918,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     } finally {
       store.stop();
       localStorage.clear();
+      sessionStorage.clear();
     }
   });
 
@@ -8290,6 +8294,498 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       tokensBefore: 12000,
       tokensAfter: 1800,
     });
+  });
+
+  test("W1-v2 follow-up: prefers partialListItems.length > 0 over stale baseline.read branch fallback", async () => {
+    class PartialOverStaleWs extends StoreMockWs {
+      override send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (!msg.method) return;
+        const reply = (res: unknown) =>
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: ["baseline.read", "session.list_items"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-partial", session_epoch: "ep-p", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "events.subscribe") {
+          queueMicrotask(() => {
+            this.emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-p" } });
+            this.emit({
+              jsonrpc: "2.0",
+              method: "snapshot",
+              params: {
+                session_id: "s-partial",
+                session_epoch: "ep-p",
+                seq: 1,
+                baseline_id: "bl-p",
+                parts: ["entries"],
+                retained: { state: "idle", leaf_entry_id: "cur-2" },
+              },
+            });
+          });
+        } else if (msg.method === "baseline.read") {
+          if (msg.params?.part === "entries" && !msg.params?.cursor) {
+            reply({
+              data: [
+                {
+                  type: "message",
+                  entry_id: "abandoned-1",
+                  message: { role: "user", content: [{ type: "text", text: "Abandoned branch prompt" }] },
+                },
+                {
+                  type: "message",
+                  entry_id: "cur-2",
+                  message: { role: "assistant", content: [{ type: "text", text: "Abandoned reply" }] },
+                },
+              ],
+              next_cursor: "b2",
+            });
+          } else {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "item too large", data: { code: "baseline.item_too_large" } },
+              }),
+            );
+          }
+        } else if (msg.method === "session.list_items") {
+          if (msg.params?.limit === 1 && !msg.params?.cursor) {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  data: [
+                    {
+                      item_id: "cur-1",
+                      entry_id: "cur-1",
+                      type: "user_message",
+                      message: { role: "user", content: [{ type: "text", text: "Current branch prompt" }] },
+                    },
+                  ],
+                  next_cursor: "i2",
+                },
+              }),
+            );
+          } else {
+            queueMicrotask(() =>
+              this.emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "item too large", data: { code: "baseline.item_too_large" } },
+              }),
+            );
+          }
+        } else {
+          reply({ data: [] });
+        }
+      }
+    }
+
+    let ws!: PartialOverStaleWs;
+    const dispose = createRoot(async (cleanup) => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new PartialOverStaleWs()),
+      });
+      store.start();
+      await Bun.sleep(0);
+      ws.emitOpen();
+      await Bun.sleep(50);
+
+      expect(store.syncState()).toBe("live");
+      const texts = JSON.stringify(store.timeline());
+      expect(texts).toContain("Current branch prompt");
+      expect(texts).not.toContain("Abandoned branch prompt");
+      store.stop();
+      cleanup();
+    });
+    await dispose;
+  });
+
+  test("#92: preserves literal <file> XML in user message while extracting host attachment/mention parts", () => {
+    const literalPrompt = 'Question:\n<file path="a.txt">\nhello\n</file>\nwhy?';
+    const literalOut = extractUserMessageContent([
+      { type: "text", text: literalPrompt },
+    ]);
+    expect(literalOut.text).toBe(literalPrompt);
+    expect(literalOut.attachedFiles).toEqual([]);
+
+    const mixedWithHostPart = extractUserMessageContent([
+      { type: "text", text: "Check @" + '"a.txt"' + ' and literal <file path="lit.txt">\nkeep\n</file>' },
+      { type: "file", path: "a.txt", name: "a.txt" } as any,
+      { type: "text", text: '<file path="notes.md">\nhost injected content\n</file>' },
+    ]);
+    expect(mixedWithHostPart.text).toContain('literal <file path="lit.txt">\nkeep\n</file>');
+    expect(mixedWithHostPart.text).not.toContain("host injected content");
+    expect(mixedWithHostPart.attachedFiles).toEqual([
+      { label: "a.txt", kind: "file" },
+      { label: "notes.md", kind: "file" },
+    ]);
+
+    const timelineFromItems = buildTimelineFromSessionItems([
+      {
+        item_id: "u-lit",
+        type: "user_message",
+        message: { role: "user", content: [{ type: "text", text: literalPrompt }] },
+      },
+    ]);
+    expect(timelineFromItems.length).toBe(1);
+    const u = timelineFromItems[0]!;
+    expect(u.kind).toBe("user");
+    if (u.kind === "user") {
+      expect(u.text).toBe(literalPrompt);
+      expect(u.attachedFiles).toEqual([]);
+    }
+  });
+
+  test("#53, #57, #58, #70, #93, #95: handles /archive, /session, /clone, /name, archive/unarchive, previews, and cross-tab sync", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    const ws = new SessionMockWs();
+    let sessions: Array<Record<string, unknown>> = [
+      { session_id: "s1", name: undefined, cwd: "/repo", loaded: true, updated_at: 200 },
+      { session_id: "s2", name: "Second", cwd: "/repo", loaded: false, updated_at: 100 },
+      { session_id: "s-empty", name: "Empty", cwd: "/repo", loaded: false, updated_at: 90 },
+    ];
+    let archived: Array<Record<string, unknown>> = [
+      { session_id: "arch-1", name: "Old Archived", cwd: "/repo", archived: true, updated_at: 50 },
+    ];
+    let loadedItems: Record<string, any[]> = {
+      s1: [{ item_id: "u-s1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Investigate flaky CI" }] } }],
+      s2: [],
+      "s-empty": [],
+    };
+    let slowSwitchRelease: (() => void) | null = null;
+    let loadCallsForS2 = 0;
+
+    ws.onSend = (msg, emit) => {
+      if (!msg.method) return;
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.1",
+          server: { name: "mare", version: "1.3.0" },
+          capabilities: {
+            methods: [
+              "session.create",
+              "session.load",
+              "session.close",
+              "session.list",
+              "session.archive",
+              "session.unarchive",
+              "session.list_items",
+              "session.fork",
+              "commands.run",
+              "events.subscribe",
+              "ui.attach",
+            ],
+            callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+          },
+          session: { session_id: "s1", session_epoch: "ep-s1", cwd: "/repo", loaded: true },
+        });
+      } else if (msg.method === "session.list") {
+        const wantsArchived = msg.params?.archived === true;
+        reply({ data: wantsArchived ? [...archived] : [...sessions], next_cursor: null });
+      } else if (msg.method === "session.list_items") {
+        const sid = String(msg.params?.session_id ?? "s1");
+        reply({ data: loadedItems[sid] ?? [], next_cursor: null });
+      } else if (msg.method === "session.load") {
+        const sid = String(msg.params?.session_id);
+        if (sid === "s2") {
+          loadCallsForS2 += 1;
+          slowSwitchRelease = () =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s2", session_epoch: "ep-s2", name: "Second", cwd: "/repo", loaded: true },
+            });
+          return;
+        }
+        reply({ session_id: sid, session_epoch: `ep-${sid}`, cwd: "/repo", loaded: true });
+      } else if (msg.method === "session.create") {
+        const created = { session_id: "s-fresh", session_epoch: "ep-fresh", cwd: "/repo", loaded: true };
+        sessions = [created, ...sessions];
+        reply(created);
+      } else if (msg.method === "session.fork") {
+        const parentId = String(msg.params?.session_id ?? "s1");
+        const forked = {
+          session_id: `${parentId}-clone`,
+          session_epoch: `ep-${parentId}-clone`,
+          parent_session_id: parentId,
+          cwd: "/repo",
+          loaded: true,
+        };
+        loadedItems[forked.session_id] = loadedItems[parentId] ?? [];
+        sessions = [forked, ...sessions];
+        reply(forked);
+      } else if (msg.method === "session.close") {
+        reply({});
+      } else if (msg.method === "session.archive") {
+        const sid = String(msg.params?.session_id);
+        const found = sessions.find((s) => s.session_id === sid);
+        sessions = sessions.filter((s) => s.session_id !== sid);
+        if (found) archived = [{ ...found, archived: true }, ...archived];
+        reply({ archived: true });
+      } else if (msg.method === "session.unarchive") {
+        const sid = String(msg.params?.session_id);
+        const found = archived.find((s) => s.session_id === sid);
+        archived = archived.filter((s) => s.session_id !== sid);
+        if (found) sessions = [{ ...found, archived: false }, ...sessions];
+        reply({ session_id: sid, archived: false });
+      } else if (msg.method === "commands.run") {
+        const line = String(msg.params?.line ?? "").trim();
+        if (line.startsWith("/name ")) {
+          const newName = line.slice("/name ".length).trim();
+          sessions = sessions.map((s) => (s.session_id === "s1" ? { ...s, name: newName } : s));
+          reply({ result: `Session renamed to ${newName}` });
+        } else if (line === "/archive") {
+          const cur = sessions.find((s) => s.session_id === "s1");
+          sessions = sessions.filter((s) => s.session_id !== "s1");
+          if (cur) archived = [{ ...cur, archived: true }, ...archived];
+          reply({ result: "Session archived" });
+        } else if (line === "/session" || line.startsWith("/session ")) {
+          reply({ result: `Active session info (${line})` });
+        } else if (line === "/clone") {
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32000, message: "session is not saved yet" },
+            }),
+          );
+        } else {
+          reply({ result: {} });
+        }
+      } else if (msg.method === "events.subscribe") {
+        const sid = msg.params?.session_id ?? "s1";
+        reply({ mode: "live", session_epoch: `ep-${sid}`, seq: 1 });
+      } else {
+        reply({});
+      }
+    };
+
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws, persistTabSession: true });
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      // #93: unnamed session captures first-prompt preview cleanly + disambiguates unnamed fallback
+      expect(formatSessionPreviewText("Hello\n  world   from preview")).toBe("Hello world from preview");
+      expect(
+        resolveSessionDisplayTitle({ session_id: "s1", name: undefined }, { s1: "Investigate flaky CI" }),
+      ).toBe("Investigate flaky CI");
+      expect(resolveSessionDisplayTitle({ session_id: "abcd1234-ef", name: undefined }, {}, true)).toBe(
+        "New thread · abcd12",
+      );
+      expect(store.sessionPreviews()["s1"]).toBe("Investigate flaky CI");
+
+      // #70: /session and /session <id> forward to commands.run instead of opening /resume
+      await store.sendPrompt("/session");
+      await store.sendPrompt("/session s2");
+      expect(
+        ws.sent.filter((m) => m.method === "commands.run").map((m) => m.params?.line),
+      ).toEqual(["/session", "/session s2"]);
+
+      // #57: /name syncs session name locally + session/named updates sidebar even without extra list payload
+      await store.sendPrompt("/name Auth Bug");
+      await Bun.sleep(20);
+      expect(store.sessions().find((s) => s.session_id === "s1")?.name).toBe("Auth Bug");
+      sessions = sessions.map((s) => (s.session_id === "s1" ? { ...s, name: "Renamed Via Event" } : s));
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "session/named",
+          seq: 10,
+          session_id: "s1",
+          data: { name: "Renamed Via Event" },
+        },
+      });
+      await Bun.sleep(15);
+      expect(store.activeSession()?.name).toBe("Renamed Via Event");
+
+      // #57: Cross-tab storage fallback sync triggers list refresh on catalog change
+      const listBeforeBroadcast = ws.sent.filter((m) => m.method === "session.list").length;
+      sessions = [...sessions, { session_id: "s-tab2", name: "From Tab 2", cwd: "/repo", loaded: false, updated_at: 300 }];
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "mare:web:session-sync-event",
+          newValue: JSON.stringify({ kind: "catalog-changed", sourceTabId: "other-tab", at: Date.now() }),
+        }),
+      );
+      await Bun.sleep(30);
+      expect(ws.sent.filter((m) => m.method === "session.list").length).toBeGreaterThan(listBeforeBroadcast);
+      expect(store.sessions().some((s) => s.session_id === "s-tab2" && s.name === "From Tab 2")).toBe(true);
+
+      // #58: /clone on non-empty s1 forks to s1-clone and tracks forkedSessionIds + sessionCreatedSeq
+      const forkSeqBefore = store.sessionCreatedSeq();
+      await store.sendPrompt("/clone");
+      await Bun.sleep(30);
+      expect(store.activeSession()?.session_id).toBe("s1-clone");
+      expect(store.forkedSessionIds().has("s1-clone")).toBe(true);
+      expect(store.sessionCreatedSeq()).toBeGreaterThan(forkSeqBefore);
+
+      // #58: /clone on empty session shows clear user-friendly warning toast without calling session.fork
+      const forkCallsBeforeEmpty = ws.sent.filter((m) => m.method === "session.fork").length;
+      await store.switchSession("s-empty");
+      await Bun.sleep(20);
+      await store.sendPrompt("/clone");
+      await Bun.sleep(20);
+      expect(ws.sent.filter((m) => m.method === "session.fork").length).toBe(forkCallsBeforeEmpty);
+      expect(
+        store.toasts().some((t) => t.level === "warning" && t.text.toLowerCase().includes("send a message first")),
+      ).toBe(true);
+      await store.switchSession("s1");
+      await Bun.sleep(20);
+
+      // #95: Archived list + unarchive restores archived session into active list
+      await store.refreshArchivedSessions();
+      expect(store.archivedSessions().map((s) => s.session_id)).toEqual(["arch-1"]);
+      await store.unarchiveSession("arch-1");
+      expect(store.archivedSessions().some((s) => s.session_id === "arch-1")).toBe(false);
+      expect(store.sessions().some((s) => s.session_id === "arch-1")).toBe(true);
+
+      // #53: /archive on unsaved empty session where Core refuses ("Nothing saved to archive") stays on active session and does NOT broadcast session-archived
+      await store.createSession();
+      await Bun.sleep(20);
+      const unsavedSid = store.activeSession()?.session_id ?? "";
+      expect(unsavedSid).not.toBe("");
+      const prevSyncVal = localStorage.getItem("mare:web:session-sync-event");
+      const origOnSendUnsaved = ws.onSend;
+      ws.onSend = (msg, emit) => {
+        if (msg.method === "commands.run" && String(msg.params?.line ?? "").trim() === "/archive") {
+          queueMicrotask(() => {
+            emit({
+              jsonrpc: "2.0",
+              method: "event",
+              params: { type: "ui.notify", session_id: unsavedSid, data: { message: "Nothing saved to archive", level: "info" } },
+            });
+            emit({ jsonrpc: "2.0", id: msg.id, result: { result: "Nothing saved to archive" } });
+          });
+          return;
+        }
+        origOnSendUnsaved?.(msg, emit);
+      };
+      await store.sendPrompt("/archive");
+      await Bun.sleep(30);
+      ws.onSend = origOnSendUnsaved;
+      expect(store.activeSession()?.session_id).toBe(unsavedSid);
+      expect(store.toasts().some((t) => t.text.includes("Nothing saved to archive"))).toBe(true);
+      const afterSyncVal = localStorage.getItem("mare:web:session-sync-event");
+      if (afterSyncVal && afterSyncVal !== prevSyncVal) {
+        expect(JSON.parse(afterSyncVal).kind).not.toBe("session-archived");
+      }
+      await store.switchSession("s1");
+      await Bun.sleep(20);
+
+      // #53: /archive on active session closes/switches smoothly to another active session and updates lists
+      await store.sendPrompt("/archive");
+      await Bun.sleep(30);
+      expect(store.sessions().some((s) => s.session_id === "s1")).toBe(false);
+      expect(store.archivedSessions().some((s) => s.session_id === "s1")).toBe(true);
+      expect(store.activeSession()?.session_id).not.toBe("s1");
+
+      // #58: double/rapid switchSession to same target is deduplicated to 1 session.load RPC
+      const p1 = store.switchSession("s2");
+      const p2 = store.switchSession("s2");
+      await Bun.sleep(10);
+      expect(loadCallsForS2).toBe(1);
+      expect(store.sessionLoading()).toBe(true);
+      slowSwitchRelease?.();
+      await Promise.all([p1, p2]);
+      expect(store.activeSession()?.session_id).toBe("s2");
+      expect(store.sessionLoading()).toBe(false);
+
+      // Wave W2 follow-up (#7): normalizeSessionSummary clears stale local name when server omits name
+      await store.sendPrompt("/name Temp Name");
+      await Bun.sleep(20);
+      sessions = sessions.map((s) =>
+        s.session_id === "s2" ? { session_id: "s2", cwd: "/repo", loaded: true, updated_at: 500 } : s,
+      );
+      await store.refreshSessions();
+      await Bun.sleep(20);
+      expect(store.activeSession()?.name).toBeUndefined();
+      expect(store.sessions().find((s) => s.session_id === "s2")?.name).toBeUndefined();
+
+      // Wave W2 follow-up (#5): cross-tab session-archived retires active session on Tab 2 and selects next active thread (retrying if target session is already loading concurrently)
+      expect(store.activeSession()?.session_id).toBe("s2");
+      sessions = sessions.filter((s) => s.session_id !== "s2");
+      let injectAlreadyLoading = true;
+      const origOnSend = ws.onSend;
+      ws.onSend = (msg, emit) => {
+        if (msg.method === "session.load" && injectAlreadyLoading) {
+          injectAlreadyLoading = false;
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32000, message: `session is already loading: ${msg.params?.session_id}` },
+            }),
+          );
+          return;
+        }
+        origOnSend?.(msg, emit);
+      };
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "mare:web:session-sync-event",
+          newValue: JSON.stringify({
+            kind: "session-archived",
+            sessionId: "s2",
+            sourceTabId: "other-tab",
+            at: Date.now(),
+          }),
+        }),
+      );
+      await Bun.sleep(140);
+      ws.onSend = origOnSend;
+      expect(injectAlreadyLoading).toBe(false);
+      expect(store.activeSession()?.session_id).not.toBe("s2");
+      expect(store.activeSession()).not.toBeNull();
+      expect(store.sessions().some((s) => s.session_id === "s2")).toBe(false);
+
+      // Wave W2 follow-up (#4): getComposerDraft warns once on dropped >512 KB attachment after reload & sendPrompt guards hollow attachments
+      const bigBody = "z".repeat(600 * 1024);
+      store.saveComposerDraft("s-reload-big", {
+        text: "",
+        attachments: [
+          { id: "a-big", kind: "file", name: "big-600k.log", mime: "text/plain", size: bigBody.length, textContent: bigBody },
+        ],
+        history: [],
+      });
+      // Simulate reload by clearing in-memory draft map via fresh store instance sharing localStorage
+      const store2 = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => new SessionMockWs(), persistTabSession: true });
+      const restored = store2.getComposerDraft("s-reload-big");
+      expect(restored).toBeNull();
+      expect(
+        store2.toasts().some((t) => t.level === "warning" && t.text.includes("big-600k.log")),
+      ).toBe(true);
+      store2.stop();
+
+      let hollowErr = "";
+      try {
+        await store.sendPrompt("", "prompt", [
+          { id: "hollow", kind: "file", name: "hollow.log", mime: "text/plain", size: 600_000 },
+        ]);
+      } catch (err) {
+        hollowErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(hollowErr.toLowerCase()).toContain("attachment");
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
   });
 });
 

@@ -13,6 +13,7 @@ import { PluginsView, SettingsView } from "../src/components/ManagementViews";
 import { Sidebar } from "../src/components/Sidebar";
 import { StatusBar } from "../src/components/StatusBar";
 import { ReasoningBlock, serializeEntryToMarkdown, Timeline, TimelineEntryView } from "../src/components/Timeline";
+import { GoalToolView, PlanToolView, TodoToolView, WebToolView } from "../src/components/tools/ToolRenderers";
 import { MareThemeProvider, NodeView } from "@mare-web/node-renderer";
 import { aggregateEntryFileChanges, aggregateTimelineFileChanges } from "../src/components/tool-registry";
 import { ToolCard } from "../src/components/ToolCard";
@@ -22,6 +23,11 @@ import { OverlaySurface } from "../src/surfaces/OverlaySurface";
 import { WidgetArea } from "../src/surfaces/WidgetArea";
 import type { WebSocketLike } from "../src/rpc/client";
 import { createMareStore } from "../src/state/store";
+import {
+  consumeDroppedLargeAttachmentNames,
+  loadPersistedComposerDraft,
+  savePersistedComposerDraft,
+} from "../src/state/composerDrafts";
 import { applyTimelineEventImmutable, type TimelineEntry, type ToolCallView } from "../src/state/timeline";
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
@@ -702,7 +708,7 @@ describe("Plugin UI surfaces", () => {
     expect(ran).toEqual(["model"]);
   });
 
-  test("Composer opens help on '?' when empty and ToolCard/ReasoningBlock respect expandSignal (Ctrl+O)", async () => {
+  test("Composer allows literal '?' when empty (#52) and ToolCard/ReasoningBlock respect expandSignal (Ctrl+O)", async () => {
     let helpOpened = 0;
     const compRoot = mount(() => (
       <Composer
@@ -720,8 +726,10 @@ describe("Plugin UI surfaces", () => {
     ));
     const ta = compRoot.querySelector("textarea") as HTMLTextAreaElement;
     expect(ta.getAttribute("aria-label")).toBe("Message input");
-    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
-    expect(helpOpened).toBe(1);
+    const qEv = new KeyboardEvent("keydown", { key: "?", bubbles: true, cancelable: true });
+    ta.dispatchEvent(qEv);
+    expect(qEv.defaultPrevented).toBe(false);
+    expect(helpOpened).toBe(0);
 
     const cardRoot = mount(() => (
       <TimelineEntryView
@@ -944,6 +952,14 @@ describe("Rich plugin tool renderers & interactive upgrades", () => {
     expect(fetchCalls).toBe(0);
     expect(document.body.querySelector('[data-component="select-preview"]')?.textContent).toContain("speed=high");
     const items = Array.from(document.body.querySelectorAll("button.session-item")) as HTMLButtonElement[];
+    // #62: Parked mouseenter without pointer movement does not hijack initial selection
+    items[1]!.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await Bun.sleep(10);
+    expect(document.body.querySelector('[data-component="select-preview"]')?.textContent).toContain("speed=high");
+    // Actual pointer movement (>= 2px) updates selection via hover
+    const optsList = document.body.querySelector("#select-options-list")!;
+    optsList.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 }));
+    optsList.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 30, clientY: 30 }));
     items[1]!.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
     await Bun.sleep(10);
     expect(document.body.querySelector('[data-component="select-preview"]')?.textContent).toContain("Thorough");
@@ -2676,10 +2692,20 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       filter: "Beta",
     });
 
-    // Global shortcut Ctrl+S keydown must NOT be hijacked by dialog
+    // Undeclared shortcut Ctrl+B must NOT be hijacked by dialog, while declared Ctrl+S resolves (#61)
+    const ctrlB = new KeyboardEvent("keydown", { key: "b", ctrlKey: true, cancelable: true, bubbles: true });
+    document.body.querySelector('[role="dialog"]')?.dispatchEvent(ctrlB);
+    expect(ctrlB.defaultPrevented).toBe(false);
     const ctrlS = new KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true, bubbles: true });
     document.body.querySelector('[role="dialog"]')?.dispatchEvent(ctrlS);
-    expect(ctrlS.defaultPrevented).toBe(false);
+    expect(ctrlS.defaultPrevented).toBe(true);
+    expect(resolved.pop()).toMatchObject({
+      index: 1,
+      item_id: "b",
+      value: "beta",
+      key: "ctrl+s",
+      filter: "Beta",
+    });
 
     // Filtering to zero matches disables key/confirm buttons and suppresses Enter
     filterIn.value = "NoMatchXYZ";
@@ -3726,7 +3752,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(sendBtn.disabled).toBe(true);
 
     // Resolve s2 send -> Send unlocks, switch s2 -> s1, then settle first-visit s1 lateRoundTripFile:
-    // monotonic sessionGeneration (0 != 2) must reject late first-visit s1 attachment & keep s1 history cleared!
+    // monotonic sessionGeneration rejects late first-visit s1 attachment while preserving s1's own history (#50/#80)!
     resolveS2Send();
     await Bun.sleep(15);
     expect(sendBtn.disabled).toBe(false);
@@ -3740,7 +3766,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(root.textContent).not.toContain("s1-roundtrip.txt");
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
     await Bun.sleep(5);
-    expect(textarea.value).toBe("");
+    expect(textarea.value).toBe("failing s1 message");
   });
 
   test("InteractionDialog clears selection when ui.select.update deletes active tab unless item ID matches", async () => {
@@ -5824,10 +5850,24 @@ describe("Studio workbench shell & harness layout", () => {
       await Bun.sleep(15);
       expect(sent.filter((m) => m.method === "subagent.steer").length).toBe(0);
 
-      // 4. Cross-session child peek from Sidebar switches session AND preserves focusedSubagentId in Inspector
-      const expandOther = root.querySelector('button[aria-label="Expand subagents for Other"]') as HTMLButtonElement;
+      // 4. Non-active child in session.list is a forked session (even without source_leaf_entry_id), while subagents come from subagents prop
+      const expandOther = root.querySelector('button[aria-label="Expand forked sessions for Other"]') as HTMLButtonElement;
       expandOther.click();
       await Bun.sleep(15);
+      const forkedOpenBtn = root.querySelector('button[aria-label="Open forked session Other child"]') as HTMLButtonElement;
+      forkedOpenBtn.click();
+      await Bun.sleep(40);
+      expect(store.activeSession()?.session_id).toBe("c-other");
+
+      // Switch to Other and peek its subagent c-other from subagent.list
+      (root.querySelectorAll(".session-item-select")[1] as HTMLButtonElement).click();
+      await Bun.sleep(60);
+      expect(store.activeSession()?.session_id).toBe("s-other");
+      const expandOtherSub = root.querySelector('button[aria-label="Expand child threads for Other"]') as HTMLButtonElement;
+      if (expandOtherSub) {
+        expandOtherSub.click();
+        await Bun.sleep(15);
+      }
       const childPeekBtn = root.querySelector('button[aria-label="Peek child Other child"]') as HTMLButtonElement;
       childPeekBtn.click();
       await Bun.sleep(60);
@@ -7427,5 +7467,994 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     );
 
     store.stop();
+  });
+
+  test("#50, #59, #80: Composer persists per-session draft/attachments/history across reloads, deduplicates files, and quotes @ mentions with spaces", async () => {
+    localStorage.clear();
+    const [sid, setSid] = createSignal("s-alpha");
+    const sent: Array<{ text: string; attachments: any[] }> = [];
+    const root = mount(() => (
+      <Composer
+        sessionId={sid()}
+        disabled={false}
+        busy={false}
+        queue={[]}
+        commands={[]}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+        onSend={async (text, _mode, attachments) => {
+          sent.push({ text, attachments: attachments ?? [] });
+        }}
+        workspaceFiles={["src/app.ts", 'docs/my "quoted" guide.md']}
+        getSessionDraft={loadPersistedComposerDraft}
+        saveSessionDraft={savePersistedComposerDraft}
+      />
+    ));
+
+    const ta = root.querySelector("textarea") as HTMLTextAreaElement;
+    // #59: @ mention with spaces and quotes inserts @"..." and unclosed @" continues matching
+    ta.value = '@"my ';
+    ta.selectionStart = ta.value.length;
+    ta.selectionEnd = ta.value.length;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    const mentionItem = Array.from(root.querySelectorAll('[data-component="mention-popup"] .slash-item')).find((el) =>
+      el.textContent?.includes("quoted"),
+    ) as HTMLButtonElement | undefined;
+    expect(mentionItem).toBeDefined();
+    mentionItem!.click();
+    await Bun.sleep(10);
+    expect(ta.value).toBe('@"docs/my \\"quoted\\" guide.md" ');
+
+    // #80: identical file attachment dropped/selected twice is deduplicated
+    const f1 = new File(["same-bytes"], "dup.txt", { type: "text/plain", lastModified: 100 });
+    const f2 = new File(["same-bytes"], "dup.txt", { type: "text/plain", lastModified: 100 });
+    const fileInput = root.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(fileInput, "files", { value: [f1, f2], configurable: true });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(30);
+    expect(root.querySelectorAll(".composer-attachment-chip").length).toBe(1);
+
+    // Record history entry on s-alpha via keyboard submit, then set new unsent draft
+    ta.value = "First prompt in alpha";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(20);
+    expect(sent.length).toBe(1);
+
+    ta.value = "Unsent alpha draft";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    Object.defineProperty(fileInput, "files", {
+      value: [new File(["alpha-draft"], "note.txt", { type: "text/plain" })],
+      configurable: true,
+    });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(30);
+
+    // Switch to s-beta -> clean composer, zero leakage
+    setSid("s-beta");
+    await Bun.sleep(20);
+    expect(ta.value).toBe("");
+    expect(root.querySelectorAll(".composer-attachment-chip").length).toBe(0);
+
+    // Persist check for reload survival (#50 & #80)
+    const savedAlpha = loadPersistedComposerDraft("s-alpha");
+    expect(savedAlpha?.text).toBe("Unsent alpha draft");
+    expect(savedAlpha?.attachments.map((a) => a.name)).toEqual(["note.txt"]);
+    expect(savedAlpha?.history).toContain("First prompt in alpha");
+
+    // #60: removing an attachment returns focus to composer textarea
+    setSid("s-alpha");
+    await Bun.sleep(20);
+    expect(ta.value).toBe("Unsent alpha draft");
+    const rmBtn = root.querySelector(".composer-attachment-chip button") as HTMLButtonElement;
+    rmBtn.focus();
+    rmBtn.click();
+    await Bun.sleep(15);
+    expect(document.activeElement === ta).toBe(true);
+
+    // #60: clicking Send button returns focus to composer textarea
+    const sendBtn = root.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    sendBtn.focus();
+    sendBtn.click();
+    await Bun.sleep(20);
+    expect(document.activeElement === ta).toBe(true);
+    localStorage.clear();
+  });
+
+  test("#51, #55, #60, #77, #83, #95: header rename, modal shortcut guards, Alt+X toggle, mgmt Escape over background approval, Sidebar archive/unarchive", async () => {
+    localStorage.clear();
+    class W2AppWs implements WebSocketLike {
+      readyState = 1;
+      sent: any[] = [];
+      activeSessions = [
+        { session_id: "s1", name: "Main", cwd: "/repo", loaded: true },
+        { session_id: "s2", name: "Backup", cwd: "/repo", loaded: false },
+      ];
+      private listeners: MockListenerMap = new Map();
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emitMsg(payload: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(payload) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        if (!msg.method) return;
+        const reply = (res: unknown) =>
+          queueMicrotask(() => this.emitMsg({ jsonrpc: "2.0", id: msg.id, result: res }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: [
+                "session.list",
+                "session.update",
+                "session.archive",
+                "session.unarchive",
+                "session.close",
+                "session.create",
+                "ui.attach",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s1", session_epoch: "ep1", name: "Main", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          if (msg.params?.archived) {
+            reply({ data: [{ session_id: "arch-old", name: "Old Arch", cwd: "/repo", archived: true }], next_cursor: null });
+          } else {
+            reply({ data: [...this.activeSessions], next_cursor: null });
+          }
+        } else if (msg.method === "session.update") {
+          this.activeSessions = this.activeSessions.map((item) =>
+            item.session_id === msg.params.session_id ? { ...item, name: msg.params.name } : item,
+          );
+          reply({ session_id: msg.params.session_id, name: msg.params.name, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.archive") {
+          reply({ archived: true });
+        } else if (msg.method === "session.unarchive") {
+          reply({ session_id: msg.params.session_id, archived: false });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else {
+          reply({});
+        }
+      }
+    }
+
+    const ws = new W2AppWs();
+    const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(30);
+
+    const root = mount(() => <App store={store} />);
+    await Bun.sleep(30);
+    const composerTa = root.querySelector(".composer-textarea") as HTMLTextAreaElement;
+    expect(composerTa).not.toBeNull();
+
+    // #51: Header rename Escape discards without RPC; Enter submits once even if blur fires right after
+    const titleBtn = root.querySelector('button[title*="Click to rename"]') as HTMLButtonElement;
+    titleBtn.click();
+    await Bun.sleep(10);
+    let renameInput = root.querySelector('input[aria-label="Rename session"]') as HTMLInputElement;
+    renameInput.value = "Discarded Name";
+    renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    renameInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    renameInput.dispatchEvent(new Event("blur", { bubbles: true }));
+    await Bun.sleep(15);
+    expect(ws.sent.filter((m) => m.method === "session.update").length).toBe(0);
+
+    (root.querySelector('button[title*="Click to rename"]') as HTMLButtonElement).click();
+    await Bun.sleep(10);
+    renameInput = root.querySelector('input[aria-label="Rename session"]') as HTMLInputElement;
+    renameInput.value = "Committed Name";
+    renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    renameInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    renameInput.dispatchEvent(new Event("blur", { bubbles: true }));
+    await Bun.sleep(20);
+    expect(ws.sent.filter((m) => m.method === "session.update").length).toBe(1);
+    expect(store.activeSession()?.name).toBe("Committed Name");
+
+    // #77: Alt+X toggles Command Palette open and then closed even when focused in palette filter input
+    composerTa.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "x", altKey: true, bubbles: true, cancelable: true }));
+    await Bun.sleep(20);
+    const palInput = document.body.querySelector(
+      'input[aria-label="Filter commands, actions, shortcuts, and sessions"]',
+    ) as HTMLInputElement;
+    expect(palInput).not.toBeNull();
+    palInput.focus();
+
+    // #55: While Command Palette modal is open, Ctrl+I and Ctrl+F must NOT open inspector or search
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "i", ctrlKey: true, bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(root.querySelector('input[aria-label="Search transcript"]') === null).toBe(true);
+    expect(root.querySelector(".inspector-pane:not(.collapsed)") === null).toBe(true);
+
+    // Alt+X closes Command Palette and restores focus (#77 & #60)
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "x", altKey: true, bubbles: true, cancelable: true }));
+    await Bun.sleep(40);
+    const palOpenAfterAltX = Boolean(
+      document.body.querySelector(
+        '.dialog-content:not([data-closed]) input[aria-label="Filter commands, actions, shortcuts, and sessions"]',
+      ),
+    );
+    expect(palOpenAfterAltX).toBe(false);
+    const activeTagAfterAltX = document.activeElement?.tagName;
+    expect(activeTagAfterAltX).toBe("TEXTAREA");
+    expect((document.activeElement as HTMLElement)?.className).toContain("composer-textarea");
+    expect(document.activeElement === root.querySelector(".composer-textarea")).toBe(true);
+
+    // #60: Search close returns focus to composer when triggered from composer
+    composerTa.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+    await Bun.sleep(20);
+    const searchInput = root.querySelector('input[aria-label="Search transcript"]') as HTMLInputElement;
+    expect(searchInput !== null).toBe(true);
+    const closeSearchBtn = root.querySelector('button[aria-label="Close transcript search"]') as HTMLButtonElement;
+    closeSearchBtn.click();
+    await Bun.sleep(15);
+    expect(document.activeElement?.tagName).toBe("TEXTAREA");
+
+    // #60: Toast dismiss recovers focus when dismiss button held focus
+    store.notify("Dismiss focus check", "error");
+    await Bun.sleep(20);
+    const dismissBtn = root.querySelector(".toast-dismiss") as HTMLButtonElement;
+    expect(dismissBtn !== null).toBe(true);
+    dismissBtn.focus();
+    dismissBtn.click();
+    await Bun.sleep(20);
+    expect(document.activeElement?.tagName).toBe("TEXTAREA");
+
+    // #83: Management view Escape returns to thread even if a background approval is pending
+    ws.emitMsg({
+      jsonrpc: "2.0",
+      id: 7701,
+      method: "approval.request",
+      params: { session_id: "s1", tool: "bash", summary: "Run echo", args: { command: "echo hi" } },
+    });
+    await Bun.sleep(15);
+    const settingsNav = Array.from(root.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Settings"),
+    ) as HTMLButtonElement;
+    settingsNav.click();
+    await Bun.sleep(20);
+    const mgmtRoot = root.querySelector(".mgmt-scroll-wrap") as HTMLElement;
+    expect(mgmtRoot !== null).toBe(true);
+    const mgmtHeading = mgmtRoot.querySelector("button, input, a") as HTMLElement | null;
+    mgmtHeading?.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Bun.sleep(20);
+    const mgmtStillOpen = Boolean(root.querySelector(".mgmt-scroll-wrap"));
+    expect(mgmtStillOpen).toBe(false);
+
+    // #95: Sidebar Archived toggle & Unarchive control
+    const archivedToggle = Array.from(root.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Archived"),
+    ) as HTMLButtonElement;
+    expect(archivedToggle).toBeDefined();
+    archivedToggle.click();
+    await Bun.sleep(25);
+    const unarchiveBtn = root.querySelector('button[aria-label^="Unarchive session"]') as HTMLButtonElement | null;
+    expect(unarchiveBtn !== null).toBe(true);
+    unarchiveBtn!.click();
+    await Bun.sleep(20);
+    expect(ws.sent.some((m) => m.method === "session.unarchive" && m.params?.session_id === "arch-old")).toBe(true);
+
+    store.stop();
+    localStorage.clear();
+  });
+
+  test("#60 (steer), #61, #63, #64, #87, #99 & W1-v2 Bidi: Dialog keys/scroll/validation, ApprovalCard Enter, SubagentRunCard steer/cancel/bidi", async () => {
+    // 1. #61 & #64: ui.select deduplicates matching body vs preview, opens at scrollTop = 0, supports Home/End/PageDown, footer action keys, Escape clears filter first, tab switching, multi-select Space/Enter
+    const sameMd = "# Shared Plan\n\n- Step 1\n- Step 2\n\n" + Array.from({ length: 20 }, (_, i) => `Detail ${i}`).join("\n\n");
+    const selectResults: unknown[] = [];
+    const [selDlg, setSelDlg] = createSignal<any>({
+      kind: "select",
+      rpcId: "sel-plan",
+      params: {
+        title: "Plan review",
+        body: [{ type: "span", text: sameMd }],
+        selected: 0,
+        keys: [{ key: "w", label: "workspace" }],
+        tabs: [
+          {
+            label: "Plan",
+            items: [
+              { label: "Approve", preview: { type: "markdown", text: sameMd } },
+              { label: "Revise", preview: { type: "markdown", text: sameMd } },
+              { label: "Third" },
+              { label: "Fourth" },
+            ],
+          },
+          {
+            label: "Diff",
+            items: [{ label: "Inspect diff", preview: { type: "span", text: "diff --git a b" } }],
+          },
+        ],
+      },
+      resolve: (v: unknown) => selectResults.push(v),
+      reject: () => {},
+    });
+    mount(() => <InteractionDialog dialog={selDlg()} onClear={() => setSelDlg(undefined)} />);
+    await Bun.sleep(25);
+
+    const dlgBody = document.body.querySelector(".dialog-body") as HTMLElement;
+    expect(dlgBody.scrollTop).toBe(0);
+    // Duplicate body omitted when preview renders same markdown
+    expect(document.body.querySelector(".select-body")).toBeNull();
+    expect(document.body.querySelector(".select-preview-pane")).not.toBeNull();
+
+    // Filter + Escape clears filter first before dismissing dialog (#61)
+    const filterInput = document.body.querySelector(".dialog-content input") as HTMLInputElement;
+    filterInput.focus();
+    filterInput.value = "Th";
+    filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    filterInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(filterInput.value).toBe("");
+    expect(selDlg()).toBeDefined();
+
+    // Home/End navigation (#61)
+    filterInput.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    let selectedOpt = document.body.querySelector('[role="option"][aria-selected="true"]');
+    expect(selectedOpt?.textContent).toContain("Fourth");
+    filterInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    selectedOpt = document.body.querySelector('[role="option"][aria-selected="true"]');
+    expect(selectedOpt?.textContent).toContain("Approve");
+
+    // Tab switch via ] key when filter empty (#61)
+    filterInput.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(document.body.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain("Diff");
+    expect(document.body.textContent).toContain("diff --git a b");
+
+    // Footer action key 'w' triggers workspace action when focused outside filter text entry (e.g. listbox/button)
+    const optionBtn = document.body.querySelector('[role="option"]') as HTMLElement;
+    optionBtn.focus();
+    optionBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(selectResults[0]).toMatchObject({ index: 0, key: "w" });
+
+    // Multi-select Space toggles and Enter confirms (#61)
+    const multiResults: unknown[] = [];
+    setSelDlg({
+      kind: "select",
+      rpcId: "sel-multi",
+      params: {
+        title: "Multi",
+        multi: true,
+        items: [{ label: "Alpha" }, { label: "Beta" }],
+      },
+      resolve: (v: unknown) => multiResults.push(v),
+      reject: () => {},
+    });
+    await Bun.sleep(20);
+    const mFilter = document.body.querySelector(".dialog-content input") as HTMLInputElement;
+    mFilter.focus();
+    mFilter.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    mFilter.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(multiResults[0]).toMatchObject({ selected_indices: [0] });
+    setSelDlg(undefined);
+    await Bun.sleep(15);
+
+    // 2. #63: ui.questions focuses primary option (NOT Skip) and validates allow_skip: false
+    const qResults: unknown[] = [];
+    const [qDlg, setQDlg] = createSignal<any>({
+      kind: "questions",
+      rpcId: "q-req",
+      params: {
+        title: "Required Q",
+        questions: [
+          {
+            id: "q1",
+            question: "Choose strategy",
+            header: "Strategy",
+            multi_select: true,
+            allow_skip: false,
+            options: [{ label: "Option One" }, { label: "Option Two" }],
+          },
+        ],
+      },
+      resolve: (v: unknown) => qResults.push(v),
+      reject: () => {},
+    });
+    const qCleanup = render(() => <InteractionDialog dialog={qDlg()} onClear={() => setQDlg(undefined)} />, document.body.appendChild(document.createElement("div")));
+    await Bun.sleep(25);
+    expect((document.activeElement as HTMLElement)?.textContent).not.toContain("Skip");
+    const qSubmit = Array.from(document.body.querySelectorAll(".dialog-content:not([data-closed]) .dialog-footer button")).find((b) =>
+      b.textContent?.includes("Submit"),
+    ) as HTMLButtonElement;
+    qSubmit.click();
+    await Bun.sleep(10);
+    expect(qResults.length).toBe(0);
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("Please answer");
+    setQDlg(undefined);
+    qCleanup();
+    await Bun.sleep(25);
+
+    // 3. #87: ui.confirm y/n and ui.editor Ctrl+Enter submit + dirty Escape discard confirmation bar
+    const confirmResults: unknown[] = [];
+    const [cDlg, setCDlg] = createSignal<any>({
+      kind: "confirm",
+      rpcId: "cf-1",
+      params: { prompt: "Proceed?" },
+      resolve: (v: unknown) => confirmResults.push(v),
+      reject: () => {},
+    });
+    const cCleanup = render(() => <InteractionDialog dialog={cDlg()} onClear={() => setCDlg(undefined)} />, document.body.appendChild(document.createElement("div")));
+    await Bun.sleep(20);
+    document.body
+      .querySelector(".dialog-content:not([data-closed])")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "y", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(confirmResults[0]).toEqual({ confirmed: true });
+    setCDlg(undefined);
+    cCleanup();
+    await Bun.sleep(25);
+
+    const edResults: unknown[] = [];
+    const [eDlg, setEDlg] = createSignal<any>({
+      kind: "editor",
+      rpcId: "ed-1",
+      params: { title: "Edit", prefill: "hello" },
+      resolve: (v: unknown) => edResults.push(v),
+      reject: () => {},
+    });
+    const eCleanup = render(() => <InteractionDialog dialog={eDlg()} onClear={() => setEDlg(undefined)} />, document.body.appendChild(document.createElement("div")));
+    await Bun.sleep(20);
+    const edTa = document.body.querySelector(".dialog-content:not([data-closed]) textarea") as HTMLTextAreaElement;
+    edTa.focus();
+    edTa.value = "hello modified";
+    edTa.dispatchEvent(new Event("input", { bubbles: true }));
+    edTa.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    // Dirty Escape prompts discard confirmation instead of dismissing immediately
+    expect(eDlg()).toBeDefined();
+    expect(document.body.textContent).toContain("Discard");
+    edTa.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(edResults[0]).toEqual({ text: "hello modified" });
+    setEDlg(undefined);
+    eCleanup();
+    await Bun.sleep(25);
+
+    // 4. #87: ApprovalCard deny reason input submits denial on Enter
+    const approvalDecisions: any[] = [];
+    const apRoot = mount(() => (
+      <ApprovalCard
+        approval={{
+          rpcId: 8801,
+          params: { session_id: "s1", tool: "bash", summary: "Run cmd", args: { command: "ls" } } as any,
+          resolve: () => {},
+        }}
+        onAnswer={(decision, _amend, reason) => approvalDecisions.push({ decision, reason })}
+      />
+    ));
+    const reasonInput = apRoot.querySelector('input[aria-label="Optional reason for denial"]') as HTMLInputElement;
+    reasonInput.value = "Unsafe command";
+    reasonInput.dispatchEvent(new Event("input", { bubbles: true }));
+    reasonInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(approvalDecisions[0]).toEqual({ decision: "deny", reason: "Unsafe command" });
+
+    // 5. #60 (steer focus), #99 (steer Escape, Cancel confirmation, non-redundant 'cancelled'), & W1-v2 Bidi on ReasoningBlock/SubagentRunCard/CustomEntryCard/TodoToolView/GoalToolView
+    const cancelledSub = {
+      subagent_id: "sub-can",
+      agent: "helper\u202efdp",
+      name: "helper\u202efdp",
+      task: "Review\u202ecmd",
+      status: "cancelled" as const,
+      error: "cancelled",
+      started_at_ms: 1000,
+      ended_at_ms: 2000,
+    };
+    const runningSub = {
+      subagent_id: "sub-run",
+      agent: "worker\u202eexe",
+      name: "worker\u202eexe",
+      task: "Check logs",
+      status: "running" as const,
+      started_at_ms: 1000,
+    };
+    const cancelCalls: string[] = [];
+    const subRoot = mount(() => (
+      <div>
+        <ReasoningBlock text={"Secret \u202efdp thinking"} />
+        <TimelineEntryView entry={{ kind: "custom", id: "cust-bidi", customType: "note\u202efdp", data: { title: "Custom\u202ecard" } }} />
+        <TodoToolView
+          tool={{
+            toolCallId: "tc-todo",
+            name: "todo_write",
+            status: "completed",
+            argumentsText: "{}",
+            arguments: { todos: [{ id: "1", content: "Task \u202efdp", status: "pending" }] },
+          }}
+        />
+        <GoalToolView
+          tool={{
+            toolCallId: "tc-goal",
+            name: "create_goal",
+            status: "completed",
+            argumentsText: "{}",
+            arguments: { objective: "Ship \u202efdp", status: "in_progress" },
+          }}
+        />
+        <TimelineEntryView
+          entry={{
+            kind: "assistant",
+            id: "asst-sub",
+            blocks: [
+              {
+                type: "tool_call",
+                toolCallId: "tc-sublist",
+                name: "subagent_list",
+                argumentsText: "{}",
+                output: "",
+                outputByteOffset: 0,
+                status: "completed",
+                details: { agents: [cancelledSub, runningSub] },
+              },
+            ],
+          }}
+          subagents={[cancelledSub, runningSub]}
+          onCancelSubagent={async (id) => {
+            cancelCalls.push(id);
+          }}
+          onSteerSubagent={async () => {}}
+        />
+      </div>
+    ));
+
+    // W1-v2 Bidi: bidi controls stripped/isolated inside <bdi> with U+202C terminator when present
+    const bdis = Array.from(subRoot.querySelectorAll("bdi"));
+    expect(bdis.length).toBeGreaterThanOrEqual(4);
+    expect(bdis.every((el) => !el.textContent?.includes("\u202e") || el.textContent.includes("\u202c"))).toBe(true);
+    expect(subRoot.textContent).toContain("Ship fdp");
+    expect(subRoot.textContent).toContain("notefdp");
+
+    // #99: cancelled subagent omits redundant "cancelled: cancelled"
+    expect(subRoot.textContent).not.toContain("cancelled: cancelled");
+
+    // #60 & #99: Steer focuses input, Escape closes steer form
+    const steerBtn = Array.from(subRoot.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim() === "Steer",
+    ) as HTMLButtonElement;
+    steerBtn.click();
+    await Bun.sleep(15);
+    const steerInput = subRoot.querySelector('input[aria-label^="Steer prompt"]') as HTMLInputElement;
+    expect(steerInput).not.toBeNull();
+    expect(document.activeElement).toBe(steerInput);
+    steerInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(subRoot.querySelector('input[aria-label^="Steer prompt"]')).toBeNull();
+
+    // #99: Cancel opens confirmation alertdialog before cancelling subagent
+    const cancelBtn = Array.from(subRoot.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim() === "Cancel",
+    ) as HTMLButtonElement;
+    cancelBtn.click();
+    await Bun.sleep(20);
+    expect(cancelCalls.length).toBe(0);
+    const alertDlg = document.body.querySelector('[role="alertdialog"]');
+    expect(alertDlg).not.toBeNull();
+    const confirmCancelBtn = Array.from(alertDlg!.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Cancel subagent"),
+    ) as HTMLButtonElement;
+    confirmCancelBtn.click();
+    await Bun.sleep(20);
+    expect(cancelCalls).toEqual(["sub-run"]);
+  });
+
+  test("Wave W2 follow-ups: ui.select keyboard/focus sync, Sidebar forked child classification, >512 KB draft sanitization, and Bidi ToolRenderers", async () => {
+    // 1. ui.select with plain action keys ('w'): ArrowDown keeps DOM focus synced with highlight and Enter submits active item (NOT #select-opt-0)
+    const keySelectResults: unknown[] = [];
+    const [dlg, setDlg] = createSignal<any>({
+      kind: "select",
+      rpcId: "sel-plain-key",
+      params: {
+        title: "Action keys",
+        selected: 0,
+        keys: [
+          { key: "w", label: "workspace" },
+          { key: "ctrl+d", label: "delete" },
+        ],
+        items: [{ label: "First" }, { label: "Second" }, { label: "Third" }],
+      },
+      resolve: (v: unknown) => keySelectResults.push(v),
+      reject: () => {},
+    });
+    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(undefined)} />);
+    await Bun.sleep(25);
+
+    const filterInput = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    expect(filterInput.placeholder).toBe("Press / to filter options…");
+    expect(document.activeElement?.id).toBe("select-opt-0");
+
+    // ArrowDown twice moves BOTH aria-selected and DOM focus to #select-opt-2 ("Third")
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(document.activeElement?.id).toBe("select-opt-2");
+    expect(document.body.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain("Third");
+    expect((document.getElementById("select-opt-2") as HTMLButtonElement).tabIndex).toBe(0);
+    expect((document.getElementById("select-opt-0") as HTMLButtonElement).tabIndex).toBe(-1);
+
+    // Pressing Enter while focused on #select-opt-2 submits index 2 (never resets to #select-opt-0)
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(keySelectResults[0]).toMatchObject({ index: 2 });
+
+    // 2. ui.select with allow_search: false submits highlighted option on Enter
+    const noSearchResults: unknown[] = [];
+    setDlg({
+      kind: "select",
+      rpcId: "sel-no-search",
+      params: {
+        title: "No search",
+        allow_search: false,
+        items: [{ label: "Alpha" }, { label: "Beta" }, { label: "Gamma" }],
+      },
+      resolve: (v: unknown) => noSearchResults.push(v),
+      reject: () => {},
+    });
+    await Bun.sleep(25);
+    expect(document.activeElement?.id).toBe("select-opt-0");
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(document.activeElement?.id).toBe("select-opt-2");
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(noSearchResults[0]).toMatchObject({ index: 2 });
+
+    // 3. ui.select Escape inside filter when selectHasPlainKey(): clears filter & returns focus to active option so 'w' works immediately; empty Escape exits filter without closing
+    const escKeyResults: unknown[] = [];
+    setDlg({
+      kind: "select",
+      rpcId: "sel-filter-esc",
+      params: {
+        title: "Filter Escape",
+        keys: [{ key: "w", label: "workspace" }],
+        items: [{ label: "First" }, { label: "Second" }, { label: "Third" }],
+      },
+      resolve: (v: unknown) => escKeyResults.push(v),
+      reject: () => {},
+    });
+    await Bun.sleep(25);
+    const fIn = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    // Empty Escape from filter moves focus back to #select-opt-0 without dismissing dialog
+    fIn.focus();
+    await Bun.sleep(10);
+    fIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(dlg()).toBeDefined();
+    expect(document.activeElement?.id).toBe("select-opt-0");
+
+    // '/' enters filter, typing 'Third' filters to idx 2, Escape clears filter & returns focus to #select-opt-2, then 'w' triggers workspace on idx 2
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(document.activeElement).toBe(fIn);
+    fIn.value = "Third";
+    fIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    expect((document.getElementById("select-opt-2") as HTMLButtonElement).tabIndex).toBe(0);
+    fIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(fIn.value).toBe("");
+    expect(document.activeElement?.id).toBe("select-opt-2");
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(escKeyResults[0]).toMatchObject({ index: 2, key: "w" });
+
+    // 4. Multi-select Ctrl+Space toggles highlighted item while non-empty filter text is present
+    const multiFilterResults: unknown[] = [];
+    setDlg({
+      kind: "select",
+      rpcId: "sel-multi-ctrl-space",
+      params: {
+        title: "Multi Filter",
+        multi: true,
+        items: [{ label: "Item 1" }, { label: "Item 2" }, { label: "Item 3" }],
+      },
+      resolve: (v: unknown) => multiFilterResults.push(v),
+      reject: () => {},
+    });
+    await Bun.sleep(25);
+    const mIn = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    mIn.focus();
+    mIn.value = "Item 2";
+    mIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    mIn.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", ctrlKey: true, bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(mIn.value).toBe("Item 2");
+    mIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(multiFilterResults[0]).toMatchObject({ selected_indices: [1] });
+    setDlg(undefined);
+    await Bun.sleep(20);
+
+    // 5. Sidebar classifies non-active forked child sessions as 'session' even without forkedSessionIds/source_leaf_entry_id, and supports cross-session subagent peek
+    const selectedSids: string[] = [];
+    const peekCalls: Array<{ subId: string; parentId?: string }> = [];
+    const sbRoot = mount(() => (
+      <Sidebar
+        open={true}
+        activeSessionId="s-third"
+        forkedSessionIds={new Set()}
+        sessions={[
+          { session_id: "s-parent", name: "ParentS1", cwd: "/repo", loaded: true, updated_at: 100 },
+          { session_id: "s-fork", parent_session_id: "s-parent", name: "ParentS1 (fork)", cwd: "/repo", loaded: false, updated_at: 90 },
+          { session_id: "s-third", name: "Third S3", cwd: "/repo", loaded: true, updated_at: 110 },
+          { session_id: "s-other", name: "OtherParent", cwd: "/repo", loaded: false, updated_at: 80 },
+        ]}
+        subagents={[
+          { subagent_id: "sa-other", parent_session_id: "s-other", name: "Other sub", status: "running", started_at_ms: 10 },
+        ]}
+        onSelect={(sid) => selectedSids.push(sid)}
+        onPeekSubagent={(subId, parentId) => peekCalls.push({ subId, parentId })}
+        onCreate={() => {}}
+        onFork={() => {}}
+        onDelete={() => {}}
+      />
+    ));
+    const expandForkBtn = sbRoot.querySelector('button[aria-label="Expand forked sessions for ParentS1"]') as HTMLButtonElement;
+    expect(expandForkBtn).not.toBeNull();
+    expandForkBtn.click();
+    await Bun.sleep(10);
+    const openForkBtn = sbRoot.querySelector('button[aria-label="Open forked session ParentS1 (fork)"]') as HTMLButtonElement;
+    expect(openForkBtn).not.toBeNull();
+    openForkBtn.click();
+    expect(selectedSids).toContain("s-fork");
+    expect(peekCalls.length).toBe(0);
+
+    // Cross-session subagent from props.subagents still opens Inspector peek
+    const saBtn = sbRoot.querySelector('button[aria-label="Peek child Other sub"]') as HTMLButtonElement;
+    expect(saBtn).not.toBeNull();
+    saBtn.click();
+    expect(selectedSids).toContain("s-other");
+    expect(peekCalls).toEqual([{ subId: "sa-other", parentId: "s-other" }]);
+
+    // 6. >512 KB local attachments without path are omitted from persisted drafts instead of leaving hollow chips
+    localStorage.clear();
+    const bigText = "x".repeat(600 * 1024);
+    savePersistedComposerDraft("s-big-only", {
+      text: "",
+      attachments: [
+        { id: "big-1", kind: "file", name: "big-600k.log", mime: "text/plain", size: bigText.length, textContent: bigText },
+      ],
+      history: [],
+    });
+    expect(loadPersistedComposerDraft("s-big-only")).toBeNull();
+    expect(consumeDroppedLargeAttachmentNames("s-big-only")).toEqual(["big-600k.log"]);
+    expect(consumeDroppedLargeAttachmentNames("s-big-only")).toEqual([]);
+
+    savePersistedComposerDraft("s-mixed-att", {
+      text: "keep me",
+      attachments: [
+        { id: "big-img", kind: "image", name: "huge.png", mime: "image/png", size: 700_000, data: "a".repeat(600 * 1024) },
+        { id: "small-txt", kind: "file", name: "small.txt", mime: "text/plain", size: 5, textContent: "hello" },
+        { id: "path-txt", kind: "file", name: "repo.log", mime: "text/plain", size: bigText.length, path: "/repo/repo.log", textContent: bigText },
+      ],
+      history: [],
+    });
+    const loadedMixed = loadPersistedComposerDraft("s-mixed-att");
+    expect(loadedMixed?.text).toBe("keep me");
+    expect(loadedMixed?.attachments.map((a) => a.name)).toEqual(["small.txt", "repo.log"]);
+    expect(loadedMixed?.attachments[1]?.path).toBe("/repo/repo.log");
+    expect(loadedMixed?.attachments[1]?.textContent).toBeUndefined();
+    localStorage.clear();
+
+    // 7. PlanToolView output & WebToolView queries/targetUrl wrap bidi controls cleanly
+    const bidiToolsRoot = mount(() => (
+      <div>
+        <PlanToolView
+          tool={{
+            toolCallId: "tc-plan",
+            name: "plan",
+            status: "completed",
+            argumentsText: "{}",
+            arguments: { plan: "# Plan" },
+            output: "Raw plan output \u202efdp",
+          }}
+        />
+        <WebToolView
+          tool={{
+            toolCallId: "tc-web",
+            name: "web_search",
+            status: "completed",
+            argumentsText: "{}",
+            arguments: { queries: ["query \u202efdp"], url: "https://example.com/\u202efdp" },
+            details: { url: "https://example.com/\u202efdp" },
+          }}
+        />
+        <WebToolView
+          tool={{
+            toolCallId: "tc-web-unsafe",
+            name: "web_fetch",
+            status: "completed",
+            argumentsText: "{}",
+            arguments: { url: "javascript:alert(1)\u202efdp" },
+          }}
+        />
+      </div>
+    ));
+    const toolBdis = Array.from(bidiToolsRoot.querySelectorAll("bdi"));
+    expect(toolBdis.length).toBeGreaterThanOrEqual(4);
+    expect(toolBdis.every((el) => !el.textContent?.includes("\u202e") || el.textContent.includes("\u202c"))).toBe(true);
+    expect(bidiToolsRoot.querySelector(".tool-pre")?.textContent).toBe("Raw plan output \u202efdp\u202c");
+    expect(bidiToolsRoot.querySelector(".tool-pre bdi")?.textContent).toBe("\u202efdp\u202c");
+
+    // 8. Multi-level forked sessions (Parent -> Fork1 -> Fork2) remain visible, searchable, active-highlighted, and cycle-safe in Sidebar
+    const deepSelected: string[] = [];
+    const deepSb = mount(() => (
+      <Sidebar
+        open={true}
+        activeSessionId="s-deep-fork2"
+        sessions={[
+          { session_id: "s-deep-parent", name: "RootParent", cwd: "/repo", loaded: false, updated_at: 100 },
+          { session_id: "s-deep-fork1", parent_session_id: "s-deep-parent", name: "Fork Level 1", cwd: "/repo", loaded: false, updated_at: 95 },
+          { session_id: "s-deep-fork2", parent_session_id: "s-deep-fork1", name: "Fork Level 2", cwd: "/repo", loaded: true, updated_at: 90 },
+          { session_id: "s-cyc-a", parent_session_id: "s-cyc-b", name: "Cycle A", cwd: "/repo", loaded: false, updated_at: 80 },
+          { session_id: "s-cyc-b", parent_session_id: "s-cyc-a", name: "Cycle B", cwd: "/repo", loaded: false, updated_at: 79 },
+        ]}
+        subagents={[
+          { subagent_id: "sa-under-fork1", parent_session_id: "s-deep-fork1", name: "SubUnderFork1", status: "running", started_at_ms: 10 },
+        ]}
+        onSelect={(sid) => deepSelected.push(sid)}
+        onCreate={() => {}}
+        onFork={() => {}}
+        onDelete={() => {}}
+      />
+    ));
+    await Bun.sleep(10);
+    const deepFork2Btn = deepSb.querySelector('button[aria-label="Open forked session Fork Level 2"]') as HTMLButtonElement;
+    expect(deepFork2Btn).not.toBeNull();
+    expect(deepFork2Btn.classList.contains("active")).toBe(true);
+    expect(deepFork2Btn.getAttribute("aria-current")).toBe("true");
+    expect(deepFork2Btn.getAttribute("data-tree-depth")).toBe("2");
+    expect(deepSb.querySelector('button[aria-label="Open forked session Fork Level 1"]')).not.toBeNull();
+    expect(deepSb.querySelector('button[aria-label="Peek child SubUnderFork1"]')).not.toBeNull();
+    // Cycle-guarded sessions remain visible as roots
+    expect(deepSb.textContent).toContain("Cycle A");
+    expect(deepSb.textContent).toContain("Cycle B");
+    deepFork2Btn.click();
+    expect(deepSelected).toContain("s-deep-fork2");
+    // Search matches 2nd-level descendant
+    const deepSearch = deepSb.querySelector('input[aria-label="Search sessions"]') as HTMLInputElement;
+    deepSearch.value = "Fork Level 2";
+    deepSearch.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    expect(deepSb.querySelector('button[aria-label="Open forked session Fork Level 2"]')).not.toBeNull();
+
+    // 9. InteractionDialog dynamic focus transitions:
+    //    (a) queued select -> confirm -> elicitation keeps focus inside .dialog-content
+    //    (b) ui.select.update preserves focus in #select-options-list
+    //    (c) empty tab via ]/[ with allow_search=true & no plain keys focuses #select-options-list
+    const qConfirmRes: unknown[] = [];
+    const qElicitRes: unknown[] = [];
+    const updSelRes: unknown[] = [];
+    const [dynDlg, setDynDlg] = createSignal<PendingDialog | undefined>({
+      kind: "select",
+      rpcId: "dyn-1",
+      params: {
+        title: "Dynamic Tab Select",
+        tabs: [
+          { label: "Main", items: [{ label: "Alpha" }, { label: "Beta" }] },
+          { label: "Empty", items: [] },
+        ],
+      },
+      resolve: (r) => updSelRes.push(r),
+    });
+    mount(() => <InteractionDialog dialog={dynDlg()} />);
+    await Bun.sleep(25);
+    const optAlpha = document.getElementById("select-opt-0") as HTMLButtonElement;
+    expect(optAlpha).not.toBeNull();
+    optAlpha.focus();
+    expect(document.activeElement).toBe(optAlpha);
+    // (c) ']' from #select-opt-0 into empty tab focuses #select-options-list (not document.body)
+    optAlpha.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true }));
+    await Bun.sleep(20);
+    expect(document.activeElement?.id).toBe("select-options-list");
+    // ']' again switches back to Main tab and focuses #select-opt-0
+    document.getElementById("select-options-list")!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true }),
+    );
+    await Bun.sleep(20);
+    expect(document.activeElement?.id).toBe("select-opt-0");
+
+    // (b) ui.select.update reorders options while #select-opt-1 has focus
+    setDynDlg({
+      kind: "select",
+      rpcId: "dyn-upd",
+      params: {
+        title: "Updatable Select",
+        keys: [{ key: "w", label: "workspace" }],
+        items: [
+          { id: "i1", label: "First" },
+          { id: "i2", label: "Second" },
+        ],
+      },
+      resolve: (r) => updSelRes.push(r),
+    });
+    await Bun.sleep(25);
+    const optSecond = document.getElementById("select-opt-1") as HTMLButtonElement;
+    optSecond.focus();
+    expect(document.activeElement?.id).toBe("select-opt-1");
+    setDynDlg({
+      kind: "select",
+      rpcId: "dyn-upd",
+      params: {
+        title: "Updatable Select",
+        keys: [{ key: "w", label: "workspace" }],
+        items: [
+          { id: "i0", label: "Zero" },
+          { id: "i1", label: "First" },
+          { id: "i2", label: "Second" },
+        ],
+      },
+      resolve: (r) => updSelRes.push(r),
+    });
+    await Bun.sleep(25);
+    expect(document.activeElement?.id).toBe("select-opt-2");
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+    await Bun.sleep(15);
+    expect(updSelRes[0]).toMatchObject({ index: 2, item_id: "i2" });
+
+    // (a) Queued select -> confirm -> elicitation focuses inside .dialog-content and keeps shortcuts working
+    setDynDlg({
+      kind: "confirm",
+      rpcId: "dyn-confirm",
+      params: { prompt: "Proceed with action?" },
+      resolve: (r) => qConfirmRes.push(r),
+    });
+    await Bun.sleep(25);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.closest(".dialog-content")).not.toBeNull();
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "y", bubbles: true, cancelable: true }),
+    );
+    await Bun.sleep(15);
+    expect(qConfirmRes[0]).toEqual({ confirmed: true });
+
+    setDynDlg({
+      kind: "elicitation",
+      rpcId: "dyn-elicit",
+      params: {
+        server: "srv",
+        message: "Provide token",
+        requested_schema: { type: "object", properties: { token: { type: "string", title: "Token" } } },
+      },
+      resolve: (r) => qElicitRes.push(r),
+    });
+    await Bun.sleep(25);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.closest(".dialog-content")).not.toBeNull();
+    expect((document.activeElement as HTMLElement)?.id).toBe("elicit-token");
+    setDynDlg(undefined);
+    await Bun.sleep(20);
   });
 });

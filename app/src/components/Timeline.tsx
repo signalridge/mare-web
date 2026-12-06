@@ -16,10 +16,10 @@ import {
   Square,
   X,
 } from "lucide-solid";
-import { BidiLabel, copyCodeToClipboard, NodeView, stripBidiControls, type WireNode } from "@mare-web/node-renderer";
+import { BidiLabel, BidiText, copyCodeToClipboard, NodeView, stripBidiControls, type WireNode } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
-import { formatErrorText, isComposingKeyEvent } from "../lib/utils";
+import { focusElementSafely, formatErrorText, isComposingKeyEvent } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
 import {
   canForkTimelineEntry,
@@ -35,6 +35,14 @@ import { aggregateEntryFileChanges, parseToolDetailsRecord } from "./tool-regist
 import { ToolCard } from "./ToolCard";
 import { Button } from "./ui/button";
 import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
+import {
+  AppDialog,
+  AppDialogBody,
+  AppDialogDescription,
+  AppDialogFooter,
+  AppDialogHeader,
+  AppDialogTitle,
+} from "./ui/dialog";
 
 function workspaceBasename(cwd?: string): string | undefined {
   if (!cwd) return undefined;
@@ -95,7 +103,7 @@ export function ReasoningBlock(props: {
         </span>
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="reasoning-body-wrap">
-        <div class="reasoning-body">{props.text}</div>
+        <div class="reasoning-body"><BidiText text={props.text} /></div>
       </AppCollapsibleContent>
     </AppCollapsible>
   );
@@ -419,6 +427,9 @@ function SubagentRunCard(props: {
   const [steeringId, setSteeringId] = createSignal<string | null>(null);
   const [steerText, setSteerText] = createSignal("");
   const [busyId, setBusyId] = createSignal<string | null>(null);
+  const [confirmCancel, setConfirmCancel] = createSignal<{ id: string; title: string } | null>(null);
+  const steerBtnRefs = new Map<string, HTMLButtonElement>();
+  let cancelRestoreEl: HTMLButtonElement | null = null;
 
   const summaryText = createMemo(() => {
     let running = 0;
@@ -450,11 +461,20 @@ function SubagentRunCard(props: {
       await props.onSteerSubagent(subagentId, text);
       setSteeringId(null);
       setSteerText("");
+      queueMicrotask(() => focusElementSafely(steerBtnRefs.get(subagentId)));
     } catch {
       // Error surfaced via toast in store.
     } finally {
       setBusyId((cur) => (cur === subagentId ? null : cur));
     }
+  };
+
+  const executeCancel = (subagentId: string) => {
+    setConfirmCancel(null);
+    setBusyId(subagentId);
+    void props.onCancelSubagent?.(subagentId).finally(() => {
+      setBusyId((cur) => (cur === subagentId ? null : cur));
+    });
   };
 
   return (
@@ -470,7 +490,15 @@ function SubagentRunCard(props: {
         <For each={props.subagents}>
           {(sub) => {
             const title = () => sub.label || sub.name || sub.task || sub.subagent_id.slice(0, 12);
-            const errorMsg = () => formatErrorText(sub.error);
+            const cleanTitle = () => stripBidiControls(title());
+            const errorMsg = () => {
+              const raw = formatErrorText(sub.error);
+              if (!raw) return undefined;
+              if (sub.status === "cancelled" && raw.trim().toLowerCase() === "cancelled") {
+                return undefined;
+              }
+              return raw;
+            };
             const elapsed = () => formatSubagentElapsed(sub.started_at_ms, sub.ended_at_ms);
             const dotClass = () =>
               sub.status === "running"
@@ -485,8 +513,8 @@ function SubagentRunCard(props: {
                 <div class="subagent-run-row">
                   <div class="subagent-run-main">
                     <span class={`status-dot ${dotClass()}`} />
-                    <span class="subagent-run-label" title={sub.task || title()}>
-                      {title()}
+                    <span class="subagent-run-label" title={stripBidiControls(sub.task || title())}>
+                      <BidiLabel text={title()} />
                     </span>
                     <Show when={sub.type}>
                       {(t) => <span class="subagent-type-pill">{t()}</span>}
@@ -500,7 +528,7 @@ function SubagentRunCard(props: {
                       <button
                         type="button"
                         class="btn btn-ghost btn-sm"
-                        aria-label={`Peek subagent ${title()}`}
+                        aria-label={`Peek subagent ${cleanTitle()}`}
                         onClick={() => props.onPeekSubagent?.(sub.subagent_id)}
                       >
                         <Eye size={12} />
@@ -509,9 +537,10 @@ function SubagentRunCard(props: {
                     </Show>
                     <Show when={sub.status === "running" && props.onSteerSubagent}>
                       <button
+                        ref={(el) => steerBtnRefs.set(sub.subagent_id, el)}
                         type="button"
                         class="btn btn-ghost btn-sm"
-                        aria-label={`Steer subagent ${title()}`}
+                        aria-label={`Steer subagent ${cleanTitle()}`}
                         onClick={() => {
                           if (steeringId() === sub.subagent_id) {
                             setSteeringId(null);
@@ -530,12 +559,10 @@ function SubagentRunCard(props: {
                         type="button"
                         class="btn btn-ghost btn-sm text-destructive"
                         disabled={busyId() === sub.subagent_id}
-                        aria-label={`Cancel subagent ${title()}`}
-                        onClick={() => {
-                          setBusyId(sub.subagent_id);
-                          void props.onCancelSubagent?.(sub.subagent_id).finally(() => {
-                            setBusyId((cur) => (cur === sub.subagent_id ? null : cur));
-                          });
+                        aria-label={`Cancel subagent ${cleanTitle()}`}
+                        onClick={(e) => {
+                          cancelRestoreEl = e.currentTarget;
+                          setConfirmCancel({ id: sub.subagent_id, title: cleanTitle() });
                         }}
                       >
                         <Square size={11} />
@@ -546,8 +573,8 @@ function SubagentRunCard(props: {
                 </div>
                 <Show when={errorMsg()}>
                   {(err) => (
-                    <div class="text-[12px] text-destructive px-1 truncate" title={err()}>
-                      {err()}
+                    <div class="text-[12px] text-destructive px-1 truncate" title={stripBidiControls(err())}>
+                      <BidiText text={err()} />
                     </div>
                   )}
                 </Show>
@@ -560,9 +587,12 @@ function SubagentRunCard(props: {
                     }}
                   >
                     <input
+                      ref={(el) => {
+                        queueMicrotask(() => focusElementSafely(el));
+                      }}
                       type="text"
                       class="input input-sm"
-                      aria-label={`Steer prompt for ${title()}`}
+                      aria-label={`Steer prompt for ${cleanTitle()}`}
                       placeholder="Send steering instruction…"
                       value={steerText()}
                       onInput={(e) => setSteerText(e.currentTarget.value)}
@@ -570,6 +600,13 @@ function SubagentRunCard(props: {
                         if (isComposingKeyEvent(e)) {
                           if (e.key === "Enter") e.preventDefault();
                           e.stopPropagation();
+                          return;
+                        }
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSteeringId(null);
+                          queueMicrotask(() => focusElementSafely(steerBtnRefs.get(sub.subagent_id)));
                           return;
                         }
                         if (e.key === "Enter") {
@@ -585,7 +622,14 @@ function SubagentRunCard(props: {
                     >
                       Send
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setSteeringId(null)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setSteeringId(null);
+                        queueMicrotask(() => focusElementSafely(steerBtnRefs.get(sub.subagent_id)));
+                      }}
+                    >
                       Close
                     </Button>
                   </form>
@@ -595,6 +639,43 @@ function SubagentRunCard(props: {
           }}
         </For>
       </div>
+      <AppDialog
+        open={Boolean(confirmCancel())}
+        onOpenChange={(open) => {
+          if (!open) setConfirmCancel(null);
+        }}
+        role="alertdialog"
+        dataComponent="cancel-subagent-dialog"
+        fallbackFocus={() => cancelRestoreEl}
+        onCloseAutoFocus={(e) => {
+          const target = cancelRestoreEl;
+          cancelRestoreEl = null;
+          if (focusElementSafely(target)) {
+            e.preventDefault();
+          }
+        }}
+      >
+        <Show when={confirmCancel()}>
+          {(target) => (
+            <>
+              <AppDialogHeader>
+                <AppDialogTitle>Cancel subagent</AppDialogTitle>
+              </AppDialogHeader>
+              <AppDialogBody>
+                <AppDialogDescription>
+                  Cancel running subagent <strong><BidiLabel text={target().title} /></strong>?
+                </AppDialogDescription>
+              </AppDialogBody>
+              <AppDialogFooter>
+                <Button onClick={() => setConfirmCancel(null)}>Keep running</Button>
+                <Button variant="danger" onClick={() => executeCancel(target().id)}>
+                  Cancel subagent
+                </Button>
+              </AppDialogFooter>
+            </>
+          )}
+        </Show>
+      </AppDialog>
     </div>
   );
 }
@@ -732,9 +813,14 @@ export function TimelineEntryView(props: {
   onCancelSubagent?: (subagentId: string) => Promise<void>;
 }) {
   const userEntry = () => props.entry as Extract<TimelineEntry, { kind: "user" }>;
-  const parsedUserFiles = createMemo(() =>
-    props.entry.kind === "user" ? parseUserAttachedFiles(userEntry().text) : { displayText: "", files: [] },
-  );
+  const parsedUserFiles = createMemo(() => {
+    if (props.entry.kind !== "user") return { displayText: "", files: [] };
+    const u = userEntry();
+    if (u.attachedFiles !== undefined) {
+      return { displayText: u.text, files: u.attachedFiles };
+    }
+    return parseUserAttachedFiles(u.text);
+  });
   const compactionEntry = () => props.entry as Extract<TimelineEntry, { kind: "compaction" }>;
   const noticeEntry = () => props.entry as Extract<TimelineEntry, { kind: "notice" }>;
   const printEntry = () => props.entry as Extract<TimelineEntry, { kind: "print" }>;
@@ -817,14 +903,14 @@ export function TimelineEntryView(props: {
             </span>
           </Show>
           <div style={{ "margin-top": "4px", color: "var(--text-muted)" }}>
-            {compactionEntry().summary}
+            <BidiText text={compactionEntry().summary} />
           </div>
         </div>
       </Match>
       <Match when={props.entry.kind === "notice"}>
         <div class={`notice-card ${noticeEntry().level === "error" ? "error" : ""}`}>
           <Show when={noticeEntry().title}>
-            <strong>{noticeEntry().title}</strong>
+            <strong><BidiLabel text={noticeEntry().title!} /></strong>
           </Show>
           <Markdown text={noticeEntry().text} />
         </div>
@@ -833,7 +919,7 @@ export function TimelineEntryView(props: {
         <div class="print-card" data-entry-kind="print">
           <Show
             when={printEntry().node !== undefined && printEntry().node !== null}
-            fallback={<pre class="print-text">{printEntry().text}</pre>}
+            fallback={<pre class="print-text"><BidiText text={printEntry().text} /></pre>}
           >
             <NodeView node={printEntry().node} widthCols={props.widthCols} />
           </Show>
@@ -863,9 +949,9 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
     <div class="notice-card" data-component="custom-entry-card">
       <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>
         <div style={{ display: "flex", "align-items": "center", gap: "8px", "min-width": 0 }}>
-          <strong>{heading()}</strong>
+          <strong><BidiLabel text={heading()} /></strong>
           <Show when={props.entry.customType && props.entry.customType !== heading()}>
-            <span class="tool-meta-inline">{props.entry.customType}</span>
+            <span class="tool-meta-inline"><BidiLabel text={props.entry.customType!} /></span>
           </Show>
         </div>
         <Show when={dataJson()}>
@@ -881,12 +967,12 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
       </div>
       <Show when={props.entry.text}>
         <div style={{ "margin-top": "4px", color: "var(--text-muted)", "white-space": "pre-wrap" }}>
-          {props.entry.text}
+          <BidiText text={props.entry.text!} />
         </div>
       </Show>
       <Show when={open() && dataJson()}>
         <pre id={dataPanelId} class="tool-pre" style={{ "margin-top": "8px", "margin-bottom": "0" }}>
-          {dataJson()}
+          <BidiText text={dataJson()} />
         </pre>
       </Show>
     </div>

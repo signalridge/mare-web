@@ -11,8 +11,9 @@ import {
 } from "lucide-solid";
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
-import { isComposingKeyEvent } from "../lib/utils";
+import { focusElementSafely, isComposingKeyEvent } from "../lib/utils";
 import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
+import type { SessionComposerDraft } from "../state/composerDrafts";
 import type { ComposerAttachment } from "../state/store";
 
 export interface ComposerToolbarControls {
@@ -40,6 +41,8 @@ export interface ComposerProps {
   onValidationError?: (message: string) => void;
   onOpenHelp?: () => void;
   onDraftChange?: (text: string) => void;
+  getSessionDraft?: (sessionId: string) => SessionComposerDraft | null;
+  saveSessionDraft?: (sessionId: string, draft: SessionComposerDraft) => void;
   onRegisterApi?: (api: {
     focus: () => void;
     getDraft: () => string;
@@ -98,11 +101,46 @@ interface MentionToken {
 
 function findActiveMention(value: string, caret: number): MentionToken | null {
   const before = value.slice(0, caret);
+  const quotedMatch = /(^|[\s(])@"((?:[^"\\]|\\.)*)$/.exec(before);
+  if (quotedMatch) {
+    const rawQuery = quotedMatch[2] ?? "";
+    const query = rawQuery.replace(/\\(["\\])/g, "$1");
+    const atIndex = caret - rawQuery.length - 2;
+    return { start: atIndex, end: caret, query };
+  }
   const match = /(^|[\s(])@([^\s@]*)$/.exec(before);
   if (!match) return null;
   const query = match[2] ?? "";
   const atIndex = caret - query.length - 1;
   return { start: atIndex, end: caret, query };
+}
+
+function formatMentionInsertion(path: string): string {
+  const isDir = path.endsWith("/");
+  if (/[\s"]/.test(path)) {
+    const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return isDir ? `@"${escaped}` : `@"${escaped}" `;
+  }
+  return isDir ? `@${path}` : `@${path} `;
+}
+
+function isDuplicateAttachment(
+  candidate: ComposerAttachment,
+  existing: readonly ComposerAttachment[],
+): boolean {
+  return existing.some((a) => {
+    if (
+      a.kind !== candidate.kind ||
+      a.name !== candidate.name ||
+      a.size !== candidate.size ||
+      a.mime !== candidate.mime
+    ) {
+      return false;
+    }
+    if (a.path && candidate.path) return a.path === candidate.path;
+    if (candidate.kind === "image") return a.data === candidate.data;
+    return a.textContent === candidate.textContent;
+  });
 }
 
 export function Composer(props: ComposerProps) {
@@ -118,10 +156,6 @@ export function Composer(props: ComposerProps) {
   const [remoteFiles, setRemoteFiles] = createSignal<string[]>([]);
   const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
 
-  const updateDraftText = (value: string) => {
-    setText(value);
-    props.onDraftChange?.(value);
-  };
   const [dragActive, setDragActive] = createSignal(false);
   const [history, setHistory] = createSignal<string[]>([]);
   const [historyCursor, setHistoryCursor] = createSignal<number>(-1);
@@ -129,35 +163,73 @@ export function Composer(props: ComposerProps) {
   const [editingQueueId, setEditingQueueId] = createSignal<string | null>(null);
   const [editingQueueText, setEditingQueueText] = createSignal("");
 
+  const localDrafts = new Map<string, SessionComposerDraft>();
   const fetchedDirs = new Map<string, string[]>();
   let prevSessionId: string | undefined;
   let sessionGeneration = 0;
   let reservedAttachmentCount = 0;
   let reservedAttachmentBytes = 0;
 
+  const persistSessionDraft = (
+    sid: string | undefined,
+    draft: SessionComposerDraft,
+  ) => {
+    if (!sid) return;
+    localDrafts.set(sid, draft);
+    props.saveSessionDraft?.(sid, draft);
+  };
+
+  const persistCurrentDraft = (sid = props.sessionId) => {
+    persistSessionDraft(sid, {
+      text: untrack(text),
+      attachments: untrack(attachments),
+      history: untrack(history),
+    });
+  };
+
+  const updateDraftText = (value: string) => {
+    setText(value);
+    props.onDraftChange?.(value);
+    persistSessionDraft(props.sessionId, {
+      text: value,
+      attachments: untrack(attachments),
+      history: untrack(history),
+    });
+  };
+
   createEffect(() => {
     const nextSid = props.sessionId;
     fetchedDirs.clear();
     setRemoteFiles([]);
-    if (prevSessionId && nextSid && prevSessionId !== nextSid) {
+    if (prevSessionId && prevSessionId !== nextSid) {
+      persistCurrentDraft(prevSessionId);
+    }
+    if (nextSid && prevSessionId !== nextSid) {
       sessionGeneration += 1;
       reservedAttachmentCount = 0;
       reservedAttachmentBytes = 0;
       setSending(false);
-      setHistory([]);
-      setText("");
-      setCaretPos(0);
-      setAttachments([]);
+      const saved =
+        untrack(() => props.getSessionDraft?.(nextSid)) ??
+        localDrafts.get(nextSid) ??
+        null;
+      const nextText = saved?.text ?? "";
+      const nextAtts = saved?.attachments ? [...saved.attachments] : [];
+      const nextHist = saved?.history ? [...saved.history] : [];
+      setHistory(nextHist);
+      setText(nextText);
+      setCaretPos(nextText.length);
+      setAttachments(nextAtts);
       setHistoryCursor(-1);
       setDraftBeforeHistory("");
       setSlashDismissed(false);
       setMentionDismissed(false);
       setEditingQueueId(null);
       setEditingQueueText("");
-      props.onDraftChange?.("");
+      props.onDraftChange?.(nextText);
       queueMicrotask(autoResize);
     }
-    prevSessionId = nextSid ?? prevSessionId;
+    prevSessionId = nextSid;
   });
 
   createEffect(() => {
@@ -276,7 +348,7 @@ export function Composer(props: ComposerProps) {
     if (!m) return;
     props.onInvalidatePromptRetry?.();
     const val = text();
-    const insertion = path.endsWith("/") ? `@${path}` : `@${path} `;
+    const insertion = formatMentionInsertion(path);
     const next = val.slice(0, m.start) + insertion + val.slice(m.end);
     const nextCaret = m.start + insertion.length;
     updateDraftText(next);
@@ -337,7 +409,19 @@ export function Composer(props: ComposerProps) {
           try {
             const data = await readFileAsBase64(file);
             if (gen !== sessionGeneration) return;
-            added.push({ id, kind: "image", name: file.name || "image.png", mime, size: file.size, data });
+            const candidate: ComposerAttachment = {
+              id,
+              kind: "image",
+              name: file.name || "image.png",
+              mime,
+              size: file.size,
+              data,
+            };
+            if (isDuplicateAttachment(candidate, [...attachments(), ...added])) {
+              releaseSingle();
+              continue;
+            }
+            added.push(candidate);
           } catch {
             releaseSingle();
             if (gen !== sessionGeneration) return;
@@ -354,14 +438,19 @@ export function Composer(props: ComposerProps) {
             }
             const textContent = await readFileAsText(file);
             if (gen !== sessionGeneration) return;
-            added.push({
+            const candidate: ComposerAttachment = {
               id,
               kind: "file",
               name: file.name || "file.txt",
               mime,
               size: file.size,
               textContent,
-            });
+            };
+            if (isDuplicateAttachment(candidate, [...attachments(), ...added])) {
+              releaseSingle();
+              continue;
+            }
+            added.push(candidate);
           } catch {
             releaseSingle();
             if (gen !== sessionGeneration) return;
@@ -372,7 +461,9 @@ export function Composer(props: ComposerProps) {
       if (gen !== sessionGeneration) return;
       if (added.length > 0) {
         props.onInvalidatePromptRetry?.();
-        setAttachments((prev) => [...prev, ...added]);
+        const nextAttachments = [...attachments(), ...added];
+        setAttachments(nextAttachments);
+        persistCurrentDraft();
       }
       if (rejected.length > 0) {
         props.onValidationError?.(rejected.join("; "));
@@ -385,6 +476,8 @@ export function Composer(props: ComposerProps) {
   const removeAttachment = (id: string) => {
     props.onInvalidatePromptRetry?.();
     setAttachments((prev) => prev.filter((a) => a.id !== id));
+    persistCurrentDraft();
+    queueMicrotask(() => focusElementSafely(textareaRef));
   };
 
   const submit = async (mode: "prompt" | "steer") => {
@@ -392,18 +485,24 @@ export function Composer(props: ComposerProps) {
     const currentAttachments = attachments();
     if ((!val && currentAttachments.length === 0) || props.disabled || sending()) return;
     const gen = sessionGeneration;
+    const targetSid = props.sessionId;
     setSending(true);
     if (val) {
       setHistory((prev) => (prev[0] === val ? prev : [val, ...prev.slice(0, 49)]));
     }
     setHistoryCursor(-1);
     setDraftBeforeHistory("");
-    updateDraftText("");
+    setText("");
+    props.onDraftChange?.("");
     setCaretPos(0);
     setAttachments([]);
+    persistCurrentDraft(targetSid);
     setSlashDismissed(false);
     setMentionDismissed(false);
-    queueMicrotask(autoResize);
+    queueMicrotask(() => {
+      autoResize();
+      focusElementSafely(textareaRef);
+    });
     try {
       if (currentAttachments.length > 0) {
         await props.onSend(val, mode, currentAttachments);
@@ -412,14 +511,21 @@ export function Composer(props: ComposerProps) {
       }
     } catch {
       if (gen === sessionGeneration && !text()) {
-        updateDraftText(val);
+        setText(val);
+        props.onDraftChange?.(val);
         setCaretPos(val.length);
         setAttachments(currentAttachments);
+        persistCurrentDraft(targetSid);
         queueMicrotask(autoResize);
       }
     } finally {
       if (gen === sessionGeneration) {
         setSending(false);
+        queueMicrotask(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusElementSafely(textareaRef);
+          }
+        });
       }
     }
   };
@@ -569,20 +675,6 @@ export function Composer(props: ComposerProps) {
       ev.preventDefault();
       ev.stopPropagation();
       props.onCancel();
-      return;
-    }
-
-    if (
-      ev.key === "?" &&
-      !ev.ctrlKey &&
-      !ev.metaKey &&
-      !ev.altKey &&
-      !text() &&
-      cmds.length === 0 &&
-      props.onOpenHelp
-    ) {
-      ev.preventDefault();
-      props.onOpenHelp();
       return;
     }
 

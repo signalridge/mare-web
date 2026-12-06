@@ -18,7 +18,7 @@ import type {
   UiSelectItem,
   UiSelectParams,
 } from "../rpc/types";
-import { isComposingKeyEvent } from "../lib/utils";
+import { focusElementSafely, isComposingKeyEvent, isUsableFocusElement } from "../lib/utils";
 import type { PendingDialog } from "../state/store";
 import { Button } from "./ui/button";
 import {
@@ -34,6 +34,7 @@ export interface InteractionDialogProps {
   sessions?: SessionSummary[];
   activeSessionId?: string | null;
   onSwitchSession?: (sessionId: string) => void;
+  fallbackFocus?: () => HTMLElement | null | undefined;
   onFetchSelectPreview?: (
     selectId: string,
     index: number,
@@ -169,8 +170,115 @@ function pickInitialSelectIndex(items: UiSelectItem[], rawIdx: number): number {
   return items.findIndex((item) => isSelectableSelectItem(item));
 }
 
+function parseSelectKeySpec(keySpec: string): {
+  ctrl: boolean;
+  alt: boolean;
+  meta: boolean;
+  shift: boolean;
+  key: string;
+} {
+  const parts: string[] = [];
+  let start = 0;
+  const normalized = keySpec.trim().toLowerCase();
+  for (let i = 0; i < normalized.length; i++) {
+    if (normalized[i] === "+" && i > start) {
+      parts.push(normalized.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(normalized.slice(start));
+  let ctrl = false;
+  let alt = false;
+  let meta = false;
+  let shift = false;
+  let key = "";
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]!.trim();
+    if (i < parts.length - 1) {
+      if (p === "ctrl" || p === "control") ctrl = true;
+      else if (p === "alt" || p === "option") alt = true;
+      else if (p === "meta" || p === "cmd" || p === "super") meta = true;
+      else if (p === "shift") shift = true;
+    } else {
+      key = p === "space" ? " " : p === "esc" ? "escape" : p;
+    }
+  }
+  return { ctrl, alt, meta, shift, key };
+}
+
+function matchesSelectActionKey(e: KeyboardEvent, keySpec: string): boolean {
+  const spec = parseSelectKeySpec(keySpec);
+  if (!spec.key) return false;
+  if (e.ctrlKey !== spec.ctrl || e.altKey !== spec.alt || e.metaKey !== spec.meta) {
+    return false;
+  }
+  if (spec.shift !== e.shiftKey) {
+    // Allow shifted punctuation if spec didn't explicitly name "shift+"
+    if (!(spec.key.length === 1 && !/[a-z]/.test(spec.key) && !spec.shift)) {
+      return false;
+    }
+  }
+  const evKey = e.key === " " ? " " : e.key.toLowerCase();
+  return evKey === spec.key;
+}
+
+function isPlainPrintableKeySpec(keySpec: string): boolean {
+  const spec = parseSelectKeySpec(keySpec);
+  return !spec.ctrl && !spec.alt && !spec.meta && spec.key.length === 1;
+}
+
+function extractWireNodeText(node: unknown): string {
+  if (node === null || node === undefined) return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractWireNodeText).filter(Boolean).join("\n");
+  if (typeof node !== "object") return "";
+  const rec = node as Record<string, unknown>;
+  if (typeof rec.text === "string") return rec.text;
+  if (typeof rec.source === "string") return rec.source;
+  if (typeof rec.code === "string") return rec.code;
+  if (Array.isArray(rec.spans)) return rec.spans.map(extractWireNodeText).join("");
+  if (Array.isArray(rec.items)) {
+    return rec.items
+      .map((item) => {
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          const it = item as Record<string, unknown>;
+          if (typeof it.text === "string" && !("type" in it)) return it.text;
+          if (typeof it.label === "string" && !("type" in it)) return it.label;
+        }
+        return extractWireNodeText(item);
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+  const parts: string[] = [];
+  for (const field of ["title", "child", "first", "rest", "left", "right", "footer"]) {
+    if (rec[field] !== undefined) {
+      const t = extractWireNodeText(rec[field]);
+      if (t) parts.push(t);
+    }
+  }
+  return parts.join("\n");
+}
+
+function normalizeComparableSelectText(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+
+function isDuplicateSelectBody(body: unknown[] | undefined, preview: WireNode | undefined): boolean {
+  if (!body || body.length === 0 || preview === undefined || preview === null) return false;
+  const bodyNorm = normalizeComparableSelectText(extractWireNodeText(body));
+  const previewNorm = normalizeComparableSelectText(extractWireNodeText(preview));
+  return Boolean(bodyNorm && previewNorm && bodyNorm === previewNorm);
+}
+
 export function InteractionDialog(props: InteractionDialogProps) {
   const [textValue, setTextValue] = createSignal("");
+  const [confirmDiscardEditor, setConfirmDiscardEditor] = createSignal(false);
   const [filterText, setFilterText] = createSignal("");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
   const [selectionClearedByUpdate, setSelectionClearedByUpdate] = createSignal(false);
@@ -178,30 +286,111 @@ export function InteractionDialog(props: InteractionDialogProps) {
   const [asyncPreview, setAsyncPreview] = createSignal<WireNode | undefined>(undefined);
   const [checkedIndices, setCheckedIndices] = createSignal<number[]>([]);
   const [questionAnswers, setQuestionAnswers] = createSignal<Record<string, QuestionDraft>>({});
+  const [questionsError, setQuestionsError] = createSignal<string | null>(null);
   const [elicitValues, setElicitValues] = createSignal<Record<string, unknown>>({});
   const [elicitTouched, setElicitTouched] = createSignal<Set<string>>(new Set());
   const [elicitError, setElicitError] = createSignal<string | null>(null);
   let lastDialogKey: string | null = null;
   let prevSelectParams: UiSelectParams | null = null;
-  let primaryFieldRef: HTMLInputElement | HTMLTextAreaElement | undefined;
+  let dialogContentRef: HTMLDivElement | undefined;
+  let primaryFieldRef: HTMLElement | undefined;
+  let selectFilterRef: HTMLInputElement | undefined;
+  let selectBodyRef: HTMLDivElement | undefined;
+  let discardKeepBtnRef: HTMLButtonElement | undefined;
+  let lastPointerPos: { x: number; y: number } | null = null;
+  let pointerMovedSinceKeyboard = false;
+  let lastFocusWasInSelectList = false;
+
+  const findFirstDialogFocusable = (): HTMLElement | undefined => {
+    const content = dialogContentRef?.isConnected
+      ? dialogContentRef
+      : typeof document !== "undefined"
+        ? ((document.querySelector('.dialog-content[data-dialog-layer="top"]:not([data-closed])') as HTMLElement | null) ??
+            (document.querySelector(".dialog-content:not([data-closed])") as HTMLElement | null))
+        : null;
+    if (!content?.isConnected) return undefined;
+    const candidates = content.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+    );
+    for (const el of candidates) {
+      if (isUsableFocusElement(el) && el.getAttribute("aria-hidden") !== "true") {
+        return el;
+      }
+    }
+    return content;
+  };
+
+  const focusDialogPrimaryTarget = (): HTMLElement | undefined => {
+    let focusTarget: HTMLElement | undefined =
+      props.dialog?.kind === "select"
+        ? selectDialog()?.params.allow_search === false || selectHasPlainKey()
+          ? (document.getElementById(`select-opt-${activeSelectIdx()}`) ??
+              document.getElementById("select-options-list") ??
+              undefined)
+          : (selectFilterRef?.isConnected ? selectFilterRef : undefined)
+        : primaryFieldRef?.isConnected
+          ? primaryFieldRef
+          : undefined;
+    if (!focusTarget || !isUsableFocusElement(focusTarget)) {
+      focusTarget = findFirstDialogFocusable();
+    }
+    if (focusTarget) {
+      focusTarget.focus({ preventScroll: true });
+      if (selectBodyRef?.isConnected) {
+        selectBodyRef.scrollTop = 0;
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            if (selectBodyRef?.isConnected) selectBodyRef.scrollTop = 0;
+          });
+        }
+      }
+    }
+    return focusTarget;
+  };
 
   createEffect(() => {
     const d = props.dialog;
-    primaryFieldRef = undefined;
     if (!d) {
+      primaryFieldRef = undefined;
+      selectFilterRef = undefined;
+      selectBodyRef = undefined;
       lastDialogKey = null;
       prevSelectParams = null;
+      lastPointerPos = null;
+      pointerMovedSinceKeyboard = false;
+      lastFocusWasInSelectList = false;
+      setConfirmDiscardEditor(false);
+      setQuestionsError(null);
       setElicitTouched(new Set<string>());
       setElicitError(null);
       return;
     }
+    const prevDialogKey = lastDialogKey;
     const dialogKeyStr = `${d.kind}:${String(d.rpcId)}`;
-    const isSameDialog = dialogKeyStr === lastDialogKey;
+    const isSameDialog = dialogKeyStr === prevDialogKey;
     lastDialogKey = dialogKeyStr;
+    if (!isSameDialog) {
+      lastPointerPos = null;
+      pointerMovedSinceKeyboard = false;
+      lastFocusWasInSelectList = false;
+      setConfirmDiscardEditor(false);
+      setQuestionsError(null);
+      if (prevDialogKey !== null) {
+        queueMicrotask(() => {
+          if (`${props.dialog?.kind}:${String(props.dialog?.rpcId)}` === dialogKeyStr) {
+            focusDialogPrimaryTarget();
+          }
+        });
+      }
+    }
 
     if (d.kind === "select") {
       const tabs = d.params.tabs ?? [];
       if (isSameDialog) {
+        const wasInList =
+          lastFocusWasInSelectList ||
+          (typeof document !== "undefined" &&
+            Boolean(document.activeElement?.closest("#select-options-list")));
         // Preserve activeTab and filterText while re-mapping selections by stable item identity across ui.select.update.
         const curTab = untrack(activeTab);
         const nextTab = tabs.length > 0 ? Math.min(curTab, tabs.length - 1) : 0;
@@ -242,6 +431,17 @@ export function InteractionDialog(props: InteractionDialogProps) {
           return remapped;
         });
         prevSelectParams = d.params;
+        if (wasInList) {
+          queueMicrotask(() => {
+            if (`${props.dialog?.kind}:${String(props.dialog?.rpcId)}` !== dialogKeyStr) return;
+            const target =
+              document.getElementById(`select-opt-${activeSelectIdx()}`) ??
+              document.getElementById("select-options-list");
+            if (target && document.activeElement !== target) {
+              target.focus({ preventScroll: true });
+            }
+          });
+        }
         return;
       }
       const selectedTabIdx = tabs.findIndex((t) => t.selected === true);
@@ -453,20 +653,99 @@ export function InteractionDialog(props: InteractionDialogProps) {
   const elicitationDialog = () =>
     props.dialog?.kind === "elicitation" ? props.dialog : undefined;
 
+  const applySelectPosition = (nextIdx: number) => {
+    pointerMovedSinceKeyboard = false;
+    const focusInList =
+      typeof document !== "undefined" &&
+      Boolean(document.activeElement?.closest("#select-options-list"));
+    setSelectionClearedByUpdate(false);
+    setSelectedIdx(nextIdx);
+    queueMicrotask(() => {
+      const el = document.getElementById(`select-opt-${nextIdx}`);
+      if (!el) return;
+      if (focusInList) {
+        el.focus({ preventScroll: true });
+      }
+      el.scrollIntoView?.({ block: "nearest" });
+    });
+  };
+
   const moveSelection = (delta: number) => {
     const visible = selectableFilteredItems();
     if (visible.length === 0) return;
     const curPos = visible.findIndex((v) => v.idx === activeSelectIdx());
     const nextPos = curPos === -1 ? 0 : (curPos + delta + visible.length) % visible.length;
-    const nextIdx = visible[nextPos]!.idx;
-    setSelectionClearedByUpdate(false);
-    setSelectedIdx(nextIdx);
-    queueMicrotask(() => {
-      document.getElementById(`select-opt-${nextIdx}`)?.scrollIntoView?.({ block: "nearest" });
-    });
+    applySelectPosition(visible[nextPos]!.idx);
+  };
+
+  const moveSelectionClamped = (targetPos: number) => {
+    const visible = selectableFilteredItems();
+    if (visible.length === 0) return;
+    const clampedPos = Math.max(0, Math.min(visible.length - 1, targetPos));
+    applySelectPosition(visible[clampedPos]!.idx);
   };
 
   const selectHasKeys = () => Boolean(selectDialog()?.params.keys && selectDialog()!.params.keys!.length > 0);
+  const selectHasPlainKey = createMemo(() =>
+    (selectDialog()?.params.keys ?? []).some((k) => isPlainPrintableKeySpec(k.key)),
+  );
+
+  const toggleMultiChecked = (idx: number) => {
+    const items = selectItems();
+    if (!isSelectableSelectItem(items[idx])) return;
+    setSelectionClearedByUpdate(false);
+    setSelectedIdx(idx);
+    setCheckedIndices((prev) =>
+      prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx],
+    );
+  };
+
+  const confirmMultiSelect = () => {
+    const s = selectDialog();
+    if (!s) return;
+    const items = selectItems();
+    const validChecked = checkedIndices().filter((idx) => isSelectableSelectItem(items[idx]));
+    s.resolve({
+      index: validChecked[0] ?? null,
+      selected_indices: validChecked,
+      filter: filterText(),
+      ...(s.params.tabs?.length ? { tab: activeTab() } : {}),
+    });
+  };
+
+  const switchSelectTab = (next: number, focusTabButton = false, tabButtons?: HTMLButtonElement[]) => {
+    const s = selectDialog();
+    const tabs = s?.params.tabs ?? [];
+    if (tabs.length === 0) return;
+    const wasInList =
+      !focusTabButton &&
+      typeof document !== "undefined" &&
+      Boolean(document.activeElement?.closest("#select-options-list"));
+    const clamped = ((next % tabs.length) + tabs.length) % tabs.length;
+    const t = tabs[clamped];
+    pointerMovedSinceKeyboard = false;
+    setActiveTab(clamped);
+    const nextItems =
+      s?.params.items && s.params.items.length > 0 ? s.params.items : (t?.items ?? []);
+    const rawSel = typeof t?.selected === "number" ? t.selected : 0;
+    setSelectionClearedByUpdate(false);
+    setSelectedIdx(pickInitialSelectIndex(nextItems, rawSel));
+    setCheckedIndices(
+      nextItems
+        .map((item, i) => (item.checked && isSelectableSelectItem(item) ? i : -1))
+        .filter((i) => i >= 0),
+    );
+    if (focusTabButton && tabButtons?.[clamped]) {
+      tabButtons[clamped]!.focus();
+    } else if (wasInList) {
+      queueMicrotask(() => {
+        const target =
+          document.getElementById(`select-opt-${activeSelectIdx()}`) ??
+          document.getElementById("select-options-list");
+        target?.focus({ preventScroll: true });
+      });
+    }
+  };
 
   const resolveSelect = (idx: number, actionKey?: string) => {
     const s = selectDialog();
@@ -495,17 +774,24 @@ export function InteractionDialog(props: InteractionDialogProps) {
     const answers: Record<string, UiQuestionAnswer> = {};
     for (const [idx, q] of qp.params.questions.entries()) {
       const key = questionKey(q, idx);
+      const allowSkip = q.allow_skip !== false;
       const draft = questionAnswers()[key] ?? { selected: [], custom: "", skipped: false };
+      const custom = draft.custom.trim();
+      if (!allowSkip && (draft.skipped || (draft.selected.length === 0 && custom.length === 0))) {
+        const label = stripBidiControls(q.header || q.question || `Question ${idx + 1}`);
+        setQuestionsError(`Please answer "${label}" before submitting.`);
+        return;
+      }
       if (draft.skipped) {
         answers[key] = { selected: [], skipped: true };
       } else {
-        const custom = draft.custom.trim();
         answers[key] = {
           selected: draft.selected,
           ...(custom ? { custom } : {}),
         };
       }
     }
+    setQuestionsError(null);
     qp.resolve({ answers });
   };
 
@@ -695,15 +981,233 @@ export function InteractionDialog(props: InteractionDialogProps) {
     };
   });
 
+  const isEditorDirty = () =>
+    props.dialog?.kind === "editor" && textValue() !== (props.dialog.params.prefill ?? "");
+
+  const requestDialogCancel = () => {
+    if (isEditorDirty() && !confirmDiscardEditor()) {
+      setConfirmDiscardEditor(true);
+      queueMicrotask(() => focusElementSafely(discardKeepBtnRef));
+      return;
+    }
+    cancel();
+  };
+
+  const handleDialogEscapeKeyDown = (e: KeyboardEvent) => {
+    const d = props.dialog;
+    if (!d) return;
+    if (d.kind === "select") {
+      const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      const inFilterInput = Boolean(selectFilterRef?.isConnected && activeEl === selectFilterRef);
+      const hasFilter = filterText().length > 0;
+      if (hasFilter || (inFilterInput && selectHasPlainKey())) {
+        e.preventDefault();
+        e.stopPropagation();
+        pointerMovedSinceKeyboard = false;
+        setSelectionClearedByUpdate(false);
+        if (hasFilter) {
+          setFilterText("");
+        }
+        if (inFilterInput && selectHasPlainKey()) {
+          queueMicrotask(() => {
+            const target =
+              document.getElementById(`select-opt-${activeSelectIdx()}`) ??
+              document.getElementById("select-options-list");
+            target?.focus({ preventScroll: true });
+          });
+        }
+        return;
+      }
+    }
+    if (d.kind === "editor" && isEditorDirty()) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (confirmDiscardEditor()) {
+        setConfirmDiscardEditor(false);
+        queueMicrotask(() => focusElementSafely(primaryFieldRef));
+      } else {
+        setConfirmDiscardEditor(true);
+        queueMicrotask(() => focusElementSafely(discardKeepBtnRef));
+      }
+    }
+  };
+
+  const handleDialogKeyDown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || isComposingKeyEvent(e)) return;
+    const d = props.dialog;
+    if (!d) return;
+    const targetEl = e.target instanceof Element ? e.target : null;
+
+    if (d.kind === "confirm") {
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !targetEl?.closest('input, textarea, select, [contenteditable="true"]')
+      ) {
+        const lower = e.key.toLowerCase();
+        if (lower === "y") {
+          e.preventDefault();
+          e.stopPropagation();
+          d.resolve({ confirmed: true });
+        } else if (lower === "n") {
+          e.preventDefault();
+          e.stopPropagation();
+          d.resolve({ confirmed: false });
+        }
+      }
+      return;
+    }
+
+    if (d.kind === "editor") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        d.resolve({ text: textValue() });
+      }
+      return;
+    }
+
+    if (d.kind === "select") {
+      const inFilterInput = Boolean(selectFilterRef?.isConnected && targetEl === selectFilterRef);
+      const keys = d.params.keys ?? [];
+      for (const k of keys) {
+        if (matchesSelectActionKey(e, k.key)) {
+          const isPlain = isPlainPrintableKeySpec(k.key);
+          if (!isPlain || !inFilterInput) {
+            const idx = activeSelectIdx();
+            if (idx >= 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              resolveSelect(idx, k.key);
+            }
+            return;
+          }
+        }
+      }
+
+      if (
+        selectHasPlainKey() &&
+        !inFilterInput &&
+        e.key === "/" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        selectFilterRef
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        selectFilterRef.focus();
+        return;
+      }
+
+      const tabs = d.params.tabs ?? [];
+      if (tabs.length > 1) {
+        if (e.key === "]" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          switchSelectTab(activeTab() + 1, false);
+          return;
+        }
+        if (e.key === "[" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          switchSelectTab(activeTab() - 1, false);
+          return;
+        }
+        if (
+          (e.key === "ArrowRight" || e.key === "ArrowLeft") &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !targetEl?.closest('[role="tablist"]') &&
+          (!inFilterInput || filterText() === "")
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          switchSelectTab(activeTab() + (e.key === "ArrowRight" ? 1 : -1), false);
+          return;
+        }
+      }
+
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        moveSelection(1);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        moveSelection(-1);
+        return;
+      }
+      if (e.key === "Home" && (!inFilterInput || !e.shiftKey)) {
+        e.preventDefault();
+        moveSelectionClamped(0);
+        return;
+      }
+      if (e.key === "End" && (!inFilterInput || !e.shiftKey)) {
+        e.preventDefault();
+        moveSelectionClamped(selectableFilteredItems().length - 1);
+        return;
+      }
+      if (e.key === "PageDown") {
+        e.preventDefault();
+        const visible = selectableFilteredItems();
+        const curPos = Math.max(0, visible.findIndex((v) => v.idx === activeSelectIdx()));
+        moveSelectionClamped(curPos + 10);
+        return;
+      }
+      if (e.key === "PageUp") {
+        e.preventDefault();
+        const visible = selectableFilteredItems();
+        const curPos = Math.max(0, visible.findIndex((v) => v.idx === activeSelectIdx()));
+        moveSelectionClamped(curPos - 10);
+        return;
+      }
+      if (d.params.multi) {
+        const isSpaceKey = e.key === " " || e.code === "Space";
+        const isCtrlSpace = isSpaceKey && e.ctrlKey && !e.metaKey && !e.altKey;
+        const isPlainSpaceToggle =
+          isSpaceKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          (!inFilterInput || filterText() === "");
+        if (isCtrlSpace || isPlainSpaceToggle) {
+          e.preventDefault();
+          e.stopPropagation();
+          const idx = activeSelectIdx();
+          if (idx >= 0) toggleMultiChecked(idx);
+          return;
+        }
+        if (e.key === "Enter" && !targetEl?.closest("button:not([role='checkbox']), [role='tab']")) {
+          e.preventDefault();
+          e.stopPropagation();
+          confirmMultiSelect();
+          return;
+        }
+      } else if (e.key === "Enter" && !targetEl?.closest("button:not([role='option']), [role='tab']")) {
+        e.preventDefault();
+        e.stopPropagation();
+        resolveSelect(activeSelectIdx());
+      }
+    }
+  };
+
   return (
     <AppDialog
       open={Boolean(props.dialog)}
-      onOpenChange={(open) => !open && cancel()}
+      onOpenChange={(open) => !open && requestDialogCancel()}
       layer="top"
+      contentRef={(el) => {
+        dialogContentRef = el;
+      }}
+      fallbackFocus={props.fallbackFocus}
+      onEscapeKeyDown={handleDialogEscapeKeyDown}
+      onKeyDown={handleDialogKeyDown}
       onOpenAutoFocus={(e) => {
-        if (primaryFieldRef) {
+        if (focusDialogPrimaryTarget()) {
           e.preventDefault();
-          primaryFieldRef.focus();
         }
       }}
     >
@@ -801,12 +1305,46 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       rows={10}
                       style={{ "font-family": "var(--font-mono)", resize: "vertical" }}
                       value={textValue()}
-                      onInput={(e) => setTextValue(e.currentTarget.value)}
+                      onInput={(e) => {
+                        const next = e.currentTarget.value;
+                        setTextValue(next);
+                        const d = textDialog();
+                        const prefill = d?.kind === "editor" ? (d.params.prefill ?? "") : "";
+                        if (next === prefill) {
+                          setConfirmDiscardEditor(false);
+                        }
+                      }}
                     />
+                  </Show>
+                  <Show when={textDialog()?.kind === "editor" && confirmDiscardEditor()}>
+                    <div
+                      class="notice-card error mt-2 flex flex-wrap items-center justify-between gap-2"
+                      data-component="editor-discard-confirm"
+                      role="alert"
+                    >
+                      <span>Discard unsaved edits?</span>
+                      <div class="flex items-center gap-2">
+                        <Button
+                          ref={(el: HTMLButtonElement) => {
+                            discardKeepBtnRef = el;
+                          }}
+                          size="sm"
+                          onClick={() => {
+                            setConfirmDiscardEditor(false);
+                            queueMicrotask(() => focusElementSafely(primaryFieldRef));
+                          }}
+                        >
+                          Keep editing
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={cancel}>
+                          Discard
+                        </Button>
+                      </div>
+                    </div>
                   </Show>
                 </AppDialogBody>
                 <AppDialogFooter>
-                  <Button onClick={cancel}>Cancel</Button>
+                  <Button onClick={requestDialogCancel}>Cancel</Button>
                   <Button
                     variant="primary"
                     onClick={() => textDialog()?.resolve({ text: textValue() })}
@@ -830,22 +1368,8 @@ export function InteractionDialog(props: InteractionDialogProps) {
                   else if (e.key === "End") next = tabs.length - 1;
                   else return;
                   e.preventDefault();
-                  const t = tabs[next];
-                  setActiveTab(next);
-                  const s = selectDialog();
-                  const nextItems =
-                    s?.params.items && s.params.items.length > 0
-                      ? s.params.items
-                      : (t?.items ?? []);
-                  const rawSel = typeof t?.selected === "number" ? t.selected : 0;
-                  setSelectionClearedByUpdate(false);
-                  setSelectedIdx(pickInitialSelectIndex(nextItems, rawSel));
-                  setCheckedIndices(
-                    nextItems
-                      .map((item, i) => (item.checked && isSelectableSelectItem(item) ? i : -1))
-                      .filter((i) => i >= 0),
-                  );
-                  tabRefs[next]?.focus();
+                  e.stopPropagation();
+                  switchSelectTab(next, true, tabRefs);
                 };
                 return (
                   <>
@@ -861,25 +1385,19 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       </Show>
                     </AppDialogHeader>
                     <AppDialogBody
-                      onKeyDown={(e) => {
-                        if (isComposingKeyEvent(e)) return;
-                        if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          moveSelection(1);
-                        } else if (e.key === "ArrowUp") {
-                          e.preventDefault();
-                          moveSelection(-1);
-                        } else if (
-                          e.key === "Enter" &&
-                          !selectDialog()?.params.multi &&
-                          !(e.target instanceof Element && e.target.closest("button, [role='tab']"))
-                        ) {
-                          e.preventDefault();
-                          resolveSelect(activeSelectIdx());
-                        }
+                      ref={(el) => {
+                        selectBodyRef = el;
+                        queueMicrotask(() => {
+                          if (selectBodyRef) selectBodyRef.scrollTop = 0;
+                        });
                       }}
                     >
-                      <Show when={(selectDialog()?.params.body?.length ?? 0) > 0}>
+                      <Show
+                        when={
+                          (selectDialog()?.params.body?.length ?? 0) > 0 &&
+                          !isDuplicateSelectBody(selectDialog()?.params.body, previewNode())
+                        }
+                      >
                         <div class="select-body" data-component="select-body">
                           <For each={selectDialog()?.params.body}>
                             {(line) => <NodeView node={line as WireNode} />}
@@ -930,7 +1448,10 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       <Show when={selectDialog()?.params.allow_search !== false}>
                         <input
                           ref={(el) => {
-                            primaryFieldRef = el;
+                            selectFilterRef = el;
+                            if (!selectHasPlainKey()) {
+                              primaryFieldRef = el;
+                            }
                           }}
                           type="text"
                           class="sidebar-search"
@@ -945,9 +1466,19 @@ export function InteractionDialog(props: InteractionDialogProps) {
                               ? `select-opt-${activeSelectIdx()}`
                               : undefined
                           }
-                          placeholder="Filter options…"
+                          placeholder={
+                            selectHasPlainKey()
+                              ? "Press / to filter options…"
+                              : selectDialog()?.params.multi
+                                ? "Filter options… (Ctrl+Space to toggle)"
+                                : "Filter options…"
+                          }
                           value={filterText()}
+                          onFocus={() => {
+                            lastFocusWasInSelectList = false;
+                          }}
                           onInput={(e) => {
+                            pointerMovedSinceKeyboard = false;
                             setSelectionClearedByUpdate(false);
                             setFilterText(e.currentTarget.value);
                           }}
@@ -957,8 +1488,34 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         <div
                           id="select-options-list"
                           role={selectDialog()?.params.multi ? "group" : "listbox"}
+                          tabIndex={-1}
                           aria-label={selectDialog()?.params.title || "Options"}
                           style={{ display: "flex", "flex-direction": "column", gap: "4px" }}
+                          onFocus={() => {
+                            lastFocusWasInSelectList = true;
+                          }}
+                          onFocusIn={() => {
+                            lastFocusWasInSelectList = true;
+                          }}
+                          onFocusOut={(e) => {
+                            const next = e.relatedTarget;
+                            if (next instanceof Element && !next.closest("#select-options-list")) {
+                              lastFocusWasInSelectList = false;
+                            }
+                          }}
+                          onMouseMove={(e) => {
+                            if (!lastPointerPos) {
+                              lastPointerPos = { x: e.clientX, y: e.clientY };
+                              return;
+                            }
+                            if (
+                              Math.abs(e.clientX - lastPointerPos.x) >= 2 ||
+                              Math.abs(e.clientY - lastPointerPos.y) >= 2
+                            ) {
+                              lastPointerPos = { x: e.clientX, y: e.clientY };
+                              pointerMovedSinceKeyboard = true;
+                            }
+                          }}
                         >
                           <For each={filteredSelectItems()}>
                             {({ item, idx }) => (
@@ -971,9 +1528,18 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                 }
                               >
                                 <button
+                                  ref={(el) => {
+                                    if (
+                                      (selectDialog()?.params.allow_search === false || selectHasPlainKey()) &&
+                                      idx === activeSelectIdx()
+                                    ) {
+                                      primaryFieldRef = el;
+                                    }
+                                  }}
                                   id={`select-opt-${idx}`}
                                   type="button"
                                   role={selectDialog()?.params.multi ? "checkbox" : "option"}
+                                  tabIndex={activeSelectIdx() === idx && !item.disabled ? 0 : -1}
                                   aria-checked={
                                     selectDialog()?.params.multi ? checkedIndices().includes(idx) : undefined
                                   }
@@ -983,12 +1549,13 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                   disabled={Boolean(item.disabled)}
                                   class={`session-item ${activeSelectIdx() === idx ? "active" : ""}`}
                                   onMouseEnter={() => {
-                                    if (isSelectableSelectItem(item)) {
+                                    if (pointerMovedSinceKeyboard && isSelectableSelectItem(item)) {
                                       setSelectionClearedByUpdate(false);
                                       setSelectedIdx(idx);
                                     }
                                   }}
                                   onFocus={() => {
+                                    lastFocusWasInSelectList = true;
                                     if (isSelectableSelectItem(item)) {
                                       setSelectionClearedByUpdate(false);
                                       setSelectedIdx(idx);
@@ -999,11 +1566,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                     setSelectionClearedByUpdate(false);
                                     setSelectedIdx(idx);
                                     if (selectDialog()?.params.multi) {
-                                      setCheckedIndices((prev) =>
-                                        prev.includes(idx)
-                                          ? prev.filter((x) => x !== idx)
-                                          : [...prev, idx],
-                                      );
+                                      toggleMultiChecked(idx);
                                     } else if (!selectHasKeys()) {
                                       resolveSelect(idx);
                                     }
@@ -1056,6 +1619,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       </div>
                     </AppDialogBody>
                     <AppDialogFooter>
+                      <Show when={selectDialog()?.params.multi}>
+                        <span class="text-[12px] text-dim-foreground mr-auto">
+                          Space / Ctrl+Space to toggle · Enter to confirm
+                        </span>
+                      </Show>
                       <Button onClick={cancel}>Cancel</Button>
                       <For each={selectDialog()?.params.keys ?? []}>
                         {(k) => (
@@ -1080,16 +1648,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                             const s = selectDialog();
                             if (!s) return;
                             if (s.params.multi) {
-                              const items = selectItems();
-                              const validChecked = checkedIndices().filter((idx) =>
-                                isSelectableSelectItem(items[idx]),
-                              );
-                              s.resolve({
-                                index: validChecked[0] ?? null,
-                                selected_indices: validChecked,
-                                filter: filterText(),
-                                ...(s.params.tabs?.length ? { tab: activeTab() } : {}),
-                              });
+                              confirmMultiSelect();
                             } else {
                               resolveSelect(activeSelectIdx());
                             }
@@ -1176,15 +1735,21 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           <Show when={q.options && q.options.length > 0}>
                             <div class="flex flex-col gap-1.5">
                               <For each={q.options}>
-                                {(opt) => {
+                                {(opt, optIdx) => {
                                   const active = () =>
                                     !draft().skipped && draft().selected.includes(opt.label);
                                   return (
                                     <button
+                                      ref={(el) => {
+                                        if (idx() === 0 && optIdx() === 0) {
+                                          primaryFieldRef = el;
+                                        }
+                                      }}
                                       type="button"
                                       aria-pressed={active()}
                                       class={`session-item ${active() ? "active" : ""}`}
                                       onClick={() => {
+                                        setQuestionsError(null);
                                         if (isMulti) {
                                           toggleMulti(opt.label);
                                         } else {
@@ -1235,6 +1800,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           </Show>
                           <Show when={allowCustom || !q.options?.length}>
                             <input
+                              ref={(el) => {
+                                if (idx() === 0 && !q.options?.length) {
+                                  primaryFieldRef = el;
+                                }
+                              }}
                               type={q.secret ? "password" : "text"}
                               class="sidebar-search"
                               aria-label={stripBidiControls(
@@ -1245,6 +1815,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                               }
                               value={draft().custom}
                               onInput={(e) => {
+                                setQuestionsError(null);
                                 const val = e.currentTarget.value;
                                 setQuestionAnswers((prev) => ({
                                   ...prev,
@@ -1261,6 +1832,13 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       );
                     }}
                   </For>
+                  <Show when={questionsError()}>
+                    {(err) => (
+                      <div class="notice-card error mt-2" data-component="questions-error" role="alert">
+                        {err()}
+                      </div>
+                    )}
+                  </Show>
                 </AppDialogBody>
                 <AppDialogFooter>
                   <Button onClick={cancel}>Cancel</Button>
