@@ -166,19 +166,21 @@ async function runResilienceTest(
   );
   expectingDisconnectErrors = false;
 
-  // Browser offline -> attempt write while offline -> restore online -> auto-reconnects without reload & no replay
+  // Browser offline -> wait for loopback probe to exit connected state -> verify write is blocked -> restore online -> auto-reconnects without reload & no replay
   expectingDisconnectErrors = true;
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") !==
+        "connected" && document.body.innerText.includes("Connection lost"),
+    null,
+    { timeout: 10_000 },
+  );
   if (!(await textarea.isDisabled())) {
     await textarea.fill("Offline write should never replay");
     await textarea.press("Enter");
   }
-  await page.waitForFunction(
-    () => document.body.innerText.includes("Connection lost"),
-    null,
-    { timeout: 10_000 },
-  );
   await context.setOffline(false);
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   // Wait for browser offline/online automatic reconnect to keep the active persisted session

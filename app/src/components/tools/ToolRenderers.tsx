@@ -175,7 +175,7 @@ export function PlanToolView(props: { tool: ToolCallView }): JSX.Element | null 
         </div>
       </Show>
       <Show when={output && output !== planText}>
-        <pre class="tool-pre">{output}</pre>
+        <pre class="tool-pre"><BidiText text={output} /></pre>
       </Show>
     </div>
   );
@@ -501,18 +501,18 @@ export function WebToolView(props: { tool: ToolCallView }): JSX.Element | null {
     <div class="rich-tool-panel" data-rich-tool="web">
       <Show when={queries.length > 0}>
         <div class="flex flex-wrap gap-2">
-          <For each={queries}>{(q) => <span class="tool-meta-inline">“{q}”</span>}</For>
+          <For each={queries}>{(q) => <span class="tool-meta-inline">“<BidiLabel text={q} />”</span>}</For>
         </div>
       </Show>
       <Show when={targetUrl}>
         <div class="flex items-center justify-between gap-2">
           <Show
             when={isSafeHref(targetUrl)}
-            fallback={<span class="font-mono text-[13px] truncate">{targetUrl}</span>}
+            fallback={<span class="font-mono text-[13px] truncate"><BidiLabel text={targetUrl!} /></span>}
           >
             {(safe) => (
               <a href={safe()} target="_blank" rel="noopener noreferrer" class="font-mono text-[13px] truncate">
-                {safe()}
+                <BidiLabel text={safe()} />
               </a>
             )}
           </Show>

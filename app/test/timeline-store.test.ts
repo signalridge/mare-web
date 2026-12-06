@@ -8672,6 +8672,82 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       await Promise.all([p1, p2]);
       expect(store.activeSession()?.session_id).toBe("s2");
       expect(store.sessionLoading()).toBe(false);
+
+      // Wave W2 follow-up (#7): normalizeSessionSummary clears stale local name when server omits name
+      await store.sendPrompt("/name Temp Name");
+      await Bun.sleep(20);
+      sessions = sessions.map((s) =>
+        s.session_id === "s2" ? { session_id: "s2", cwd: "/repo", loaded: true, updated_at: 500 } : s,
+      );
+      await store.refreshSessions();
+      await Bun.sleep(20);
+      expect(store.activeSession()?.name).toBeUndefined();
+      expect(store.sessions().find((s) => s.session_id === "s2")?.name).toBeUndefined();
+
+      // Wave W2 follow-up (#5): cross-tab session-archived retires active session on Tab 2 and selects next active thread (retrying if target session is already loading concurrently)
+      expect(store.activeSession()?.session_id).toBe("s2");
+      sessions = sessions.filter((s) => s.session_id !== "s2");
+      let injectAlreadyLoading = true;
+      const origOnSend = ws.onSend;
+      ws.onSend = (msg, emit) => {
+        if (msg.method === "session.load" && injectAlreadyLoading) {
+          injectAlreadyLoading = false;
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32000, message: `session is already loading: ${msg.params?.session_id}` },
+            }),
+          );
+          return;
+        }
+        origOnSend?.(msg, emit);
+      };
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "mare:web:session-sync-event",
+          newValue: JSON.stringify({
+            kind: "session-archived",
+            sessionId: "s2",
+            sourceTabId: "other-tab",
+            at: Date.now(),
+          }),
+        }),
+      );
+      await Bun.sleep(140);
+      ws.onSend = origOnSend;
+      expect(injectAlreadyLoading).toBe(false);
+      expect(store.activeSession()?.session_id).not.toBe("s2");
+      expect(store.activeSession()).not.toBeNull();
+      expect(store.sessions().some((s) => s.session_id === "s2")).toBe(false);
+
+      // Wave W2 follow-up (#4): getComposerDraft warns once on dropped >512 KB attachment after reload & sendPrompt guards hollow attachments
+      const bigBody = "z".repeat(600 * 1024);
+      store.saveComposerDraft("s-reload-big", {
+        text: "",
+        attachments: [
+          { id: "a-big", kind: "file", name: "big-600k.log", mime: "text/plain", size: bigBody.length, textContent: bigBody },
+        ],
+        history: [],
+      });
+      // Simulate reload by clearing in-memory draft map via fresh store instance sharing localStorage
+      const store2 = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => new SessionMockWs(), persistTabSession: true });
+      const restored = store2.getComposerDraft("s-reload-big");
+      expect(restored).toBeNull();
+      expect(
+        store2.toasts().some((t) => t.level === "warning" && t.text.includes("big-600k.log")),
+      ).toBe(true);
+      store2.stop();
+
+      let hollowErr = "";
+      try {
+        await store.sendPrompt("", "prompt", [
+          { id: "hollow", kind: "file", name: "hollow.log", mime: "text/plain", size: 600_000 },
+        ]);
+      } catch (err) {
+        hollowErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(hollowErr.toLowerCase()).toContain("attachment");
     } finally {
       store.stop();
       localStorage.clear();

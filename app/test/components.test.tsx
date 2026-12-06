@@ -13,7 +13,7 @@ import { PluginsView, SettingsView } from "../src/components/ManagementViews";
 import { Sidebar } from "../src/components/Sidebar";
 import { StatusBar } from "../src/components/StatusBar";
 import { ReasoningBlock, serializeEntryToMarkdown, Timeline, TimelineEntryView } from "../src/components/Timeline";
-import { GoalToolView, TodoToolView } from "../src/components/tools/ToolRenderers";
+import { GoalToolView, PlanToolView, TodoToolView, WebToolView } from "../src/components/tools/ToolRenderers";
 import { MareThemeProvider, NodeView } from "@mare-web/node-renderer";
 import { aggregateEntryFileChanges, aggregateTimelineFileChanges } from "../src/components/tool-registry";
 import { ToolCard } from "../src/components/ToolCard";
@@ -23,7 +23,11 @@ import { OverlaySurface } from "../src/surfaces/OverlaySurface";
 import { WidgetArea } from "../src/surfaces/WidgetArea";
 import type { WebSocketLike } from "../src/rpc/client";
 import { createMareStore } from "../src/state/store";
-import { loadPersistedComposerDraft, savePersistedComposerDraft } from "../src/state/composerDrafts";
+import {
+  consumeDroppedLargeAttachmentNames,
+  loadPersistedComposerDraft,
+  savePersistedComposerDraft,
+} from "../src/state/composerDrafts";
 import { applyTimelineEventImmutable, type TimelineEntry, type ToolCallView } from "../src/state/timeline";
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
@@ -5846,10 +5850,24 @@ describe("Studio workbench shell & harness layout", () => {
       await Bun.sleep(15);
       expect(sent.filter((m) => m.method === "subagent.steer").length).toBe(0);
 
-      // 4. Cross-session child peek from Sidebar switches session AND preserves focusedSubagentId in Inspector
-      const expandOther = root.querySelector('button[aria-label="Expand subagents for Other"]') as HTMLButtonElement;
+      // 4. Non-active child in session.list is a forked session (even without source_leaf_entry_id), while subagents come from subagents prop
+      const expandOther = root.querySelector('button[aria-label="Expand forked sessions for Other"]') as HTMLButtonElement;
       expandOther.click();
       await Bun.sleep(15);
+      const forkedOpenBtn = root.querySelector('button[aria-label="Open forked session Other child"]') as HTMLButtonElement;
+      forkedOpenBtn.click();
+      await Bun.sleep(40);
+      expect(store.activeSession()?.session_id).toBe("c-other");
+
+      // Switch to Other and peek its subagent c-other from subagent.list
+      (root.querySelectorAll(".session-item-select")[1] as HTMLButtonElement).click();
+      await Bun.sleep(60);
+      expect(store.activeSession()?.session_id).toBe("s-other");
+      const expandOtherSub = root.querySelector('button[aria-label="Expand child threads for Other"]') as HTMLButtonElement;
+      if (expandOtherSub) {
+        expandOtherSub.click();
+        await Bun.sleep(15);
+      }
       const childPeekBtn = root.querySelector('button[aria-label="Peek child Other child"]') as HTMLButtonElement;
       childPeekBtn.click();
       await Bun.sleep(60);
@@ -8044,5 +8062,248 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     confirmCancelBtn.click();
     await Bun.sleep(20);
     expect(cancelCalls).toEqual(["sub-run"]);
+  });
+
+  test("Wave W2 follow-ups: ui.select keyboard/focus sync, Sidebar forked child classification, >512 KB draft sanitization, and Bidi ToolRenderers", async () => {
+    // 1. ui.select with plain action keys ('w'): ArrowDown keeps DOM focus synced with highlight and Enter submits active item (NOT #select-opt-0)
+    const keySelectResults: unknown[] = [];
+    const [dlg, setDlg] = createSignal<any>({
+      kind: "select",
+      rpcId: "sel-plain-key",
+      params: {
+        title: "Action keys",
+        selected: 0,
+        keys: [
+          { key: "w", label: "workspace" },
+          { key: "ctrl+d", label: "delete" },
+        ],
+        items: [{ label: "First" }, { label: "Second" }, { label: "Third" }],
+      },
+      resolve: (v: unknown) => keySelectResults.push(v),
+      reject: () => {},
+    });
+    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(undefined)} />);
+    await Bun.sleep(25);
+
+    const filterInput = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    expect(filterInput.placeholder).toBe("Press / to filter options…");
+    expect(document.activeElement?.id).toBe("select-opt-0");
+
+    // ArrowDown twice moves BOTH aria-selected and DOM focus to #select-opt-2 ("Third")
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(document.activeElement?.id).toBe("select-opt-2");
+    expect(document.body.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain("Third");
+    expect((document.getElementById("select-opt-2") as HTMLButtonElement).tabIndex).toBe(0);
+    expect((document.getElementById("select-opt-0") as HTMLButtonElement).tabIndex).toBe(-1);
+
+    // Pressing Enter while focused on #select-opt-2 submits index 2 (never resets to #select-opt-0)
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(keySelectResults[0]).toMatchObject({ index: 2 });
+
+    // 2. ui.select with allow_search: false submits highlighted option on Enter
+    const noSearchResults: unknown[] = [];
+    setDlg({
+      kind: "select",
+      rpcId: "sel-no-search",
+      params: {
+        title: "No search",
+        allow_search: false,
+        items: [{ label: "Alpha" }, { label: "Beta" }, { label: "Gamma" }],
+      },
+      resolve: (v: unknown) => noSearchResults.push(v),
+      reject: () => {},
+    });
+    await Bun.sleep(25);
+    expect(document.activeElement?.id).toBe("select-opt-0");
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(document.activeElement?.id).toBe("select-opt-2");
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(noSearchResults[0]).toMatchObject({ index: 2 });
+
+    // 3. ui.select Escape inside filter when selectHasPlainKey(): clears filter & returns focus to active option so 'w' works immediately; empty Escape exits filter without closing
+    const escKeyResults: unknown[] = [];
+    setDlg({
+      kind: "select",
+      rpcId: "sel-filter-esc",
+      params: {
+        title: "Filter Escape",
+        keys: [{ key: "w", label: "workspace" }],
+        items: [{ label: "First" }, { label: "Second" }, { label: "Third" }],
+      },
+      resolve: (v: unknown) => escKeyResults.push(v),
+      reject: () => {},
+    });
+    await Bun.sleep(25);
+    const fIn = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    // Empty Escape from filter moves focus back to #select-opt-0 without dismissing dialog
+    fIn.focus();
+    await Bun.sleep(10);
+    fIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(dlg()).toBeDefined();
+    expect(document.activeElement?.id).toBe("select-opt-0");
+
+    // '/' enters filter, typing 'Third' filters to idx 2, Escape clears filter & returns focus to #select-opt-2, then 'w' triggers workspace on idx 2
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(document.activeElement).toBe(fIn);
+    fIn.value = "Third";
+    fIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    expect((document.getElementById("select-opt-2") as HTMLButtonElement).tabIndex).toBe(0);
+    fIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(fIn.value).toBe("");
+    expect(document.activeElement?.id).toBe("select-opt-2");
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(escKeyResults[0]).toMatchObject({ index: 2, key: "w" });
+
+    // 4. Multi-select Ctrl+Space toggles highlighted item while non-empty filter text is present
+    const multiFilterResults: unknown[] = [];
+    setDlg({
+      kind: "select",
+      rpcId: "sel-multi-ctrl-space",
+      params: {
+        title: "Multi Filter",
+        multi: true,
+        items: [{ label: "Item 1" }, { label: "Item 2" }, { label: "Item 3" }],
+      },
+      resolve: (v: unknown) => multiFilterResults.push(v),
+      reject: () => {},
+    });
+    await Bun.sleep(25);
+    const mIn = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
+    mIn.focus();
+    mIn.value = "Item 2";
+    mIn.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10);
+    mIn.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", ctrlKey: true, bubbles: true, cancelable: true }));
+    await Bun.sleep(10);
+    expect(mIn.value).toBe("Item 2");
+    mIn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Bun.sleep(15);
+    expect(multiFilterResults[0]).toMatchObject({ selected_indices: [1] });
+    setDlg(undefined);
+    await Bun.sleep(20);
+
+    // 5. Sidebar classifies non-active forked child sessions as 'session' even without forkedSessionIds/source_leaf_entry_id, and supports cross-session subagent peek
+    const selectedSids: string[] = [];
+    const peekCalls: Array<{ subId: string; parentId?: string }> = [];
+    const sbRoot = mount(() => (
+      <Sidebar
+        open={true}
+        activeSessionId="s-third"
+        forkedSessionIds={new Set()}
+        sessions={[
+          { session_id: "s-parent", name: "ParentS1", cwd: "/repo", loaded: true, updated_at: 100 },
+          { session_id: "s-fork", parent_session_id: "s-parent", name: "ParentS1 (fork)", cwd: "/repo", loaded: false, updated_at: 90 },
+          { session_id: "s-third", name: "Third S3", cwd: "/repo", loaded: true, updated_at: 110 },
+          { session_id: "s-other", name: "OtherParent", cwd: "/repo", loaded: false, updated_at: 80 },
+        ]}
+        subagents={[
+          { subagent_id: "sa-other", parent_session_id: "s-other", name: "Other sub", status: "running", started_at_ms: 10 },
+        ]}
+        onSelect={(sid) => selectedSids.push(sid)}
+        onPeekSubagent={(subId, parentId) => peekCalls.push({ subId, parentId })}
+        onCreate={() => {}}
+        onFork={() => {}}
+        onDelete={() => {}}
+      />
+    ));
+    const expandForkBtn = sbRoot.querySelector('button[aria-label="Expand forked sessions for ParentS1"]') as HTMLButtonElement;
+    expect(expandForkBtn).not.toBeNull();
+    expandForkBtn.click();
+    await Bun.sleep(10);
+    const openForkBtn = sbRoot.querySelector('button[aria-label="Open forked session ParentS1 (fork)"]') as HTMLButtonElement;
+    expect(openForkBtn).not.toBeNull();
+    openForkBtn.click();
+    expect(selectedSids).toContain("s-fork");
+    expect(peekCalls.length).toBe(0);
+
+    // Cross-session subagent from props.subagents still opens Inspector peek
+    const saBtn = sbRoot.querySelector('button[aria-label="Peek child Other sub"]') as HTMLButtonElement;
+    expect(saBtn).not.toBeNull();
+    saBtn.click();
+    expect(selectedSids).toContain("s-other");
+    expect(peekCalls).toEqual([{ subId: "sa-other", parentId: "s-other" }]);
+
+    // 6. >512 KB local attachments without path are omitted from persisted drafts instead of leaving hollow chips
+    localStorage.clear();
+    const bigText = "x".repeat(600 * 1024);
+    savePersistedComposerDraft("s-big-only", {
+      text: "",
+      attachments: [
+        { id: "big-1", kind: "file", name: "big-600k.log", mime: "text/plain", size: bigText.length, textContent: bigText },
+      ],
+      history: [],
+    });
+    expect(loadPersistedComposerDraft("s-big-only")).toBeNull();
+    expect(consumeDroppedLargeAttachmentNames("s-big-only")).toEqual(["big-600k.log"]);
+    expect(consumeDroppedLargeAttachmentNames("s-big-only")).toEqual([]);
+
+    savePersistedComposerDraft("s-mixed-att", {
+      text: "keep me",
+      attachments: [
+        { id: "big-img", kind: "image", name: "huge.png", mime: "image/png", size: 700_000, data: "a".repeat(600 * 1024) },
+        { id: "small-txt", kind: "file", name: "small.txt", mime: "text/plain", size: 5, textContent: "hello" },
+        { id: "path-txt", kind: "file", name: "repo.log", mime: "text/plain", size: bigText.length, path: "/repo/repo.log", textContent: bigText },
+      ],
+      history: [],
+    });
+    const loadedMixed = loadPersistedComposerDraft("s-mixed-att");
+    expect(loadedMixed?.text).toBe("keep me");
+    expect(loadedMixed?.attachments.map((a) => a.name)).toEqual(["small.txt", "repo.log"]);
+    expect(loadedMixed?.attachments[1]?.path).toBe("/repo/repo.log");
+    expect(loadedMixed?.attachments[1]?.textContent).toBeUndefined();
+    localStorage.clear();
+
+    // 7. PlanToolView output & WebToolView queries/targetUrl wrap bidi controls cleanly
+    const bidiToolsRoot = mount(() => (
+      <div>
+        <PlanToolView
+          tool={{
+            toolCallId: "tc-plan",
+            name: "plan",
+            status: "completed",
+            argumentsText: "{}",
+            arguments: { plan: "# Plan" },
+            output: "Raw plan output \u202efdp",
+          }}
+        />
+        <WebToolView
+          tool={{
+            toolCallId: "tc-web",
+            name: "web_search",
+            status: "completed",
+            argumentsText: "{}",
+            arguments: { queries: ["query \u202efdp"], url: "https://example.com/\u202efdp" },
+            details: { url: "https://example.com/\u202efdp" },
+          }}
+        />
+        <WebToolView
+          tool={{
+            toolCallId: "tc-web-unsafe",
+            name: "web_fetch",
+            status: "completed",
+            argumentsText: "{}",
+            arguments: { url: "javascript:alert(1)\u202efdp" },
+          }}
+        />
+      </div>
+    ));
+    const toolBdis = Array.from(bidiToolsRoot.querySelectorAll("bdi"));
+    expect(toolBdis.length).toBeGreaterThanOrEqual(4);
+    expect(toolBdis.every((el) => !el.textContent?.includes("\u202e") || el.textContent.includes("\u202c"))).toBe(true);
+    expect(bidiToolsRoot.querySelector(".tool-pre")?.textContent).toBe("Raw plan output \u202efdp\u202c");
+    expect(bidiToolsRoot.querySelector(".tool-pre bdi")?.textContent).toBe("\u202efdp\u202c");
   });
 });

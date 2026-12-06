@@ -77,7 +77,7 @@ function formatShortDuration(startedMs?: number, endedMs?: number): string {
 
 export interface SidebarChildNode {
   id: string;
-  kind: "session" | "subagent" | "unknown";
+  kind: "session" | "subagent";
   label: string;
   status: string;
   metaText: string;
@@ -221,15 +221,9 @@ export function Sidebar(props: SidebarProps) {
         const label = resolveSessionDisplayTitle(s, props.sessionPreviews, true);
         const status = s.status === "busy" ? "running" : "idle";
         const knownSubagent = (props.subagents ?? []).some((sa) => sa.subagent_id === s.session_id);
-        const knownFork =
-          !knownSubagent &&
-          (Boolean(props.forkedSessionIds?.has(s.session_id)) ||
-            Boolean(s.source_leaf_entry_id) ||
-            s.session_id === props.activeSessionId ||
-            s.parent_session_id === props.activeSessionId);
         addChild(s.parent_session_id, {
           id: s.session_id,
-          kind: knownSubagent ? "subagent" : knownFork ? "session" : "unknown",
+          kind: knownSubagent ? "subagent" : "session",
           label,
           status,
           metaText: formatRelativeTime(sessionTimestampMs(s)) || status,
@@ -442,6 +436,13 @@ export function Sidebar(props: SidebarProps) {
                           const manual = expandedParents()[session.session_id];
                           return manual !== undefined ? manual : hasRunningChild();
                         };
+                        const childGroupLabel = () => {
+                          const kids = allChildren();
+                          const hasSession = kids.some((c) => c.kind === "session");
+                          const hasSubagent = kids.some((c) => c.kind === "subagent");
+                          if (hasSession && hasSubagent) return "child threads";
+                          return hasSubagent ? "subagents" : "forked sessions";
+                        };
                         return (
                           <li class="sidebar-tree-group">
                             <div class={`session-item session-row ${isActive() ? "active" : ""}`}>
@@ -449,7 +450,7 @@ export function Sidebar(props: SidebarProps) {
                                 <button
                                   type="button"
                                   class="sidebar-tree-chevron"
-                                  aria-label={isTreeExpanded() ? `Collapse subagents for ${title()}` : `Expand subagents for ${title()}`}
+                                  aria-label={isTreeExpanded() ? `Collapse ${childGroupLabel()} for ${title()}` : `Expand ${childGroupLabel()} for ${title()}`}
                                   aria-expanded={isTreeExpanded()}
                                   onClick={(e) => {
                                     e.stopPropagation();

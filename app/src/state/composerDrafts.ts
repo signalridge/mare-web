@@ -17,6 +17,7 @@ const MAX_HISTORY_ENTRIES = 50;
 
 interface StoredDraftEntry extends SessionComposerDraft {
   updatedAt: number;
+  droppedLargeAttachments?: string[];
 }
 
 interface StoredPreviewEntry {
@@ -71,7 +72,20 @@ function writeBoundedRecord<T extends { updatedAt: number }>(
   }
 }
 
-function sanitizeAttachmentForStorage(att: ComposerAttachment): ComposerAttachment {
+export function hasUsableAttachmentPayload(att: ComposerAttachment): boolean {
+  if (!att || typeof att !== "object") return false;
+  if (att.kind === "image") {
+    return (
+      typeof att.mime === "string" &&
+      att.mime.length > 0 &&
+      typeof att.data === "string" &&
+      att.data.length > 0
+    );
+  }
+  return Boolean(att.path) || typeof att.textContent === "string";
+}
+
+function sanitizeAttachmentForStorage(att: ComposerAttachment): ComposerAttachment | null {
   const copy: ComposerAttachment = {
     id: att.id,
     kind: att.kind,
@@ -86,13 +100,15 @@ function sanitizeAttachmentForStorage(att: ComposerAttachment): ComposerAttachme
   if (typeof att.textContent === "string" && att.textContent.length <= MAX_STORED_ATTACHMENT_DATA_CHARS) {
     copy.textContent = att.textContent;
   }
-  return copy;
+  return hasUsableAttachmentPayload(copy) ? copy : null;
 }
 
 function normalizeDraft(draft: SessionComposerDraft): SessionComposerDraft {
   return {
     text: typeof draft.text === "string" ? draft.text : "",
-    attachments: Array.isArray(draft.attachments) ? draft.attachments : [],
+    attachments: Array.isArray(draft.attachments)
+      ? draft.attachments.filter(hasUsableAttachmentPayload)
+      : [],
     history: Array.isArray(draft.history)
       ? draft.history.filter((h): h is string => typeof h === "string" && h.length > 0).slice(0, MAX_HISTORY_ENTRIES)
       : [],
@@ -111,10 +127,49 @@ export function loadPersistedComposerDraft(sessionId: string): SessionComposerDr
   return isDraftEmpty(norm) ? null : norm;
 }
 
+export function consumeDroppedLargeAttachmentNames(sessionId: string): string[] {
+  const map = readJsonRecord<StoredDraftEntry>(DRAFTS_STORAGE_KEY);
+  const entry = map[sessionId];
+  if (!entry || !Array.isArray(entry.droppedLargeAttachments) || entry.droppedLargeAttachments.length === 0) {
+    return [];
+  }
+  const names = entry.droppedLargeAttachments.filter(
+    (n): n is string => typeof n === "string" && n.length > 0,
+  );
+  const norm = normalizeDraft(entry);
+  if (isDraftEmpty(norm)) {
+    delete map[sessionId];
+  } else {
+    map[sessionId] = {
+      text: norm.text,
+      attachments: norm.attachments,
+      history: norm.history,
+      updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
+    };
+  }
+  writeBoundedRecord(DRAFTS_STORAGE_KEY, map, MAX_STORED_DRAFTS);
+  return names;
+}
+
 export function savePersistedComposerDraft(sessionId: string, draft: SessionComposerDraft): void {
   const map = readJsonRecord<StoredDraftEntry>(DRAFTS_STORAGE_KEY);
   const norm = normalizeDraft(draft);
-  if (isDraftEmpty(norm)) {
+  const persistedAttachments: ComposerAttachment[] = [];
+  const droppedLargeAttachments: string[] = [];
+  for (const att of norm.attachments) {
+    const clean = sanitizeAttachmentForStorage(att);
+    if (clean) {
+      persistedAttachments.push(clean);
+    } else if (typeof att.name === "string" && att.name.length > 0) {
+      droppedLargeAttachments.push(att.name);
+    }
+  }
+  if (
+    norm.text.length === 0 &&
+    persistedAttachments.length === 0 &&
+    norm.history.length === 0 &&
+    droppedLargeAttachments.length === 0
+  ) {
     if (sessionId in map) {
       delete map[sessionId];
       writeBoundedRecord(DRAFTS_STORAGE_KEY, map, MAX_STORED_DRAFTS);
@@ -123,8 +178,9 @@ export function savePersistedComposerDraft(sessionId: string, draft: SessionComp
   }
   map[sessionId] = {
     text: norm.text,
-    attachments: norm.attachments.map(sanitizeAttachmentForStorage),
+    attachments: persistedAttachments,
     history: norm.history,
+    ...(droppedLargeAttachments.length > 0 ? { droppedLargeAttachments } : {}),
     updatedAt: Date.now(),
   };
   writeBoundedRecord(DRAFTS_STORAGE_KEY, map, MAX_STORED_DRAFTS);

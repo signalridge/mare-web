@@ -92,6 +92,7 @@ import {
   type TimelineEntry,
 } from "./timeline";
 import {
+  consumeDroppedLargeAttachmentNames,
   formatSessionPreviewText,
   loadPersistedComposerDraft,
   loadPersistedSessionPreviews,
@@ -909,6 +910,16 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     if (mem) return mem;
     if (!persistTabSession) return null;
     const loaded = loadPersistedComposerDraft(sid);
+    const droppedNames = consumeDroppedLargeAttachmentNames(sid);
+    if (droppedNames.length > 0) {
+      const preview =
+        droppedNames.slice(0, 3).join(", ") +
+        (droppedNames.length > 3 ? ` (+${droppedNames.length - 3})` : "");
+      pushToast(
+        `Unsent attachment${droppedNames.length > 1 ? "s" : ""} (${preview}) exceeded the 512 KB draft limit and must be re-attached.`,
+        "warning",
+      );
+    }
     if (loaded) {
       composerDraftsMap.set(sid, loaded);
     }
@@ -970,6 +981,45 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       );
     } else if (msg.kind === "preview-updated" && msg.sessionId && typeof msg.preview === "string") {
       recordSessionPreview(msg.sessionId, msg.preview);
+    } else if ((msg.kind === "session-archived" || msg.kind === "session-deleted") && msg.sessionId) {
+      const targetSid = msg.sessionId;
+      if (msg.kind === "session-deleted") {
+        recentlyDeletedSessionIds.add(targetSid);
+        composerDraftsMap.delete(targetSid);
+        setArchivedSessions((prev) => prev.filter((s) => s.session_id !== targetSid));
+      } else {
+        setActiveSession((cur) =>
+          cur && cur.session_id === targetSid ? { ...cur, archived: true } : cur,
+        );
+      }
+      setSessions((prev) => prev.filter((s) => s.session_id !== targetSid));
+      if (activeSession()?.session_id === targetSid || pendingSwitchSessionId === targetSid) {
+        if (connectionState() === "connected") {
+          const myTransGen = beginSessionTransition();
+          const pendingTag = msg.kind === "session-archived" ? "__archiving__" : "__deleting__";
+          pendingSwitchSessionId = pendingTag;
+          setSessionLoading(true);
+          void retireSessionAndSelectNext(
+            targetSid,
+            true,
+            myTransGen,
+            msg.kind === "session-archived",
+          ).finally(() => {
+            if (myTransGen === sessionTransitionGen) {
+              switchingSession = false;
+              if (pendingSwitchSessionId === pendingTag) {
+                pendingSwitchSessionId = null;
+              }
+              setSessionLoading(false);
+            }
+          });
+          return;
+        }
+        clearTransientSessionUi();
+        setActiveSession(null);
+        syncTabLease(null);
+        return;
+      }
     }
     if (connectionState() === "connected") {
       void refreshSessions();
@@ -2878,6 +2928,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     const updated = s.updated_at_ms ?? s.updated_at ?? created;
     return {
       ...s,
+      name: s.name ?? undefined,
       ...(created !== undefined ? { created_at_ms: created } : {}),
       ...(updated !== undefined ? { updated_at_ms: updated } : {}),
     };
@@ -3624,6 +3675,33 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
   }
 
+  function isSessionAlreadyLoadingError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /session is already loading/i.test(msg);
+  }
+
+  async function loadSessionWithRetry(sessionId: string, transGen: number): Promise<LiveSession> {
+    const retryDelaysMs = [60, 150, 300];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await rpc.call<LiveSession>("session.load", { session_id: sessionId });
+      } catch (err) {
+        if (
+          attempt >= retryDelaysMs.length ||
+          !isSessionAlreadyLoadingError(err) ||
+          transGen !== sessionTransitionGen ||
+          connectionState() !== "connected"
+        ) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]!));
+        if (transGen !== sessionTransitionGen || connectionState() !== "connected") {
+          throw err;
+        }
+      }
+    }
+  }
+
   async function hydrateAfterConnect(init: InitializeResult): Promise<void> {
     const liveSid = activeSession()?.session_id;
     const persistedSid = liveSid ? null : readPersistedTabSessionId();
@@ -3683,9 +3761,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           session = init.session;
         } else {
           try {
-            session = await rpc.call<LiveSession>("session.load", {
-              session_id: prevSid,
-            });
+            session = await loadSessionWithRetry(prevSid, myConnectGen);
           } catch {
             if (myConnectGen !== sessionTransitionGen) return;
             if (persistedSid && !liveSid) {
@@ -3703,13 +3779,11 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           const target = list.find((s) => !prevSid || s.session_id !== prevSid) ?? list[0];
           if (target) {
             try {
-              session = await rpc.call<LiveSession>("session.load", {
-                session_id: target.session_id,
-              });
+              session = await loadSessionWithRetry(target.session_id, myConnectGen);
             } catch {
               const fallback = list.find((s) => s.session_id !== target.session_id);
               session = fallback
-                ? await rpc.call<LiveSession>("session.load", { session_id: fallback.session_id })
+                ? await loadSessionWithRetry(fallback.session_id, myConnectGen)
                 : await rpc.call<LiveSession>("session.create", {});
             }
           } else {
@@ -4179,6 +4253,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     setTimeline([]);
     setQueue([]);
     setSubagents([]);
+    setSyncState("idle");
     clearUiSurfaces(true);
   }
 
@@ -4373,7 +4448,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       try {
         await awaitInflightSessionClose(sessionId);
         if (myTransGen !== sessionTransitionGen) return;
-        const s = await rpc.call<LiveSession>("session.load", { session_id: sessionId });
+        const s = await loadSessionWithRetry(sessionId, myTransGen);
         if (myTransGen !== sessionTransitionGen) return;
         failedPromptRetry = null;
         pendingSwitchSessionId = s.session_id;
@@ -4606,6 +4681,13 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       );
       if (remaining.length > 0) {
         await switchSession(remaining[0]!.session_id);
+        if (
+          !activeSession() &&
+          !isSessionTransitionInFlight() &&
+          connectionState() === "connected"
+        ) {
+          await createSession();
+        }
       } else {
         await createSession();
       }
@@ -4877,6 +4959,15 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
 
     const isSlash = trimmed.startsWith("/") && mode === "prompt" && !hasAttachments;
     const input = isSlash ? trimmed : buildPromptInput(trimmed, attachments);
+    if (
+      !isSlash &&
+      ((typeof input === "string" && input.length === 0) ||
+        (Array.isArray(input) && input.length === 0))
+    ) {
+      const msg = "Attachment payload is missing; please re-attach the file and try again.";
+      pushToast(msg, "warning");
+      throw new Error(msg);
+    }
     const retryMethod = mode === "steer" && busy() ? "agent.steer" : "agent.prompt";
     const expectedTurnId =
       retryMethod === "agent.steer" ? (activeTurnId() ?? undefined) : undefined;
@@ -5052,7 +5143,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           await refreshSessions();
           broadcastSessionSync("catalog-changed", s.session_id);
         } else if (/^\/archive(?:\s|$)/.test(trimmed)) {
-          broadcastSessionSync("session-archived", s.session_id);
           const myTransGen = beginSessionTransition();
           pendingSwitchSessionId = "__archiving__";
           setSessionLoading(true);
@@ -5063,8 +5153,10 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
               (item) => item.session_id === s.session_id && !item.archived,
             );
             if (!stillActive || /^\/archive\s*$/.test(trimmed)) {
+              broadcastSessionSync("session-archived", s.session_id);
               await retireSessionAndSelectNext(s.session_id, true, myTransGen, true);
             } else {
+              broadcastSessionSync("catalog-changed", s.session_id);
               recoverFailedSessionTransition(s, myTransGen);
             }
           } finally {

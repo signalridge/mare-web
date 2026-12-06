@@ -73,6 +73,12 @@ const fauxScript = [
   {
     text: "Mention check noted cleanly.",
   },
+  {
+    text: "Forked child persisted turn.",
+  },
+  {
+    text: "Tab 2 follow-up after archive.",
+  },
 ];
 
 async function waitForConnected(page: Page) {
@@ -153,11 +159,22 @@ async function runRealMareW2Suite() {
     console.log("[e2e:w2] 5. Sending Turn 1 + checking #80 history & #93 preview...");
     await textarea.fill("First alpha prompt for preview");
     await textarea.press("Enter");
-    await page.waitForFunction(
-      () => document.body.innerText.includes("Alpha turn 1 completed cleanly."),
-      null,
-      { timeout: 10_000 },
-    );
+    try {
+      await page.waitForFunction(
+        () => document.body.innerText.includes("Alpha turn 1 completed cleanly."),
+        null,
+        { timeout: 10_000 },
+      );
+    } catch {
+      const diag = await page.evaluate(() => ({
+        val: document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")?.value,
+        busy: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy"),
+        sync: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state"),
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        msgs: Array.from(document.querySelectorAll(".msg-user, .msg-assistant")).map((m) => m.textContent),
+      }));
+      throw new Error(`Step 5 timeout; diag=${JSON.stringify(diag)}`);
+    }
     // #60: focus remains in composer after clicking Send button / submit
     await textarea.fill("Check Send button focus");
     const sendBtn = page.locator('button[aria-label="Send"]');
@@ -329,6 +346,27 @@ async function runRealMareW2Suite() {
     const activeAfterRmAttach = await page.evaluate(() => document.activeElement?.className ?? "");
     assert(activeAfterRmAttach.includes("composer-textarea"), "#60: remove attachment returns focus to composer");
 
+    // #50/#80: >512 KB local attachment without path is NOT restored as a hollow chip after reload
+    await textarea.fill("");
+    const bigBuf = Buffer.alloc(600 * 1024, "a");
+    await fileInput.setInputFiles([{ name: "big-600k.log", mimeType: "text/plain", buffer: bigBuf }]);
+    await page.locator(".composer-attachment-chip", { hasText: "big-600k.log" }).waitFor({ state: "visible", timeout: 5_000 });
+    await page.reload();
+    await waitForConnected(page);
+    assert(
+      (await page.locator(".composer-attachment-chip").count()) === 0,
+      "#50/#80: >512 KB local attachment must not persist as a hollow chip across reload",
+    );
+    assert(
+      await page.locator('button[aria-label="Send"]').isDisabled(),
+      "#50/#80: Send button must remain disabled when only oversized attachment was dropped on reload",
+    );
+    await page.waitForFunction(
+      () => document.body.innerText.includes("big-600k.log"),
+      null,
+      { timeout: 5_000 },
+    );
+
     // #80: ArrowUp recalls prompt history saved before reload
     await textarea.fill("");
     await textarea.press("ArrowUp");
@@ -336,8 +374,8 @@ async function runRealMareW2Suite() {
     assert(recalled.length > 0, `#80: expected ArrowUp to recall persisted session history after reload, got empty`);
     await textarea.fill("");
 
-    // #58 & #93: Timeline Fork creates child session and auto-expands / highlights in sidebar
-    console.log("[e2e:w2] 10. Checking #58 / #93 fork visibility & focus + #60 Fork focus...");
+    // #58 & #93: Timeline Fork creates child session, persists across reload even when inactive, and opens directly as a forked thread
+    console.log("[e2e:w2] 10. Checking #58 / #93 fork visibility, reload while inactive, & #60 Fork focus...");
     const forkTurnWrap = page.locator('.entry-turn-wrap:has(button[aria-label="Fork from here"])').first();
     await forkTurnWrap.hover();
     await forkTurnWrap.locator('button[aria-label="Fork from here"]').click();
@@ -370,11 +408,57 @@ async function runRealMareW2Suite() {
     const forkActiveVisible = await page.locator(".sidebar-tree-child.active").first().isVisible();
     assert(forkActiveVisible, "#58/#93: newly forked session must be visible & active in sidebar");
 
-    // #53 & #95: Graphical Archive + Archived list + Unarchive + /archive slash transition
-    console.log("[e2e:w2] 11. Checking #53 /archive & #95 graphical archive/unarchive...");
+    // Persist forked child on disk, switch to a third thread S3, reload page, and reopen inactive forked child
+    const beforeForkAsst = await page.locator(".msg-assistant").count();
+    await textarea.fill("Persist forked child turn");
+    await textarea.press("Enter");
+    await page.waitForFunction(
+      (minAsst) =>
+        document.body.innerText.includes("Persist forked child turn") &&
+        document.querySelectorAll(".msg-assistant").length > minAsst &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
+      beforeForkAsst,
+      { timeout: 10_000 },
+    );
+    await page.getByRole("button", { name: "New thread" }).click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector(".sidebar-tree-child.active") === null &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
+      null,
+      { timeout: 8_000 },
+    );
+    await page.reload();
+    await waitForConnected(page);
+    const expandParentBtn = page.locator('button[aria-label^="Expand forked sessions for Renamed From Tab1"]').first();
+    await expandParentBtn.waitFor({ state: "visible", timeout: 8_000 });
+    await expandParentBtn.click();
+    const openForkBtn = page.locator('button[aria-label^="Open forked session "]').first();
+    await openForkBtn.waitFor({ state: "visible", timeout: 5_000 });
+    await openForkBtn.click();
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("Persist forked child turn") &&
+        document.querySelector('[data-component="inspector-agent-detail"]') === null,
+      null,
+      { timeout: 8_000 },
+    );
+
+    // #53 & #57: Two tabs on same forked child session -> /archive on Tab 1 retires Tab 2 off closed session
+    console.log("[e2e:w2] 11. Checking #53/#57 two-tab /archive sync & #95 graphical archive/unarchive...");
+    const forkedUrl = page.url();
+    const syncTab2 = await context.newPage();
+    await syncTab2.goto(forkedUrl);
+    await waitForConnected(syncTab2);
+    await syncTab2.waitForFunction(
+      () => document.body.innerText.includes("Persist forked child turn"),
+      null,
+      { timeout: 8_000 },
+    );
+
     await textarea.fill("/archive");
     await textarea.press("Enter");
-    // Wait for /archive to finish retiring the forked child and switching cleanly to "Renamed From Tab1"
+    // Wait for /archive to finish retiring the forked child on BOTH Tab 1 and Tab 2
     await page.waitForFunction(
       () => {
         const app = document.querySelector('[data-component="mare-app"]');
@@ -389,6 +473,47 @@ async function runRealMareW2Suite() {
       null,
       { timeout: 8_000 },
     );
+    await syncTab2.waitForFunction(
+      () => {
+        const app = document.querySelector('[data-component="mare-app"]');
+        const hasChild = document.querySelectorAll(".sidebar-tree-child").length > 0;
+        const ta = document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea");
+        return (
+          !hasChild &&
+          !document.body.innerText.includes("Persist forked child turn") &&
+          app?.getAttribute("data-connection-state") === "connected" &&
+          app?.getAttribute("data-sync-state") === "live" &&
+          Boolean(ta && !ta.disabled)
+        );
+      },
+      null,
+      { timeout: 8_000 },
+    ).catch(async () => {
+      const diag = await syncTab2.evaluate(() => ({
+        conn: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state"),
+        sync: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state"),
+        activeTitle: document.querySelector('button[title*="Click to rename"]')?.textContent,
+        rows: Array.from(document.querySelectorAll(".session-row")).map((r) => r.textContent),
+        toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
+        taDisabled: document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")?.disabled,
+        taPlaceholder: document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")?.placeholder,
+      }));
+      throw new Error(`#53/#57 syncTab2 did not settle after /archive; diag=${JSON.stringify(diag)}`);
+    });
+    const beforeTab2Asst = await syncTab2.locator(".msg-assistant").count();
+    const tab2Ta = syncTab2.locator("textarea.composer-textarea");
+    await tab2Ta.fill("Follow-up after archive from Tab 2");
+    await tab2Ta.press("Enter");
+    await syncTab2.waitForFunction(
+      (minAsst) =>
+        document.body.innerText.includes("Follow-up after archive from Tab 2") &&
+        document.querySelectorAll(".msg-assistant").length > minAsst &&
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false" &&
+        !document.body.innerText.includes("is not open in this process"),
+      beforeTab2Asst,
+      { timeout: 10_000 },
+    );
+    await syncTab2.close();
     // Let archive transition's finally/microtasks flush cleanly
     await page.waitForTimeout(100);
     const primarySessionRow = page.locator('.session-row:has-text("Renamed From Tab1")').first();
@@ -544,6 +669,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
   };
   const sockets = new Set<any>();
   const rpcLog: any[] = [];
+  const rpcResponses = new Map<number, any>();
   const planMd = "# Migration Plan\n\n- Step 1: Audit\n- Step 2: Migrate\n\n" + Array.from({ length: 30 }, (_, i) => `Line ${i}: detailed specification notes`).join("\n\n");
 
   const server = Bun.serve({
@@ -573,7 +699,10 @@ async function runMockedW2DialogsAndSubagentsSuite() {
       message(ws, raw) {
         const msg = JSON.parse(String(raw));
         rpcLog.push(msg);
-        if (!msg.method) return;
+        if (!msg.method) {
+          if (typeof msg.id === "number") rpcResponses.set(msg.id, msg);
+          return;
+        }
         const reply = (result: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
         if (msg.method === "initialize") {
           reply({
@@ -721,6 +850,116 @@ async function runMockedW2DialogsAndSubagentsSuite() {
     await page.locator('.dialog-content:not([data-closed]) [role="option"]').first().focus();
     await page.keyboard.press("w");
     await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+
+    // #61: Follow-up Playwright probes for Enter with plain action keys, allow_search=false, Tab roving focus, Escape filter exit, and multi-select Ctrl+Space
+    // A) keys=[w, ctrl+d] -> ArrowDown x2 -> Enter submits index 2
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9511,
+        method: "ui.select",
+        params: {
+          title: "Keys + Enter",
+          keys: [
+            { key: "w", label: "workspace" },
+            { key: "ctrl+d", label: "delete" },
+          ],
+          items: [{ label: "First" }, { label: "Second" }, { label: "Third" }],
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(40);
+    assert(
+      (await page.evaluate(() => document.activeElement?.id)) === "select-opt-2",
+      "#61: ArrowDown x2 must sync DOM focus to #select-opt-2",
+    );
+    await page.keyboard.press("Enter");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    assert(rpcResponses.get(9511)?.result?.index === 2, `#61: expected Enter to submit index 2, got ${JSON.stringify(rpcResponses.get(9511))}`);
+
+    // B) allow_search=false -> ArrowDown x2 -> Enter submits index 2
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9512,
+        method: "ui.select",
+        params: {
+          title: "No search",
+          allow_search: false,
+          items: [{ label: "Alpha" }, { label: "Beta" }, { label: "Gamma" }],
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(40);
+    await page.keyboard.press("Enter");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    assert(rpcResponses.get(9512)?.result?.index === 2, `#61: expected allow_search=false Enter to submit index 2, got ${JSON.stringify(rpcResponses.get(9512))}`);
+
+    // C) '/' -> type 'i' -> ArrowDown to Third -> Tab keeps Third selected -> '/' -> 'Sec' -> Escape exits filter -> 'w' triggers index 1
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9513,
+        method: "ui.select",
+        params: {
+          title: "Filter Tab & Escape",
+          keys: [{ key: "w", label: "workspace" }],
+          items: [{ label: "First" }, { label: "Second" }, { label: "Third" }],
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("/");
+    await page.keyboard.type("i");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(30);
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(30);
+    const activeAfterTab = await page.evaluate(() => ({
+      id: document.activeElement?.id,
+      sel: document.querySelector('[role="option"][aria-selected="true"]')?.textContent,
+    }));
+    assert(activeAfterTab.id === "select-opt-2" && activeAfterTab.sel?.includes("Third"), `#61: Tab reset selection -> ${JSON.stringify(activeAfterTab)}`);
+    await page.keyboard.press("/");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("Sec");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(30);
+    await page.keyboard.press("w");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    assert(
+      rpcResponses.get(9513)?.result?.index === 1 && rpcResponses.get(9513)?.result?.key === "w",
+      `#61: expected Escape from filter + 'w' to return index 1 key 'w', got ${JSON.stringify(rpcResponses.get(9513))}`,
+    );
+
+    // D) Multi-select non-empty filter + Control+Space + Enter
+    wsClient.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9514,
+        method: "ui.select",
+        params: {
+          title: "Multi Ctrl+Space",
+          multi: true,
+          items: [{ label: "Item 1" }, { label: "Item 2" }, { label: "Item 3" }],
+        },
+      }),
+    );
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.type("Item 2");
+    await page.keyboard.press("Control+ ");
+    await page.keyboard.press("Enter");
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    assert(
+      JSON.stringify(rpcResponses.get(9514)?.result?.selected_indices) === "[1]",
+      `#61: expected multi Ctrl+Space to select [1], got ${JSON.stringify(rpcResponses.get(9514))}`,
+    );
 
     // #63: ui.questions initial focus NOT on Skip & allow_skip=false blocks empty submit
     wsClient.send(
