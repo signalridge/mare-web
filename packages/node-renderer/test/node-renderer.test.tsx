@@ -17,6 +17,7 @@ import {
   NodeView,
   resolveThemeAppearance,
   resolveWireStyle,
+  reverseUnifiedPatch,
   SearchHighlightProvider,
   SplitHighlightPath,
   splitBidiBalancedRuns,
@@ -918,5 +919,42 @@ describe("NodeView golden fixture coverage (mare ui.node_to_wire)", () => {
     expect(splitRoot.querySelector(".change-path-file mark.search-highlight-cont")?.textContent).toBe(
       "existing.ts",
     );
+
+    const prefixSplitRoot = document.createElement("div");
+    document.body.appendChild(prefixSplitRoot);
+    cleanupFns.push(
+      render(
+        () => (
+          <SplitHighlightPath
+            prefix="Write("
+            dir="src/"
+            file="existing.ts)"
+            prefixClass="change-path-prefix"
+            dirClass="change-path-dir"
+            fileClass="change-path-file"
+            highlightQuery="Write(src/existing.ts)"
+          />
+        ),
+        prefixSplitRoot,
+      ),
+    );
+    await Bun.sleep(10);
+    expect(prefixSplitRoot.querySelector(".change-path-prefix mark")?.textContent).toBe("Write(");
+    expect(
+      prefixSplitRoot.querySelector('.change-path-prefix mark[data-split-hl="start"]')?.textContent,
+    ).toBe("Write(");
+    expect(
+      prefixSplitRoot.querySelector('.change-path-dir mark.search-highlight-cont[data-split-hl="cont"]')
+        ?.textContent,
+    ).toBe("src/");
+    expect(
+      prefixSplitRoot.querySelector('.change-path-file mark.search-highlight-cont[data-split-hl="cont"]')
+        ?.textContent,
+    ).toBe("existing.ts)");
+
+    const patch = "--- a/f.ts\n+++ b/f.ts\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n c\n+d\n";
+    expect(reverseUnifiedPatch("a\nB\nc\nd\n", patch)).toBe("a\nb\nc\n");
+    expect(reverseUnifiedPatch("completely-different", patch)).toBeNull();
+    expect(reverseUnifiedPatch("a\nB\nc\n", "")).toBeNull();
   });
 });

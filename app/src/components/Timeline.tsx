@@ -1236,9 +1236,16 @@ export function Timeline(props: {
       if (target) {
         target.classList.add("search-highlight-current");
         if (target.dataset.splitHl === "start") {
-          const fileEl = target.closest("[data-split-dir]")?.nextElementSibling;
-          const cont = fileEl?.querySelector('mark.search-highlight-cont[data-split-hl="cont"]');
-          if (cont) cont.classList.add("search-highlight-current");
+          let sib = target.closest("[data-split-prefix], [data-split-dir]")?.nextElementSibling ?? null;
+          while (sib && (sib.hasAttribute("data-split-dir") || sib.hasAttribute("data-split-file"))) {
+            const first = sib.firstChild;
+            if (first instanceof HTMLElement && first.matches('mark.search-highlight-cont[data-split-hl="cont"]')) {
+              first.classList.add("search-highlight-current");
+              sib = sib.nextElementSibling;
+            } else {
+              break;
+            }
+          }
         }
         target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       }

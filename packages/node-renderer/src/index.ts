@@ -14,6 +14,7 @@ export {
   applyUnifiedPatch,
   countDiffLines,
   getDiffLineTexts,
+  reverseUnifiedPatch,
   type DiffViewProps,
 } from "./DiffView";
 export { Markdown, CodeBlock, isSafeHref } from "./Markdown";

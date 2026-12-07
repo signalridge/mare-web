@@ -1392,6 +1392,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -1407,12 +1408,20 @@
 .collapsible-title.change-path {
   display: inline-flex;
   align-items: baseline;
+  flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
   text-overflow: clip;
 }
 
+.change-path-prefix {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .change-path-dir {
+  flex: 0 1000 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1421,7 +1430,10 @@
 }
 
 .change-path-file {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
 }
@@ -2802,7 +2814,7 @@
 /* Toast Stack */
 .toast-stack {
   position: fixed;
-  top: 102px;
+  top: 56px;
   right: 16px;
   bottom: auto;
   z-index: 60;
@@ -2811,6 +2823,11 @@
   gap: 8px;
   max-width: min(380px, calc(100vw - 32px));
   pointer-events: none;
+}
+
+.app-layout[data-inspector-open="true"] .toast-stack {
+  right: calc(var(--inspector-width) + 16px);
+  max-width: min(380px, calc(100vw - var(--inspector-width) - 32px));
 }
 
 .toast-item {
@@ -4020,6 +4037,10 @@
   .inspector-pane {
     width: min(312px, 40vw);
   }
+  .app-layout[data-inspector-open="true"] .toast-stack {
+    right: calc(min(312px, 40vw) + 16px);
+    max-width: min(360px, calc(100vw - min(312px, 40vw) - 32px));
+  }
   .inspector-header .inspector-close-btn {
     padding: 0 6px;
     min-width: 28px;
@@ -4196,7 +4217,7 @@
     max-height: 90dvh;
   }
   .toast-stack {
-    top: 102px;
+    top: 56px;
     left: 10px;
     right: 10px;
     bottom: auto;

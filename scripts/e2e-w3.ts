@@ -347,11 +347,27 @@ async function scanWcagContrast(page: Page, contextLabel: string): Promise<void>
       const rect = el.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) continue;
       const cs = getComputedStyle(el);
-      if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.95) continue;
+      let effectiveOpacity = Number(cs.opacity);
+      let anc: HTMLElement | null = el.parentElement;
+      while (anc && effectiveOpacity > 0.001) {
+        const aOp = Number(getComputedStyle(anc).opacity);
+        if (Number.isFinite(aOp)) effectiveOpacity *= aOp;
+        anc = anc.parentElement;
+      }
+      if (cs.display === "none" || cs.visibility === "hidden" || effectiveOpacity <= 0.001) continue;
       const fgParsed = parseCssColor(cs.color);
       if (!fgParsed) continue;
       const bg = resolveBg(el);
-      const fg = fgParsed[3] < 0.99 ? compositeOver(fgParsed, bg) : ([fgParsed[0], fgParsed[1], fgParsed[2]] as [number, number, number]);
+      const effectiveFg: [number, number, number, number] = [
+        fgParsed[0],
+        fgParsed[1],
+        fgParsed[2],
+        fgParsed[3] * effectiveOpacity,
+      ];
+      const fg =
+        effectiveFg[3] < 0.99
+          ? compositeOver(effectiveFg, bg)
+          : ([effectiveFg[0], effectiveFg[1], effectiveFg[2]] as [number, number, number]);
       const r = ratio(fg, bg);
       if (r < 4.5) {
         bad.push({
@@ -540,28 +556,42 @@ async function runRealMareW3Suite() {
     );
 
     const textarea = page.locator("textarea#composer-input");
+    const beforeFocusRing = await page.evaluate(() => {
+      const ta = document.querySelector("textarea#composer-input") as HTMLTextAreaElement;
+      const box = document.querySelector(".composer-box") as HTMLElement;
+      ta.blur();
+      const cs = getComputedStyle(box);
+      return { borderColor: cs.borderColor, boxShadow: cs.boxShadow };
+    });
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     const focusedBySkip = await page.evaluate(() => document.activeElement?.getAttribute("href"));
     if (focusedBySkip === "#composer-input") {
       await page.keyboard.press("Enter");
     } else {
-      await textarea.focus();
+      for (let i = 0; i < 30; i += 1) {
+        const isTa = await page.evaluate(() => document.activeElement?.id === "composer-input");
+        if (isTa) break;
+        await page.keyboard.press("Tab");
+      }
     }
-    const composerRing = await page.evaluate(() => {
-      const ta = document.querySelector("textarea#composer-input") as HTMLTextAreaElement;
+    await page.waitForTimeout(180);
+    const afterFocusRing = await page.evaluate(() => {
       const box = document.querySelector(".composer-box") as HTMLElement;
-      ta.blur();
-      const unfocusedShadow = getComputedStyle(box).boxShadow;
-      ta.focus();
-      const focusedShadow = getComputedStyle(box).boxShadow;
-      return { unfocusedShadow, focusedShadow };
+      const cs = getComputedStyle(box);
+      return {
+        activeId: document.activeElement?.id ?? "",
+        borderColor: cs.borderColor,
+        boxShadow: cs.boxShadow,
+      };
     });
     assert(
-      composerRing.focusedShadow !== "none" &&
-        composerRing.focusedShadow.length > 4 &&
-        composerRing.focusedShadow !== composerRing.unfocusedShadow,
-      `#85: expected focused composer box ring to differ from unfocused: ${JSON.stringify(composerRing)}`,
+      afterFocusRing.activeId === "composer-input" &&
+        afterFocusRing.borderColor !== beforeFocusRing.borderColor &&
+        afterFocusRing.boxShadow !== "none" &&
+        afterFocusRing.boxShadow.length > 4 &&
+        afterFocusRing.boxShadow !== beforeFocusRing.boxShadow,
+      `#85: expected keyboard-focused composer box borderColor & boxShadow to change: before=${JSON.stringify(beforeFocusRing)} after=${JSON.stringify(afterFocusRing)}`,
     );
 
     // #79: Attach file and verify remove target >= 24x24px on desktop and >= 44x44px on mobile
@@ -885,13 +915,13 @@ async function runRealMareW3Suite() {
     }
     await page.keyboard.press("Escape");
 
-    // #72: Assert .toast-stack / .toast-item never overlap inspector header or composer Send across viewports
-    const assertToastNoOverlap = async (label: string) => {
+    // #72: Assert .toast-stack / .toast-item never overlap #workbench-inspector controls or composer Send across viewports
+    const assertToastNoOverlap = async (label: string, expectInspectorOpen = true) => {
       const prevVal = await textarea.inputValue();
       await textarea.fill("trial-check");
       const sendBtn = page.locator('button[aria-label="Send"]:not([disabled])');
       await sendBtn.waitFor({ state: "visible", timeout: 3_000 });
-      const overlap = await page.evaluate(() => {
+      const overlap = await page.evaluate((checkInsp) => {
         const rectsOverlap = (a: DOMRect, b: DOMRect) =>
           a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
           a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -899,13 +929,19 @@ async function runRealMareW3Suite() {
           document.querySelector(".toast-stack"),
           ...Array.from(document.querySelectorAll(".toast-item")),
         ].filter((el): el is HTMLElement => Boolean(el));
-        const targets = [
-          document.querySelector("#workbench-inspector .inspector-header"),
-          document.querySelector("#workbench-inspector .inspector-close-btn"),
-          document.querySelector("#workbench-inspector .segmented-tabs"),
+        const targets: HTMLElement[] = [
           document.querySelector(".composer-box"),
           document.querySelector('button[aria-label="Send"]'),
         ].filter((el): el is HTMLElement => Boolean(el));
+        if (checkInsp) {
+          const insp = document.querySelector("#workbench-inspector") as HTMLElement | null;
+          if (insp && !insp.classList.contains("collapsed")) {
+            targets.push(insp);
+            for (const el of insp.querySelectorAll(".inspector-header, .inspector-row, button")) {
+              targets.push(el as HTMLElement);
+            }
+          }
+        }
         const hits: Array<{ toast: string; target: string }> = [];
         for (const tEl of toastEls) {
           const tr = tEl.getBoundingClientRect();
@@ -913,12 +949,12 @@ async function runRealMareW3Suite() {
           for (const gEl of targets) {
             const gr = gEl.getBoundingClientRect();
             if (rectsOverlap(tr, gr)) {
-              hits.push({ toast: tEl.className, target: gEl.className || gEl.tagName });
+              hits.push({ toast: tEl.className, target: gEl.id || gEl.className || gEl.tagName });
             }
           }
         }
         return { toastCount: document.querySelectorAll(".toast-item").length, hits };
-      });
+      }, expectInspectorOpen);
       assert(
         overlap.toastCount >= 1 && overlap.hits.length === 0,
         `#72 toast overlap in ${label}: ${JSON.stringify(overlap)}`,
@@ -941,14 +977,96 @@ async function runRealMareW3Suite() {
     await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: 5_000 });
     await inspToggle.click();
     await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
-    await assertToastNoOverlap("Part A 1440x900 with inspector open");
-    await page.setViewportSize({ width: 820, height: 800 });
-    await page.waitForTimeout(100);
-    if (await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"))) {
-      await inspToggle.click();
-      await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    await page.locator('#workbench-inspector [role="tab"]', { hasText: "Changes" }).click();
+    await page.locator('#workbench-inspector button', { hasText: "Expand all" }).waitFor({ state: "visible", timeout: 3_000 });
+    for (const vp of [
+      { label: "Part A 1440x900", width: 1440, height: 900 },
+      { label: "Part A 1024x800", width: 1024, height: 800 },
+      { label: "Part A 820x800", width: 820, height: 800 },
+      { label: "Part A 768x800", width: 768, height: 800 },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.waitForTimeout(100);
+      if (await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"))) {
+        await inspToggle.click();
+        await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+      }
+      await assertToastNoOverlap(`${vp.label} with inspector Changes open`, true);
     }
-    await assertToastNoOverlap("Part A 820x800 with inspector open");
+
+    // #66 at 768px: "Write(" stays visible (.change-path-prefix) & long filename ellipsizes cleanly without hard clipping
+    const toolPath768 = await page.evaluate(() => {
+      const titles = Array.from(document.querySelectorAll(".collapsible-title.change-path"));
+      const writeTitle = titles.find((el) => el.textContent?.includes("Write(")) as HTMLElement | undefined;
+      if (!writeTitle) return null;
+      const prefix = writeTitle.querySelector(".change-path-prefix") as HTMLElement | null;
+      const dir = writeTitle.querySelector(".change-path-dir") as HTMLElement | null;
+      const file = writeTitle.querySelector(".change-path-file") as HTMLElement | null;
+      const titleRect = writeTitle.getBoundingClientRect();
+      const prefixRect = prefix?.getBoundingClientRect();
+      const fileRect = file?.getBoundingClientRect();
+      const fileCs = file ? getComputedStyle(file) : null;
+      return {
+        prefixText: prefix?.textContent ?? "",
+        prefixWidth: prefixRect?.width ?? 0,
+        dirText: dir?.textContent ?? "",
+        fileText: file?.textContent ?? "",
+        fileOverflowCss: fileCs ? `${fileCs.overflowX}/${fileCs.textOverflow}` : "",
+        fileFitsTitle: fileRect ? fileRect.right <= titleRect.right + 1 : false,
+      };
+    });
+    assert(
+      toolPath768 &&
+        toolPath768.prefixText === "Write(" &&
+        toolPath768.prefixWidth > 20 &&
+        toolPath768.fileOverflowCss === "hidden/ellipsis" &&
+        toolPath768.fileFitsTitle,
+      `#66 at 768px: Write( prefix disappeared or filename hard-clipped: ${JSON.stringify(toolPath768)}`,
+    );
+
+    // #66 & #100 at 390x844 while Turn 1 (Write + mermaid) is active
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(100);
+    const toolPath390 = await page.evaluate(() => {
+      const titles = Array.from(document.querySelectorAll(".collapsible-title.change-path"));
+      const writeTitle = titles.find((el) => el.textContent?.includes("Write(")) as HTMLElement | undefined;
+      if (!writeTitle) return null;
+      const prefix = writeTitle.querySelector(".change-path-prefix") as HTMLElement | null;
+      const file = writeTitle.querySelector(".change-path-file") as HTMLElement | null;
+      const titleRect = writeTitle.getBoundingClientRect();
+      const prefixRect = prefix?.getBoundingClientRect();
+      const fileRect = file?.getBoundingClientRect();
+      const fileCs = file ? getComputedStyle(file) : null;
+      return {
+        prefixText: prefix?.textContent ?? "",
+        prefixWidth: prefixRect?.width ?? 0,
+        fileOverflowCss: fileCs ? `${fileCs.overflowX}/${fileCs.textOverflow}` : "",
+        fileFitsTitle: fileRect ? fileRect.right <= titleRect.right + 1 : false,
+      };
+    });
+    assert(
+      toolPath390 &&
+        toolPath390.prefixText === "Write(" &&
+        toolPath390.prefixWidth > 20 &&
+        toolPath390.fileOverflowCss === "hidden/ellipsis" &&
+        toolPath390.fileFitsTitle,
+      `#66 at 390px: Write( prefix disappeared or filename hard-clipped: ${JSON.stringify(toolPath390)}`,
+    );
+    const mermaid390 = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll(".mermaid-card"));
+      return {
+        docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+        mermaidCount: cards.length,
+        mermaidOverflow: cards.some(
+          (c) => c.getBoundingClientRect().width > 390 || c.scrollWidth > c.clientWidth,
+        ),
+      };
+    });
+    assert(
+      !mermaid390.docOverflow && mermaid390.mermaidCount >= 1 && !mermaid390.mermaidOverflow,
+      `#100 at 390px: mermaid/doc overflow on Turn 1: ${JSON.stringify(mermaid390)}`,
+    );
+
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(100);
     if (!(await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed")))) {
@@ -1357,7 +1475,7 @@ async function runRealMareW3Suite() {
     await textarea.fill("/exit");
     await page.locator('button[aria-label="Send"]:not([disabled])').click();
     await page.waitForFunction(() => document.querySelectorAll(".toast-item").length >= 1, null, { timeout: 5_000 });
-    await assertToastNoOverlap("Part A 390x844 mobile");
+    await assertToastNoOverlap("Part A 390x844 mobile", false);
     await clearAllToasts();
     await page.setInputFiles('input[type="file"].sr-only', join(harness.wsDir, "attach-note.txt"));
     const rmMobileRect = await page.locator(".composer-attachment-remove").first().boundingBox();
@@ -1367,17 +1485,8 @@ async function runRealMareW3Suite() {
     );
     const mobileOverflow = await page.evaluate(() => ({
       docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
-      mermaidOverflow: Array.from(document.querySelectorAll(".mermaid-card")).some(
-        (c) => c.getBoundingClientRect().width > 390 || c.scrollWidth > c.clientWidth + 2,
-      ),
-      richMermaidOverflow: Array.from(document.querySelectorAll('[data-rich-tool="mermaid"] .mermaid-card')).some(
-        (c) => c.scrollWidth > c.clientWidth + 2,
-      ),
     }));
-    assert(
-      !mobileOverflow.docOverflow && !mobileOverflow.mermaidOverflow && !mobileOverflow.richMermaidOverflow,
-      `#100: mobile overflow detected: ${JSON.stringify(mobileOverflow)}`,
-    );
+    assert(!mobileOverflow.docOverflow, `#100: mobile overflow detected: ${JSON.stringify(mobileOverflow)}`);
 
     assert(errors.length === 0, `Unexpected browser errors in Part A: ${errors.join(" | ")}`);
     console.log("[e2e:w3] Part A real mare suite passed!");
@@ -1507,7 +1616,18 @@ async function runMockedW3Suite() {
                 message: {
                   role: "assistant",
                   error: "Transient timeout",
-                  content: [{ type: "tool_call", id: "tc-sub", name: "subagent_spawn", arguments: {} }],
+                  content: [
+                    { type: "tool_call", id: "tc-sub", name: "subagent_spawn", arguments: {} },
+                    {
+                      type: "tool_call",
+                      id: "tc-mermaid",
+                      name: "mermaid",
+                      arguments: {
+                        source:
+                          "flowchart LR\n  LongLeftNodeRouterHandler --> LongMiddleProcessorEngine --> LongRightInspectorWidget",
+                      },
+                    },
+                  ],
                 },
               },
               {
@@ -1517,6 +1637,19 @@ async function runMockedW3Suite() {
                 name: "subagent_spawn",
                 status: "completed",
                 message: { role: "tool_result", tool_call_id: "tc-sub", details: { subagent_id: "sa-mock-1" } },
+              },
+              {
+                item_id: "tr-mermaid",
+                type: "tool_call",
+                tool_call_id: "tc-mermaid",
+                name: "mermaid",
+                status: "completed",
+                message: {
+                  role: "tool_result",
+                  tool_call_id: "tc-mermaid",
+                  content: [{ type: "text", text: "Rendered diagram" }],
+                  details: {},
+                },
               },
             ],
             next_cursor: null,
@@ -1730,6 +1863,34 @@ async function runMockedW3Suite() {
     const apText = await page.locator('[data-component="approval-card"]').innerText();
     assert((apText.match(/cwd:\s*\/repo/g) ?? []).length === 1, `#89: duplicated cwd in ApprovalCard: ${apText}`);
     assert(apText.includes("Allow matching requests in this session only"), `#89: unclear Allow session copy: ${apText}`);
+
+    // #100.2: Rich mermaid tool renders inside [data-rich-tool="mermaid"] .mermaid-card with scrollWidth <= clientWidth at 390px
+    await page.locator('#workbench-inspector .inspector-close-btn').click();
+    await page.locator('[data-component="tool-card"] .collapsible-trigger', { hasText: "Mermaid diagram" }).click();
+    await page.locator('[data-rich-tool="mermaid"] .mermaid-card .mermaid-svg-stage svg').waitFor({ state: "visible", timeout: 5_000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(100);
+    const richMermaid390 = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-rich-tool="mermaid"] .mermaid-card'));
+      return {
+        count: cards.length,
+        metrics: cards.map((c) => ({
+          scrollWidth: c.scrollWidth,
+          clientWidth: c.clientWidth,
+        })),
+      };
+    });
+    assert(
+      richMermaid390.count >= 1 &&
+        richMermaid390.metrics.every((m) => m.clientWidth > 0 && m.scrollWidth <= m.clientWidth),
+      `#100.2: [data-rich-tool="mermaid"] .mermaid-card overflowed at 390px: ${JSON.stringify(richMermaid390)}`,
+    );
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.waitForTimeout(100);
+    if (await page.evaluate(() => document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"))) {
+      await page.getByRole("button", { name: "Toggle sessions sidebar" }).click();
+      await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    }
 
     // #91: SettingsView keeps sensitive && !redacted editable
     await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();

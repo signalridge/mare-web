@@ -184,7 +184,9 @@ export function App(props: AppProps) {
   const [pendingViewExit, setPendingViewExit] = createSignal<{
     execute: () => void;
     cancel?: () => void;
+    restoreFocusEl?: HTMLElement | null;
   } | null>(null);
+  let unsavedSettingsRestoreEl: HTMLElement | null = null;
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [searchFocusSeq, setSearchFocusSeq] = createSignal(0);
   const [paletteOpen, setPaletteOpen] = createSignal(false);
@@ -500,6 +502,13 @@ export function App(props: AppProps) {
     opts?: { historyMode?: "push" | "replace"; onCancel?: () => void },
   ) => {
     if (activeView() === "settings" && next !== "settings" && settingsPendingEdits() > 0) {
+      const restoreFocusEl =
+        typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body
+          ? document.activeElement
+          : null;
+      unsavedSettingsRestoreEl = restoreFocusEl;
       setPendingViewExit({
         execute: () => {
           settingsApi?.discardDrafts();
@@ -507,11 +516,23 @@ export function App(props: AppProps) {
           commitViewChange(next, after, opts?.historyMode);
         },
         cancel: opts?.onCancel,
+        restoreFocusEl,
       });
       return;
     }
     commitViewChange(next, after, opts?.historyMode);
   };
+
+  createEffect(() => {
+    if (typeof window === "undefined") return;
+    if (activeView() !== "settings" || settingsPendingEdits() <= 0) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    onCleanup(() => window.removeEventListener("beforeunload", onBeforeUnload));
+  });
 
   const closeSidebarIfNarrow = () => {
     if (isNarrowViewport()) {
@@ -1206,6 +1227,14 @@ export function App(props: AppProps) {
     });
   };
 
+  let lastClearedFilterCreateSeq = 0;
+  createEffect(() => {
+    const seq = store.sessionCreatedSeq();
+    if (seq <= lastClearedFilterCreateSeq) return;
+    lastClearedFilterCreateSeq = seq;
+    sidebarApi?.clearFilter?.();
+  });
+
   let lastAutoFocusedCreateSeq = 0;
   createEffect(() => {
     const seq = store.sessionCreatedSeq();
@@ -1295,6 +1324,9 @@ export function App(props: AppProps) {
         data-busy={store.busy() ? "true" : "false"}
         data-host-state={hostStateAttr()}
         data-flags={activeFlagsAttr()}
+        data-inspector-open={
+          inspectorOpen() && !narrowViewport() && activeView() === "thread" ? "true" : undefined
+        }
       >
         <a href="#main-timeline" class="skip-link">
           Skip to conversation
@@ -2037,9 +2069,26 @@ export function App(props: AppProps) {
           onOpenChange={(open) => {
             if (!open) {
               const p = pendingViewExit();
+              const target = p?.restoreFocusEl ?? unsavedSettingsRestoreEl;
               setPendingViewExit(null);
               p?.cancel?.();
+              queueMicrotask(() => {
+                if (activeView() === "settings" && !isUsableFocusElement(document.activeElement)) {
+                  if (!focusElementSafely(target)) focusComposerOrView();
+                }
+              });
             }
+          }}
+          fallbackFocus={() => unsavedSettingsRestoreEl}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            const target = unsavedSettingsRestoreEl;
+            unsavedSettingsRestoreEl = null;
+            queueMicrotask(() => {
+              if (activeView() === "settings") {
+                if (!focusElementSafely(target)) focusComposerOrView();
+              }
+            });
           }}
           role="alertdialog"
           dataComponent="unsaved-settings-dialog"
@@ -2057,8 +2106,15 @@ export function App(props: AppProps) {
               size="sm"
               onClick={() => {
                 const p = pendingViewExit();
+                const target = p?.restoreFocusEl ?? unsavedSettingsRestoreEl;
                 setPendingViewExit(null);
                 p?.cancel?.();
+                unsavedSettingsRestoreEl = null;
+                queueMicrotask(() => {
+                  if (activeView() === "settings") {
+                    if (!focusElementSafely(target)) focusComposerOrView();
+                  }
+                });
               }}
             >
               Keep editing
@@ -2068,6 +2124,7 @@ export function App(props: AppProps) {
               size="sm"
               onClick={() => {
                 const p = pendingViewExit();
+                unsavedSettingsRestoreEl = null;
                 setPendingViewExit(null);
                 p?.execute();
               }}

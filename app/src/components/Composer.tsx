@@ -218,13 +218,11 @@ export function Composer(props: ComposerProps) {
       const preTypedText = !prevSessionId ? untrack(text) : "";
       const preTypedAtts = !prevSessionId ? untrack(attachments) : [];
       const hasPreTyped = preTypedText.length > 0 || preTypedAtts.length > 0;
-      const nextText = preTypedText.length > 0 ? preTypedText : (saved?.text ?? "");
-      const nextAtts =
-        preTypedAtts.length > 0
-          ? [...preTypedAtts]
-          : saved?.attachments?.length
-            ? [...saved.attachments]
-            : [];
+      const nextText =
+        saved?.text && preTypedText
+          ? `${saved.text}${preTypedText}`
+          : preTypedText || saved?.text || "";
+      const nextAtts = [...(saved?.attachments ?? []), ...preTypedAtts];
       const nextHist = saved?.history ? [...saved.history] : [];
       if (hasPreTyped) {
         persistSessionDraft(nextSid, {

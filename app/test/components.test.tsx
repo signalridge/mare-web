@@ -8560,14 +8560,14 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(compRoot.querySelector("#composer-slash-listbox")?.textContent).not.toContain("/hotkeys");
     expect(compRoot.querySelector(".slash-item")?.textContent).toContain("/tree");
 
-    // Pre-session typed draft survives initial sessionId assignment even when attaching session has a saved draft (#100.4)
+    // Pre-session typed draft merges cleanly with saved draft when sessionId attaches (#100.4)
     setCompSid("s-attached");
     await Bun.sleep(15);
     expect(compTa.value).toBe("/tr");
 
     const [earlySid, setEarlySid] = createSignal<string | undefined>(undefined);
     const savedDraftsBySid = new Map<string, { text: string; attachments: any[]; history: string[] }>([
-      ["s-with-draft", { text: "OLD SAVED", attachments: [], history: ["old-cmd"] }],
+      ["s-with-draft", { text: "OLD SAVED ", attachments: [], history: ["old-cmd"] }],
     ]);
     const earlyCompRoot = mount(() => (
       <Composer
@@ -8589,8 +8589,8 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     await Bun.sleep(10);
     setEarlySid("s-with-draft");
     await Bun.sleep(15);
-    expect(earlyTa.value).toBe("EARLY");
-    expect(savedDraftsBySid.get("s-with-draft")?.text).toBe("EARLY");
+    expect(earlyTa.value).toBe("OLD SAVED EARLY");
+    expect(savedDraftsBySid.get("s-with-draft")?.text).toBe("OLD SAVED EARLY");
 
     // #100: ui.select empty filter state
     const [selDlg, setSelDlg] = createSignal<any>({
@@ -8849,6 +8849,12 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     localStorage.setItem("mare:appearance-override", "light");
     window.location.hash = "#/settings";
     let appSent: any[] = [];
+    let deferSessionLoad = false;
+    let pendingSessionLoadReplies: Array<() => void> = [];
+    let createdCount = 0;
+    let sessionListEntries: Array<{ session_id: string; name: string; cwd: string; loaded: boolean }> = [
+      { session_id: "s1", name: "Primary", cwd: "/repo", loaded: true },
+    ];
     class W3AppWs implements WebSocketLike {
       readyState = 1;
       private listeners: MockListenerMap = new Map();
@@ -8887,12 +8893,24 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         } else if (msg.method === "theme.get") {
           this.reply(msg.id, { appearance: "dark", preference: "auto", revision: 1, styles: { MareCodeBlock: { bg: "#111114" } } });
         } else if (msg.method === "session.list") {
-          this.reply(msg.id, { data: [{ session_id: "s1", name: "Primary", cwd: "/repo", loaded: true }] });
+          this.reply(msg.id, { data: sessionListEntries });
         } else if (msg.method === "session.create") {
-          this.reply(msg.id, { session_id: "s2", session_epoch: "ep2", name: "New", cwd: "/repo", loaded: true });
+          createdCount += 1;
+          const sid = `s-created-${createdCount}`;
+          const name = createdCount === 1 ? "New" : `Slash New ${createdCount}`;
+          const created = { session_id: sid, session_epoch: `ep-${createdCount}`, name, cwd: "/repo", loaded: true };
+          sessionListEntries = [created, ...sessionListEntries];
+          this.reply(msg.id, created);
         } else if (msg.method === "session.load") {
           const sid = msg.params?.session_id ?? "s1";
-          this.reply(msg.id, { session_id: sid, session_epoch: sid === "s2" ? "ep2" : "ep1", baseline: [], items: [] });
+          const finish = () => {
+            this.reply(msg.id, { session_id: sid, session_epoch: `ep-${sid}`, baseline: [], items: [] });
+          };
+          if (deferSessionLoad) {
+            pendingSessionLoadReplies.push(finish);
+          } else {
+            finish();
+          }
         } else if (msg.method === "llm.list_models") {
           this.reply(msg.id, { data: [{ ref: "no-effort/model", name: "NoEffort", ready: true, efforts: [] }] });
         } else if (msg.method === "llm.get_model") {
@@ -8953,9 +8971,45 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       expect(appRoot.querySelector('[data-component="settings-view"]')).not.toBeNull();
 
       const proxyInput = appRoot.querySelector('input[aria-label="Option proxy.token"]') as HTMLInputElement;
+      proxyInput.focus();
       proxyInput.value = "edited-secret";
       proxyInput.dispatchEvent(new Event("input", { bubbles: true }));
       await Bun.sleep(10);
+
+      // #76: beforeunload prevents unload when Settings has pending edits
+      const unloadWhileDirty = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent;
+      window.dispatchEvent(unloadWhileDirty);
+      expect(unloadWhileDirty.defaultPrevented).toBe(true);
+
+      // #76: Escape on Settings opens unsaved dialog; "Keep editing" and Escape both restore focus to Settings input
+      proxyInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Bun.sleep(20);
+      expect(document.body.querySelector('[data-component="unsaved-settings-dialog"]')).not.toBeNull();
+      (Array.from(document.body.querySelectorAll('[data-component="unsaved-settings-dialog"] button')).find((b) =>
+        b.textContent?.includes("Keep editing"),
+      ) as HTMLButtonElement).click();
+      await Bun.sleep(25);
+      expect(
+        document.body.querySelector('[data-component="unsaved-settings-dialog"]:not([data-closed])'),
+      ).toBeNull();
+      expect(document.activeElement === proxyInput).toBe(true);
+
+      proxyInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Bun.sleep(20);
+      const unsavedDlgEl = document.body.querySelector(
+        '[data-component="unsaved-settings-dialog"]:not([data-closed])',
+      ) as HTMLElement;
+      expect(unsavedDlgEl).not.toBeNull();
+      unsavedDlgEl.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await Bun.sleep(35);
+      expect(
+        document.body.querySelectorAll('[data-component="unsaved-settings-dialog"]:not([data-closed])')
+          .length,
+      ).toBe(0);
+      expect(document.activeElement === proxyInput).toBe(true);
+
       (appRoot.querySelector('button[aria-label="Back to thread"]') as HTMLButtonElement).click();
       await Bun.sleep(20);
       expect(document.body.querySelector('[data-component="unsaved-settings-dialog"]')).not.toBeNull();
@@ -8964,6 +9018,11 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       ) as HTMLButtonElement).click();
       await Bun.sleep(20);
       expect(appRoot.querySelector('[data-component="settings-view"]')).toBeNull();
+
+      // #76: beforeunload is removed after discarding & leaving Settings
+      const unloadAfterLeave = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent;
+      window.dispatchEvent(unloadAfterLeave);
+      expect(unloadAfterLeave.defaultPrevented).toBe(false);
 
       // #84: Second skip link points to #composer-input
       expect(appRoot.querySelector('a.skip-link[href="#composer-input"]')).not.toBeNull();
@@ -8994,6 +9053,31 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       newSessItem.click();
       await Bun.sleep(25);
       expect(sbFilter.value).toBe("");
+
+      // #78: /new slash command clears sidebar filter so newly created session is visible
+      sbFilter.value = "zzzz";
+      sbFilter.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(10);
+      expect(sbFilter.value).toBe("zzzz");
+      await appStore.sendPrompt("/new", "prompt");
+      await Bun.sleep(30);
+      expect(sbFilter.value).toBe("");
+      expect(appRoot.querySelector("#sessions-sidebar")?.textContent).toContain("Slash New 2");
+
+      // #100.4: Composer textarea stays enabled (disabled === false) while connected & sessionLoading === true
+      deferSessionLoad = true;
+      const switchP = appStore.switchSession("s1");
+      await Bun.sleep(10);
+      const appTaWhileLoading = appRoot.querySelector("textarea#composer-input") as HTMLTextAreaElement;
+      const appSendWhileLoading = appRoot.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+      expect(appStore.connectionState()).toBe("connected");
+      expect(appStore.sessionLoading()).toBe(true);
+      expect(appTaWhileLoading.disabled).toBe(false);
+      expect(appSendWhileLoading.disabled).toBe(true);
+      deferSessionLoad = false;
+      for (const fn of pendingSessionLoadReplies.splice(0)) fn();
+      await switchP;
+      await Bun.sleep(15);
 
       // #56: At 900px width, opening Inspector collapses Sidebar cleanly; #98 Escape inside inspector closes it on desktop
       const inspToggle = appRoot.querySelector('button[aria-label="Toggle workbench inspector"]') as HTMLButtonElement;
@@ -9026,8 +9110,9 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         expect(document.documentElement.dataset.mareAppearance).toBe("light");
 
         // #81: auth_required disconnect with protocol 3.2 renders 3.1+ mare web url guidance
-        appWs.emitClose(1008, "Unauthorized");
+        appWs.emitClose(4001, "Unauthorized");
         await Bun.sleep(20);
+        expect(appStoreReloaded.connectionState()).toBe("auth_required");
         const authBannerText = reloadedRoot.querySelector(".auth-banner")?.textContent ?? "";
         expect(authBannerText).toContain("mare web url");
         expect(authBannerText).not.toContain("on 3.1+");
@@ -9208,9 +9293,85 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(netMixed[0]!.ops).toBe(2);
     expect(netMixed[0]!.adds).toBe(0);
     expect(netMixed[0]!.dels).toBe(0);
+
+    // 5. Partial-overlap edits on same section -> exact +2 / -2 (not +4 / -4)
+    const netPartialOverlap = aggregateTimelineFileChanges([
+      makeEditEntry("po1", "src/partial.txt", "line1\nline2\nline3", "line1\nLINE2\nline3"),
+      makeEditEntry("po2", "src/partial.txt", "LINE2\nline3\nline4", "line2\nLINE3\nLINE4"),
+    ]);
+    expect(netPartialOverlap.length).toBe(1);
+    expect(netPartialOverlap[0]!.ops).toBe(2);
+    expect(netPartialOverlap[0]!.adds).toBe(2);
+    expect(netPartialOverlap[0]!.dels).toBe(2);
+
+    // 6. Transitive partial-overlap across disjoint prior snippets -> exact net +1 / -1
+    const netTransPartial = aggregateTimelineFileChanges([
+      makeEditEntry("tp1", "src/tp.txt", "a\nb", "a\nB"),
+      makeEditEntry("tp2", "src/tp.txt", "c\nd\ne", "c\nD\ne"),
+      makeEditEntry("tp3", "src/tp.txt", "B\nc\nD", "B\nc\nd"),
+    ]);
+    expect(netTransPartial.length).toBe(1);
+    expect(netTransPartial[0]!.ops).toBe(3);
+    expect(netTransPartial[0]!.adds).toBe(1);
+    expect(netTransPartial[0]!.dels).toBe(1);
+
+    // 7. Pre-existing file edited (edit) then overwritten (write with replaced: true & diff) -> exact +2 / -1 (not +3 / -0)
+    const writeAfterEditPatch = [
+      "--- a/src/preexisting.txt",
+      "+++ b/src/preexisting.txt",
+      "@@ -1,3 +1,4 @@",
+      " line1",
+      "-line2-edited",
+      "+line2-final",
+      " line3",
+      "+line4",
+      "",
+    ].join("\n");
+    const makeReplaceWriteEntry = (id: string, path: string, content: string, diff: string): TimelineEntry => ({
+      kind: "tool_call",
+      id,
+      tool: {
+        type: "tool_call",
+        toolCallId: id,
+        name: "write",
+        status: "completed",
+        argumentsText: "",
+        arguments: { path, content },
+        details: { path, replaced: true, diff },
+        output: "ok",
+        outputByteOffset: 0,
+      },
+    });
+    const netEditThenReplaceWrite = aggregateTimelineFileChanges([
+      makeEditEntry("ew1", "src/preexisting.txt", "line2", "line2-edited"),
+      makeReplaceWriteEntry(
+        "ew2",
+        "src/preexisting.txt",
+        "line1\nline2-final\nline3\nline4\n",
+        writeAfterEditPatch,
+      ),
+    ]);
+    expect(netEditThenReplaceWrite.length).toBe(1);
+    expect(netEditThenReplaceWrite[0]!.ops).toBe(2);
+    expect(netEditThenReplaceWrite[0]!.adds).toBe(2);
+    expect(netEditThenReplaceWrite[0]!.dels).toBe(1);
+
+    // 8. Replacement write as first op followed by edit recovers session-start file text
+    const replaceThenEdit = aggregateTimelineFileChanges([
+      makeReplaceWriteEntry(
+        "re1",
+        "src/re.txt",
+        "a\nB\nc\n",
+        "--- a/src/re.txt\n+++ b/src/re.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n",
+      ),
+      makeEditEntry("re2", "src/re.txt", "B", "b"),
+    ]);
+    expect(replaceThenEdit.length).toBe(1);
+    expect(replaceThenEdit[0]!.adds).toBe(0);
+    expect(replaceThenEdit[0]!.dels).toBe(0);
   });
 
-  test("#66 & #67: ToolCard preserves filename via .change-path-file, .turn-file-chip suppresses uncounted marks, and async Shiki CodeBlock gets search-highlight-current", async () => {
+  test("#66 & #67: ToolCard preserves prefix & filename via .change-path-prefix/.change-path-file, .turn-file-chip suppresses uncounted marks, and async Shiki CodeBlock gets search-highlight-current", async () => {
     const longPathTool: ToolCallView = {
       type: "tool_call",
       toolCallId: "tc-long-path",
@@ -9225,8 +9386,9 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     await Bun.sleep(10);
     const titleEl = tcRoot.querySelector(".collapsible-title.change-path");
     expect(titleEl).not.toBeNull();
+    expect(titleEl?.querySelector(".change-path-prefix")?.textContent).toBe("Read(");
     expect(titleEl?.querySelector(".change-path-dir")?.textContent).toBe(
-      "Read(src/deeply/nested/workspace/",
+      "src/deeply/nested/workspace/",
     );
     expect(titleEl?.querySelector(".change-path-file")?.textContent).toBe("long_filename.ts)");
 

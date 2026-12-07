@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { applyPatch, createTwoFilesPatch } from "diff";
+import { applyPatch, createTwoFilesPatch, parsePatch, reversePatch } from "diff";
 import { BidiText, SplitHighlightPath } from "./BidiText";
 import { stripBidiControls } from "./core/bidi";
 
@@ -7,6 +7,24 @@ import { stripBidiControls } from "./core/bidi";
 export function applyUnifiedPatch(text: string, unified: string): string | null {
   try {
     const res = applyPatch(text, unified);
+    return typeof res === "string" ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Invert and apply a unified diff patch to `newText` to recover the prior string, or `null` if it fails. */
+export function reverseUnifiedPatch(newText: string, unified: string): string | null {
+  if (!unified.trim()) return null;
+  try {
+    const parsed = parsePatch(unified);
+    if (parsed.length === 0 || parsed.every((p) => p.hunks.length === 0)) {
+      return null;
+    }
+    const reversed = reversePatch(parsed);
+    const target = Array.isArray(reversed) ? reversed[0] : reversed;
+    if (!target) return null;
+    const res = applyPatch(newText, target);
     return typeof res === "string" ? res : null;
   } catch {
     return null;

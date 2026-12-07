@@ -32,46 +32,49 @@ export interface SplitSearchHighlightSegment extends SearchHighlightSegment {
   splitRole?: "start" | "cont";
 }
 
-/**
- * Split a `(dir, file)` pair into highlighted segments while matching `rawQuery`
- * across the combined `dir + file` boundary.
- */
-export function splitDualSearchHighlightSegments(
-  dir: string,
-  file: string,
+function splitMultiSearchHighlightSegments(
+  parts: readonly string[],
   rawQuery: string | undefined | null,
-): { dirSegments: SplitSearchHighlightSegment[]; fileSegments: SplitSearchHighlightSegment[] } {
+): SplitSearchHighlightSegment[][] {
   const q = rawQuery?.trim() ?? "";
-  const combined = dir + file;
+  const combined = parts.join("");
   if (!q || !combined) {
-    return {
-      dirSegments: dir ? [{ text: dir, matched: false }] : [],
-      fileSegments: file ? [{ text: file, matched: false }] : [],
-    };
+    return parts.map((p) => (p ? [{ text: p, matched: false }] : []));
   }
   const lowerCombined = combined.toLowerCase();
   const lowerQuery = q.toLowerCase();
-  const splitAt = dir.length;
-  const dirSegments: SplitSearchHighlightSegment[] = [];
-  const fileSegments: SplitSearchHighlightSegment[] = [];
+  const buckets: SplitSearchHighlightSegment[][] = parts.map(() => []);
+  const boundaries: number[] = [];
+  let offset = 0;
+  for (const p of parts) {
+    boundaries.push(offset);
+    offset += p.length;
+  }
 
   const pushRange = (start: number, end: number, matched: boolean) => {
     if (start >= end) return;
-    if (end <= splitAt) {
-      dirSegments.push({ text: combined.slice(start, end), matched });
-    } else if (start >= splitAt) {
-      fileSegments.push({ text: combined.slice(start, end), matched });
-    } else {
-      dirSegments.push({
-        text: combined.slice(start, splitAt),
-        matched,
-        ...(matched ? { splitRole: "start" as const } : {}),
-      });
-      fileSegments.push({
-        text: combined.slice(splitAt, end),
-        matched,
-        ...(matched ? { splitRole: "cont" as const } : {}),
-      });
+    let firstPart = true;
+    for (let i = 0; i < parts.length; i += 1) {
+      const pStart = boundaries[i]!;
+      const pEnd = pStart + parts[i]!.length;
+      const ovStart = Math.max(start, pStart);
+      const ovEnd = Math.min(end, pEnd);
+      if (ovStart >= ovEnd) continue;
+      if (firstPart) {
+        const continuesPastPart = end > pEnd;
+        buckets[i]!.push({
+          text: combined.slice(ovStart, ovEnd),
+          matched,
+          ...(matched && continuesPastPart ? { splitRole: "start" as const } : {}),
+        });
+        firstPart = false;
+      } else {
+        buckets[i]!.push({
+          text: combined.slice(ovStart, ovEnd),
+          matched,
+          ...(matched ? { splitRole: "cont" as const } : {}),
+        });
+      }
     }
   };
 
@@ -89,7 +92,20 @@ export function splitDualSearchHighlightSegments(
     pos = idx + q.length;
   }
 
-  return { dirSegments, fileSegments };
+  return buckets;
+}
+
+/**
+ * Split a `(dir, file)` pair into highlighted segments while matching `rawQuery`
+ * across the combined `dir + file` boundary.
+ */
+export function splitDualSearchHighlightSegments(
+  dir: string,
+  file: string,
+  rawQuery: string | undefined | null,
+): { dirSegments: SplitSearchHighlightSegment[]; fileSegments: SplitSearchHighlightSegment[] } {
+  const [dirSegments, fileSegments] = splitMultiSearchHighlightSegments([dir, file], rawQuery);
+  return { dirSegments: dirSegments!, fileSegments: fileSegments! };
 }
 
 /** Split `text` into literal and case-insensitive matched segments for inline `<mark>` rendering. */
@@ -239,31 +255,40 @@ function renderSplitHighlightSegments(segments: SplitSearchHighlightSegment[]): 
 }
 
 /**
- * Render a `(dir, file)` path pair as two `<bdi>` siblings while matching search
- * highlights across the combined `dir + file` string.
+ * Render a `(dir, file)` (and optional non-shrinking `prefix`) path as siblings
+ * while matching search highlights across the combined `prefix + dir + file` string.
  */
 export function SplitHighlightPath(props: {
+  prefix?: string;
   dir: string;
   file: string;
+  prefixClass?: string;
   dirClass?: string;
   fileClass?: string;
   highlightQuery?: string;
 }) {
   const ctxQuery = useSearchHighlight();
   const q = () => props.highlightQuery ?? ctxQuery();
+  const safePrefix = () => (props.prefix ? stripBidiControls(props.prefix) : "");
   const safeDir = () => stripBidiControls(props.dir);
   const safeFile = () => stripBidiControls(props.file);
-  const split = () => splitDualSearchHighlightSegments(safeDir(), safeFile(), q());
+  const split = () =>
+    splitMultiSearchHighlightSegments([safePrefix(), safeDir(), safeFile()], q());
 
   return (
     <>
+      {safePrefix() ? (
+        <span class={props.prefixClass} data-split-prefix="">
+          {renderSplitHighlightSegments(split()[0]!)}
+        </span>
+      ) : null}
       {safeDir() ? (
         <bdi class={props.dirClass} data-split-dir="">
-          {renderSplitHighlightSegments(split().dirSegments)}
+          {renderSplitHighlightSegments(split()[1]!)}
         </bdi>
       ) : null}
       <bdi class={props.fileClass} data-split-file="">
-        {renderSplitHighlightSegments(split().fileSegments)}
+        {renderSplitHighlightSegments(split()[2]!)}
       </bdi>
     </>
   );

@@ -155,7 +155,7 @@ export function ToolCard(props: {
       : null,
   );
   const summaryText = createMemo(() => presenter().summarize(props.tool, props.workspaceCwd));
-  const summaryPathParts = createMemo<{ dir: string; file: string } | null>(() => {
+  const summaryPathParts = createMemo<{ prefix: string; dir: string; file: string } | null>(() => {
     const isFileTool =
       props.tool.name === "read" ||
       props.tool.name === "write" ||
@@ -172,7 +172,8 @@ export function ToolCard(props: {
     const lastSep = Math.max(inner.lastIndexOf("/"), inner.lastIndexOf("\\"));
     if (lastSep < 0) return null;
     return {
-      dir: prefix + inner.slice(0, lastSep + 1),
+      prefix,
+      dir: inner.slice(0, lastSep + 1),
       file: inner.slice(lastSep + 1) + suffix,
     };
   });
@@ -202,8 +203,10 @@ export function ToolCard(props: {
             >
               {(parts) => (
                 <SplitHighlightPath
+                  prefix={parts().prefix}
                   dir={parts().dir}
                   file={parts().file}
+                  prefixClass="change-path-prefix"
                   dirClass="change-path-dir"
                   fileClass="change-path-file"
                 />

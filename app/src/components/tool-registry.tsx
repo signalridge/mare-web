@@ -4,6 +4,7 @@ import {
   countDiffLines,
   formatWorkspaceRelativePath,
   getDiffLineTexts,
+  reverseUnifiedPatch,
   splitMultiFileDiff,
 } from "../lib/utils";
 import type { TimelineEntry, ToolCallView } from "../state/timeline";
@@ -359,6 +360,8 @@ interface ToolDiffContribution {
   dels: number;
   diff: DiffViewProps;
   isFullWrite?: boolean;
+  hasExplicitOldText?: boolean;
+  isReplacementWrite?: boolean;
   oldText?: string;
   newText?: string;
   replaceAll?: boolean;
@@ -406,13 +409,23 @@ function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribu
     const path = diff.path ?? argPath ?? "workspace patch";
     const resolvedDiff: DiffViewProps = { ...diff, path };
     const st = countDiffLines(resolvedDiff);
-    const hasExactPair = resolvedDiff.oldText !== undefined && resolvedDiff.newText !== undefined;
+    const hasStoredPair =
+      Boolean(details && (typeof details.old === "string" || typeof details.new === "string")) &&
+      !(details && typeof details.diff === "string" && details.diff);
+    const hasExactPair =
+      resolvedDiff.oldText !== undefined &&
+      resolvedDiff.newText !== undefined &&
+      (tool.name !== "write" || hasStoredPair);
+    const hasExplicitOldText = hasExactPair || typeof details?.old === "string";
+    const isReplacementWrite =
+      Boolean(details?.replaced) || Boolean(resolvedDiff.unified && !hasExplicitOldText);
     let exactOld: string | undefined;
     let exactNew: string | undefined;
     let isFullWrite = false;
     if (hasExactPair) {
       exactOld = resolvedDiff.oldText;
       exactNew = resolvedDiff.newText;
+      isFullWrite = tool.name === "write";
     } else {
       const detailsNew = typeof details?.new === "string" ? details.new : undefined;
       const contentArg =
@@ -421,7 +434,12 @@ function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribu
           : undefined;
       isFullWrite = tool.name === "write" && (contentArg !== undefined || detailsNew !== undefined);
       if (isFullWrite) {
-        exactOld = typeof details?.old === "string" ? details.old : "";
+        exactOld =
+          typeof details?.old === "string"
+            ? details.old
+            : isReplacementWrite
+              ? undefined
+              : "";
         exactNew = detailsNew ?? contentArg;
       } else {
         const detailsOld = typeof details?.old === "string" ? details.old : undefined;
@@ -445,6 +463,8 @@ function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribu
       dels: st.dels,
       diff: resolvedDiff,
       isFullWrite,
+      hasExplicitOldText,
+      isReplacementWrite,
       oldText: exactOld,
       newText: exactNew,
       replaceAll,
@@ -469,6 +489,12 @@ export function collectTimelineToolCalls(entries: TimelineEntry[]): ToolCallView
   return out;
 }
 
+interface PendingSnippet {
+  initial: string;
+  current: string;
+  replaceAll?: boolean;
+}
+
 interface NetFileAccumulator {
   path: string;
   ops: number;
@@ -476,7 +502,7 @@ interface NetFileAccumulator {
   singleContrib?: ToolDiffContribution;
   initialText?: string;
   currentText?: string;
-  pendingSnippets: Array<{ initial: string; current: string }>;
+  pendingSnippets: PendingSnippet[];
   fallbackDiffs: DiffViewProps[];
 }
 
@@ -500,8 +526,123 @@ function normalizeToolContributionPath(rawPath: string, workspaceCwd?: string): 
   return rel.length > 2 && rel.startsWith("./") ? rel.slice(2) : rel;
 }
 
+/** Find longest line-aligned suffix of `left` matching a prefix of `right`. */
+function findLongestLineAlignedOverlap(left: string, right: string): number {
+  const maxLen = Math.min(left.length, right.length);
+  if (maxLen === 0) return 0;
+  const minStart = left.length - maxLen;
+  let pos = minStart;
+  if (pos > 0 && left[pos - 1] !== "\n") {
+    const nl = left.indexOf("\n", pos - 1);
+    if (nl < 0) return 0;
+    pos = nl + 1;
+  }
+  while (pos < left.length) {
+    const len = left.length - pos;
+    const endAligned =
+      len === right.length || right[len] === "\n" || right[len - 1] === "\n";
+    if (endAligned && right.startsWith(left.slice(pos))) {
+      return len;
+    }
+    const nl = left.indexOf("\n", pos);
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  return 0;
+}
+
+function mergeEarlierWithLater(
+  earlier: PendingSnippet,
+  later: PendingSnippet,
+): PendingSnippet | null {
+  const forward = replaceTextOccurrence(earlier.current, later.initial, later.current, false);
+  if (forward !== null) {
+    return {
+      initial: earlier.initial,
+      current: forward,
+      ...(earlier.replaceAll ? { replaceAll: true } : {}),
+    };
+  }
+  const suffixPrefixLen = findLongestLineAlignedOverlap(earlier.current, later.initial);
+  if (suffixPrefixLen > 0) {
+    return {
+      initial: earlier.initial + later.initial.slice(suffixPrefixLen),
+      current: earlier.current.slice(0, -suffixPrefixLen) + later.current,
+    };
+  }
+  const prefixSuffixLen = findLongestLineAlignedOverlap(later.initial, earlier.current);
+  if (prefixSuffixLen > 0) {
+    return {
+      initial: later.initial.slice(0, -prefixSuffixLen) + earlier.initial,
+      current: later.current + earlier.current.slice(prefixSuffixLen),
+    };
+  }
+  return null;
+}
+
+function collapseIntoPendingSnippets(
+  pendingSnippets: PendingSnippet[],
+  latest: PendingSnippet,
+): void {
+  let cur = latest;
+  let mergedAny = true;
+  while (mergedAny) {
+    mergedAny = false;
+    // Reverse containment + transitive collapse when a later edit spans prior snippet(s).
+    const parts: Array<{ text: string; restored: boolean }> = [
+      { text: cur.initial, restored: false },
+    ];
+    const absorbed = new Set<number>();
+    for (let idx = 0; idx < pendingSnippets.length; idx += 1) {
+      const snip = pendingSnippets[idx]!;
+      if (!snip.current) continue;
+      for (let pIdx = 0; pIdx < parts.length; pIdx += 1) {
+        const part = parts[pIdx]!;
+        if (part.restored) continue;
+        const matchIdx = part.text.indexOf(snip.current);
+        if (matchIdx < 0) continue;
+        const nextParts: Array<{ text: string; restored: boolean }> = [];
+        if (matchIdx > 0) {
+          nextParts.push({ text: part.text.slice(0, matchIdx), restored: false });
+        }
+        nextParts.push({ text: snip.initial, restored: true });
+        const after = part.text.slice(matchIdx + snip.current.length);
+        if (after) {
+          nextParts.push({ text: after, restored: false });
+        }
+        parts.splice(pIdx, 1, ...nextParts);
+        absorbed.add(idx);
+        break;
+      }
+    }
+
+    if (absorbed.size > 0) {
+      const reconstructedInitial = parts.map((p) => p.text).join("");
+      const kept = pendingSnippets.filter((_, idx) => !absorbed.has(idx));
+      pendingSnippets.length = 0;
+      pendingSnippets.push(...kept);
+      cur = { initial: reconstructedInitial, current: cur.current };
+      mergedAny = true;
+      continue;
+    }
+
+    for (let idx = 0; idx < pendingSnippets.length; idx += 1) {
+      const snip = pendingSnippets[idx]!;
+      const merged = mergeEarlierWithLater(snip, cur);
+      if (merged) {
+        pendingSnippets.splice(idx, 1);
+        cur = merged;
+        mergedAny = true;
+        break;
+      }
+    }
+  }
+
+  pendingSnippets.push(cur);
+}
+
 function mergeSnippetContribution(
-  pendingSnippets: Array<{ initial: string; current: string }>,
+  pendingSnippets: PendingSnippet[],
   oldText: string,
   newText: string,
   replaceAll?: boolean,
@@ -510,45 +651,31 @@ function mergeSnippetContribution(
     const updated = replaceTextOccurrence(snip.current, oldText, newText, replaceAll);
     if (updated !== null) {
       snip.current = updated;
+      if (replaceAll) snip.replaceAll = true;
       return;
     }
   }
 
-  // Reverse containment + transitive collapse when a later edit spans prior snippet(s).
-  const parts: Array<{ text: string; restored: boolean }> = [{ text: oldText, restored: false }];
-  const absorbed = new Set<number>();
-  for (let idx = 0; idx < pendingSnippets.length; idx += 1) {
-    const snip = pendingSnippets[idx]!;
-    if (!snip.current) continue;
-    for (let pIdx = 0; pIdx < parts.length; pIdx += 1) {
-      const part = parts[pIdx]!;
-      if (part.restored) continue;
-      const matchIdx = part.text.indexOf(snip.current);
-      if (matchIdx < 0) continue;
-      const nextParts: Array<{ text: string; restored: boolean }> = [];
-      if (matchIdx > 0) {
-        nextParts.push({ text: part.text.slice(0, matchIdx), restored: false });
-      }
-      nextParts.push({ text: snip.initial, restored: true });
-      const after = part.text.slice(matchIdx + snip.current.length);
-      if (after) {
-        nextParts.push({ text: after, restored: false });
-      }
-      parts.splice(pIdx, 1, ...nextParts);
-      absorbed.add(idx);
-      break;
-    }
-  }
+  collapseIntoPendingSnippets(pendingSnippets, {
+    initial: oldText,
+    current: newText,
+    ...(replaceAll ? { replaceAll: true } : {}),
+  });
+}
 
-  if (absorbed.size > 0) {
-    const reconstructedInitial = parts.map((p) => p.text).join("");
-    const kept = pendingSnippets.filter((_, idx) => !absorbed.has(idx));
-    pendingSnippets.length = 0;
-    pendingSnippets.push(...kept, { initial: reconstructedInitial, current: newText });
-    return;
+function recoverSessionStartFromWriteBefore(
+  beforeWrite: string,
+  pendingSnippets: readonly PendingSnippet[],
+): string | null {
+  let recovered = beforeWrite;
+  for (let i = pendingSnippets.length - 1; i >= 0; i -= 1) {
+    const snip = pendingSnippets[i]!;
+    if (snip.initial === snip.current) continue;
+    const next = replaceTextOccurrence(recovered, snip.current, snip.initial, snip.replaceAll);
+    if (next === null) return null;
+    recovered = next;
   }
-
-  pendingSnippets.push({ initial: oldText, current: newText });
+  return recovered;
 }
 
 function mergeContributionsInto(
@@ -569,10 +696,29 @@ function mergeContributionsInto(
         fallbackDiffs: [],
       };
       if (c.isFullWrite && c.newText !== undefined) {
-        acc.initialText = c.oldText ?? "";
-        acc.currentText = c.newText;
+        if (c.hasExplicitOldText && c.oldText !== undefined) {
+          acc.initialText = c.oldText;
+          acc.currentText = c.newText;
+        } else if (c.isReplacementWrite) {
+          const beforeWrite = c.diff.unified
+            ? reverseUnifiedPatch(c.newText, c.diff.unified)
+            : null;
+          if (beforeWrite !== null) {
+            acc.initialText = beforeWrite;
+            acc.currentText = c.newText;
+          } else {
+            acc.fallbackDiffs.push(c.diff);
+          }
+        } else {
+          acc.initialText = c.oldText ?? "";
+          acc.currentText = c.newText;
+        }
       } else if (c.oldText !== undefined && c.newText !== undefined) {
-        acc.pendingSnippets.push({ initial: c.oldText, current: c.newText });
+        acc.pendingSnippets.push({
+          initial: c.oldText,
+          current: c.newText,
+          ...(c.replaceAll ? { replaceAll: true } : {}),
+        });
       } else {
         acc.fallbackDiffs.push(c.diff);
       }
@@ -585,9 +731,46 @@ function mergeContributionsInto(
     acc.singleContrib = undefined;
 
     if (c.isFullWrite && c.newText !== undefined) {
-      if (acc.initialText === undefined) {
-        acc.initialText = c.oldText ?? "";
+      if (acc.initialText !== undefined) {
+        acc.currentText = c.newText;
+        acc.pendingSnippets = [];
+        acc.fallbackDiffs = [];
+        continue;
       }
+      if (c.hasExplicitOldText && c.oldText !== undefined) {
+        const recovered =
+          acc.fallbackDiffs.length === 0
+            ? recoverSessionStartFromWriteBefore(c.oldText, acc.pendingSnippets)
+            : null;
+        if (recovered !== null) {
+          acc.initialText = recovered;
+          acc.currentText = c.newText;
+          acc.pendingSnippets = [];
+          acc.fallbackDiffs = [];
+        } else {
+          acc.fallbackDiffs.push(c.diff);
+        }
+        continue;
+      }
+      if (c.isReplacementWrite) {
+        const beforeWrite = c.diff.unified
+          ? reverseUnifiedPatch(c.newText, c.diff.unified)
+          : null;
+        const recovered =
+          beforeWrite !== null && acc.fallbackDiffs.length === 0
+            ? recoverSessionStartFromWriteBefore(beforeWrite, acc.pendingSnippets)
+            : null;
+        if (recovered !== null) {
+          acc.initialText = recovered;
+          acc.currentText = c.newText;
+          acc.pendingSnippets = [];
+          acc.fallbackDiffs = [];
+        } else {
+          acc.fallbackDiffs.push(c.diff);
+        }
+        continue;
+      }
+      acc.initialText = c.oldText ?? "";
       acc.currentText = c.newText;
       acc.pendingSnippets = [];
       acc.fallbackDiffs = [];
