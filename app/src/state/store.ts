@@ -80,6 +80,7 @@ import type {
   WebAssetInfo,
   WebCatalogChangedEvent,
 } from "../rpc/types";
+import { formatErrorText } from "../lib/utils";
 import { measureViewport } from "../lib/viewport";
 import {
   applyTimelineEvent,
@@ -98,6 +99,7 @@ import {
   loadPersistedSessionPreviews,
   removePersistedComposerDraft,
   removePersistedSessionPreview,
+  resolveSessionDisplayTitle,
   savePersistedComposerDraft,
   savePersistedSessionPreview,
   type SessionComposerDraft,
@@ -105,8 +107,10 @@ import {
 
 export interface ToastNotice {
   id: number;
+  notifyId?: string;
   level: "info" | "success" | "warning" | "error";
   text: string;
+  count?: number;
 }
 
 export interface MareStoreOptions extends RpcClientOptions {
@@ -431,7 +435,23 @@ function extractSlashCommandMessage(
   return null;
 }
 
-function formatUiNotificationText(text: string): string {
+const MAX_VISIBLE_TOASTS = 5;
+const MAX_QUEUED_TOASTS = 64;
+const DEFAULT_TOAST_TIMEOUT_MS = 5_000;
+const ERROR_TOAST_TIMEOUT_MS = 10_000;
+
+function formatUiNotificationText(text: string, archiveFallbackLabel?: string | null): string {
+  const archiveMatch = /^Archived\s+(.+?)\s*\(\/resume,\s*Ctrl\+A lists archived sessions\)$/.exec(
+    text.trim(),
+  );
+  if (archiveMatch) {
+    const rawTarget = archiveMatch[1]!.trim();
+    const displayTarget =
+      rawTarget.endsWith(".jsonl")
+        ? nonEmptyStr(archiveFallbackLabel) ?? "session"
+        : rawTarget;
+    return `Archived ${displayTarget} (see Archived in the sidebar to restore)`;
+  }
   const trimmed = text.trim();
   const jsonStart = trimmed.startsWith("{")
     ? 0
@@ -686,12 +706,24 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const [pendingApprovals, setPendingApprovals] = createSignal<PendingApproval[]>([]);
   const [pendingDialogs, setPendingDialogs] = createSignal<PendingDialog[]>([]);
   const [toasts, setToasts] = createSignal<ToastNotice[]>([]);
+  const [toastOverflowCount, setToastOverflowCount] = createSignal(0);
 
   let nextToastId = 1;
   const toastTimers = new Map<
     number,
     { timer?: ReturnType<typeof setTimeout>; remainingMs: number; startedAt: number }
   >();
+  const toastOverflowQueue: Array<{
+    level: ToastNotice["level"];
+    text: string;
+    notifyId?: string;
+    count?: number;
+  }> = [];
+  const COMPACTION_CORE_NOTICE_RE = /^Compaction (?:skipped|failed):/i;
+  let lastCompactionCoreNoticeAt = 0;
+  let lastCompactionFallbackToast: { at: number; text: string; kind: "skipped" | "failed" } | null = null;
+  let pendingArchiveLabel: string | null = null;
+  const inflightModelUsage = new Map<string, Promise<void>>();
   let nextPanelInstanceSeq = 1;
   const presentationCache = new Map<
     string,
@@ -1513,6 +1545,10 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
   }
 
+  function toastDelayMs(level: ToastNotice["level"]): number {
+    return level === "error" ? ERROR_TOAST_TIMEOUT_MS : DEFAULT_TOAST_TIMEOUT_MS;
+  }
+
   function scheduleToastDismiss(id: number, delayMs: number): void {
     const entry = toastTimers.get(id);
     if (!entry) return;
@@ -1524,15 +1560,131 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }, delayMs);
   }
 
-  function pushToast(text: string, level: ToastNotice["level"] = "info"): void {
+  function startToastTimer(id: number, level: ToastNotice["level"]): void {
+    const delayMs = toastDelayMs(level);
+    toastTimers.set(id, { remainingMs: delayMs, startedAt: Date.now() });
+    scheduleToastDismiss(id, delayMs);
+  }
+
+  function clearToastTimer(id: number): void {
+    const entry = toastTimers.get(id);
+    if (entry?.timer) clearTimeout(entry.timer);
+    toastTimers.delete(id);
+  }
+
+  function pushToast(
+    text: string,
+    level: ToastNotice["level"] = "info",
+    opts?: { notifyId?: string | null },
+  ): void {
     toastActivitySeq += 1;
-    const id = nextToastId++;
-    setToasts((prev) => [...prev.slice(-4), { id, level, text }]);
-    // WCAG 2.2.1 / 2.2.2: keep errors until explicitly dismissed; low-stakes notices stay >= 5s and pause on hover/focus.
-    if (level !== "error") {
-      toastTimers.set(id, { remainingMs: 5000, startedAt: Date.now() });
-      scheduleToastDismiss(id, 5000);
+    const notifyId = nonEmptyStr(opts?.notifyId) ?? undefined;
+    if (notifyId) {
+      const existingVisible = toasts().find((t) => t.notifyId === notifyId);
+      if (existingVisible) {
+        clearToastTimer(existingVisible.id);
+        const newId = nextToastId++;
+        setToasts((prev) =>
+          prev.map((t) =>
+            t.id === existingVisible.id ? { id: newId, notifyId, level, text } : t,
+          ),
+        );
+        startToastTimer(newId, level);
+        return;
+      }
+      const queuedIdx = toastOverflowQueue.findIndex((q) => q.notifyId === notifyId);
+      if (queuedIdx >= 0) {
+        toastOverflowQueue[queuedIdx] = { level, text, notifyId };
+        return;
+      }
+    } else {
+      const canUpgradeOrDedupe = (existingLevel: ToastNotice["level"]) =>
+        existingLevel === level ||
+        (level === "error" && (existingLevel === "warning" || existingLevel === "info")) ||
+        (existingLevel === "error" && (level === "warning" || level === "info"));
+
+      const dupVisible = toasts().find(
+        (t) => !t.notifyId && t.text === text && canUpgradeOrDedupe(t.level),
+      );
+      if (dupVisible) {
+        clearToastTimer(dupVisible.id);
+        const newId = nextToastId++;
+        const nextLevel: ToastNotice["level"] =
+          dupVisible.level === "error" || level === "error" ? "error" : level;
+        const nextCount = dupVisible.level === level ? (dupVisible.count ?? 1) + 1 : dupVisible.count;
+        setToasts((prev) =>
+          prev.map((t) =>
+            t.id === dupVisible.id
+              ? { ...t, id: newId, level: nextLevel, ...(nextCount ? { count: nextCount } : {}) }
+              : t,
+          ),
+        );
+        startToastTimer(newId, nextLevel);
+        return;
+      }
+      const dupQueued = toastOverflowQueue.find(
+        (q) => !q.notifyId && q.text === text && canUpgradeOrDedupe(q.level),
+      );
+      if (dupQueued) {
+        if (dupQueued.level === level) {
+          dupQueued.count = (dupQueued.count ?? 1) + 1;
+        } else if (dupQueued.level !== "error") {
+          dupQueued.level = level;
+        }
+        return;
+      }
     }
+
+    const current = toasts();
+    if (current.length >= MAX_VISIBLE_TOASTS) {
+      let newestNonErrorIdx = -1;
+      if (level === "error") {
+        for (let i = current.length - 1; i >= 0; i -= 1) {
+          if (current[i]!.level !== "error") {
+            newestNonErrorIdx = i;
+            break;
+          }
+        }
+      }
+
+      if (newestNonErrorIdx < 0) {
+        if (toastOverflowQueue.length < MAX_QUEUED_TOASTS) {
+          toastOverflowQueue.push({
+            level,
+            text,
+            ...(notifyId ? { notifyId } : {}),
+          });
+          setToastOverflowCount(toastOverflowQueue.length);
+        }
+        return;
+      }
+
+      const victim = current[newestNonErrorIdx]!;
+      clearToastTimer(victim.id);
+      if (toastOverflowQueue.length < MAX_QUEUED_TOASTS) {
+        toastOverflowQueue.unshift({
+          level: victim.level,
+          text: victim.text,
+          ...(victim.notifyId ? { notifyId: victim.notifyId } : {}),
+          ...(victim.count ? { count: victim.count } : {}),
+        });
+        setToastOverflowCount(toastOverflowQueue.length);
+      }
+      const newId = nextToastId++;
+      setToasts((prev) => [
+        ...prev.filter((t) => t.id !== victim.id),
+        { id: newId, ...(notifyId ? { notifyId } : {}), level, text },
+      ]);
+      startToastTimer(newId, level);
+      return;
+    }
+
+    const id = nextToastId++;
+    setToasts((prev) => [
+      ...prev,
+      { id, ...(notifyId ? { notifyId } : {}), level, text },
+    ]);
+    startToastTimer(id, level);
   }
 
   function pauseToast(id: number): void {
@@ -1554,6 +1706,22 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     if (entry?.timer) clearTimeout(entry.timer);
     toastTimers.delete(id);
     setToasts((prev) => prev.filter((t) => t.id !== id));
+    if (toastOverflowQueue.length > 0 && toasts().length < MAX_VISIBLE_TOASTS) {
+      const next = toastOverflowQueue.shift()!;
+      setToastOverflowCount(toastOverflowQueue.length);
+      const nextId = nextToastId++;
+      setToasts((prev) => [
+        ...prev,
+        {
+          id: nextId,
+          ...(next.notifyId ? { notifyId: next.notifyId } : {}),
+          ...(next.count ? { count: next.count } : {}),
+          level: next.level,
+          text: next.text,
+        },
+      ]);
+      startToastTimer(nextId, next.level);
+    }
   }
 
   function clearAllToastTimers(): void {
@@ -1561,6 +1729,44 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       if (entry.timer) clearTimeout(entry.timer);
     }
     toastTimers.clear();
+    toastOverflowQueue.length = 0;
+    setToastOverflowCount(0);
+    lastCompactionCoreNoticeAt = 0;
+    lastCompactionFallbackToast = null;
+  }
+
+  function dismissQueuedOrVisibleToastByText(text: string): boolean {
+    const visible = toasts().find((t) => t.text === text);
+    if (visible) {
+      clearToastTimer(visible.id);
+      setToasts((prev) => prev.filter((t) => t.id !== visible.id));
+      return true;
+    }
+    const qIdx = toastOverflowQueue.findIndex((q) => q.text === text);
+    if (qIdx >= 0) {
+      toastOverflowQueue.splice(qIdx, 1);
+      setToastOverflowCount(toastOverflowQueue.length);
+      return true;
+    }
+    return false;
+  }
+
+  function pushNoticeToast(
+    text: string,
+    level: ToastNotice["level"],
+    opts?: { notifyId?: string | null },
+  ): void {
+    if (COMPACTION_CORE_NOTICE_RE.test(text)) {
+      const noticeKind = /^Compaction skipped:/i.test(text) ? "skipped" : "failed";
+      const removedFallback =
+        lastCompactionFallbackToast !== null &&
+        lastCompactionFallbackToast.kind === noticeKind &&
+        Date.now() - lastCompactionFallbackToast.at < 2_000 &&
+        dismissQueuedOrVisibleToastByText(lastCompactionFallbackToast.text);
+      lastCompactionFallbackToast = null;
+      lastCompactionCoreNoticeAt = removedFallback ? 0 : Date.now();
+    }
+    pushToast(text, level, opts);
   }
 
   function clearUiSurfaces(keepPinnedStatus = false): void {
@@ -1609,6 +1815,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       servicesFetchGen += 1;
       inflightServicesByTarget.clear();
       serviceCatalogs.clear();
+      inflightModelUsage.clear();
+      pendingArchiveLabel = null;
       recentlyDeletedSessionIds.clear();
       lastPanelsChangeRevision = -1;
       lastAssetsChangeRevision = -1;
@@ -1644,6 +1852,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       servicesFetchGen += 1;
       inflightServicesByTarget.clear();
       serviceCatalogs.clear();
+      inflightModelUsage.clear();
+      pendingArchiveLabel = null;
       recentlyDeletedSessionIds.clear();
       switchingSession = false;
       deferredCatalogRefresh = false;
@@ -1833,7 +2043,12 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       params.level === "success" || params.level === "warning" || params.level === "error"
         ? params.level
         : "info";
-    pushToast(formatUiNotificationText(params.text), lvl);
+    const fallbackLabel =
+      pendingArchiveLabel ??
+      (activeSession() ? resolveSessionDisplayTitle(activeSession()!, sessionPreviews()) : null);
+    pushNoticeToast(formatUiNotificationText(params.text, fallbackLabel), lvl, {
+      notifyId: params.id,
+    });
   });
 
   function applyHostStatusSnapshot(status: StatusSnapshot | undefined): void {
@@ -2716,8 +2931,16 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       }
     } else if (ev.type === "model/changed") {
       const sid = activeSession()?.session_id;
+      const evRef = typeof data.ref === "string" ? data.ref : "";
       if (sid) {
-        void refreshModelAndUsage(sid);
+        const now = Date.now();
+        const sameRefBurst =
+          now - lastModelUsageRefresh.at < 250 &&
+          lastModelUsageRefresh.sid === sid &&
+          (evRef ? lastModelUsageRefresh.ref === evRef : true);
+        if (!sameRefBurst) {
+          void refreshModelAndUsage(sid, sessionTransitionGen, evRef || undefined);
+        }
       }
     } else if (ev.type === "permission/changed") {
       hasLivePermission = true;
@@ -2738,12 +2961,52 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     } else if (ev.type === "usage/changed") {
       const sid = activeSession()?.session_id;
       if (sid) void refreshUsage(sid);
+    } else if (ev.type === "compact/completed") {
+      const sid = activeSession()?.session_id;
+      if (sid) void refreshUsage(sid);
+      if (!data.cancelled) {
+        if (!data.error && (data.changed || data.status === "completed")) {
+          const fmtTok = (n: unknown) =>
+            typeof n === "number" && Number.isFinite(n)
+              ? n >= 1000
+                ? `${Math.floor(n / 1000)}k`
+                : String(n)
+              : null;
+          const b = fmtTok(data.tokens_before);
+          const a = fmtTok(data.tokens_after);
+          pushToast(
+            b && a
+              ? `Compacted conversation (${b} → ${a} tokens)`
+              : "Conversation compacted.",
+            "success",
+          );
+        } else {
+          const errText = formatErrorText(data.error);
+          const fallbackText =
+            !errText || /not_compacted/i.test(errText)
+              ? "Nothing to compact right now."
+              : errText;
+          const fallbackLevel: ToastNotice["level"] =
+            fallbackText === "Nothing to compact right now." ? "info" : "error";
+          if (lastCompactionCoreNoticeAt > 0 && Date.now() - lastCompactionCoreNoticeAt < 2_000) {
+            lastCompactionCoreNoticeAt = 0;
+          } else {
+            lastCompactionFallbackToast = {
+              at: Date.now(),
+              text: fallbackText,
+              kind: fallbackLevel === "info" ? "skipped" : "failed",
+            };
+            pushToast(fallbackText, fallbackLevel);
+          }
+        }
+      }
     } else if ((ev.type === "host/notice" || ev.type === "notice") && typeof data.text === "string") {
       const lvl =
         data.level === "warning" || data.level === "error" || data.level === "success"
           ? data.level
           : "info";
-      pushToast(data.text, lvl);
+      const notifyId = typeof data.id === "string" && data.id ? data.id : undefined;
+      pushNoticeToast(data.text, lvl, notifyId ? { notifyId } : undefined);
     } else if (ev.type === "theme/changed") {
       const candidate =
         data && typeof data === "object" && "snapshot" in data
@@ -3648,10 +3911,30 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
   }
 
+  function resolvePersistedAppearanceOverride(snap: ThemeSnapshot): "dark" | "light" | undefined {
+    try {
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem("mare:appearance-override");
+        if (raw === "dark" || raw === "light") return raw;
+      }
+    } catch {
+      // Ignore storage access failures
+    }
+    if (
+      snap.preference === "auto" &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: light)").matches
+    ) {
+      return "light";
+    }
+    return undefined;
+  }
+
   function applyThemeSnapshot(snap: ThemeSnapshot | null | undefined): void {
     if (!snap || typeof snap !== "object" || !snap.styles) return;
+    applyThemeToDocument(snap, undefined, resolvePersistedAppearanceOverride(snap));
     setTheme(snap);
-    applyThemeToDocument(snap);
   }
 
   async function refreshTheme(): Promise<void> {
@@ -4000,16 +4283,32 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
   }
 
+  let lastModelUsageRefresh = { sid: "", ref: "", at: 0 };
+
   async function refreshModelAndUsage(
     sessionId: string,
     transGen = sessionTransitionGen,
+    hintRef?: string,
   ): Promise<void> {
-    await Promise.all([
+    const key = `${sessionId}\0${transGen}`;
+    const existing = inflightModelUsage.get(key);
+    if (existing) return existing;
+    lastModelUsageRefresh = {
+      sid: sessionId,
+      ref: hintRef ?? currentModel()?.ref ?? "",
+      at: Date.now(),
+    };
+    const req = Promise.all([
       rpc
         .call<ModelInfo>("llm.get_model", { session_id: sessionId })
         .then((m) => {
           if (transGen === sessionTransitionGen && activeSession()?.session_id === sessionId) {
             setCurrentModel(m);
+            lastModelUsageRefresh = {
+              sid: sessionId,
+              ref: m?.ref ?? "",
+              at: Date.now(),
+            };
           }
         })
         .catch(() => {
@@ -4018,7 +4317,15 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           }
         }),
       refreshUsage(sessionId, transGen),
-    ]);
+    ])
+      .then(() => undefined)
+      .finally(() => {
+        if (inflightModelUsage.get(key) === req) {
+          inflightModelUsage.delete(key);
+        }
+      });
+    inflightModelUsage.set(key, req);
+    return req;
   }
 
   async function refreshUsage(
@@ -5133,16 +5440,39 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         }
         const prevSummary = sessions().find((item) => item.session_id === s.session_id);
         const wasLikelyUnsaved = isSessionLikelyUnsaved(true, prevSummary);
+        const isArchiveCmd = /^\/archive(?:\s|$)/.test(trimmed);
+        const isExitCmd = /^\/(?:exit|quit|q)(?:\s|$)/.test(trimmed);
+        const isBareMermaidCmd = /^\/mermaid\s*$/.test(trimmed);
+        if (isArchiveCmd) {
+          pendingArchiveLabel = resolveSessionDisplayTitle(s, sessionPreviews());
+        }
         const prevToastSeq = toastActivitySeq;
         const prevOverlaySeq = overlayActivitySeq;
-        const res = await rpc.call<{ result?: unknown }>("commands.run", {
-          line: trimmed,
-          session_id: s.session_id,
-        });
+        let res: { result?: unknown } | undefined;
+        try {
+          res = await rpc.call<{ result?: unknown }>("commands.run", {
+            line: trimmed,
+            session_id: s.session_id,
+          });
+        } finally {
+          if (isArchiveCmd) {
+            pendingArchiveLabel = null;
+          }
+        }
         if (overlayActivitySeq === prevOverlaySeq && toastActivitySeq === prevToastSeq) {
           const msg = extractSlashCommandMessage(res?.result);
           if (msg) {
             pushToast(msg.text, msg.level);
+          } else if (isExitCmd) {
+            pushToast(
+              "Close this browser tab to leave the Web UI (the mare server stays running until stopped in the terminal).",
+              "info",
+            );
+          } else if (isBareMermaidCmd) {
+            pushToast(
+              "Usage: /mermaid [view|on|off|toggle|prefs|copy [index]|zoom <50-200|in|out|reset|status>|status]",
+              "info",
+            );
           }
         }
         if (/^\/theme(?:\s|$)/.test(trimmed)) {
@@ -6044,6 +6374,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     pendingApprovals,
     pendingDialogs,
     toasts,
+    toastOverflowCount,
     notify: pushToast,
     dismissToast,
     pauseToast,

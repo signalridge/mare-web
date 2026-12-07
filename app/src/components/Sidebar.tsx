@@ -142,7 +142,7 @@ export interface SidebarProps {
   onToggleCollapse?: () => void;
   onClose?: () => void;
   onDialogOpenChange?: (open: boolean) => void;
-  onRegisterApi?: (api: { focusFirst: () => void; openArchived: () => void }) => void;
+  onRegisterApi?: (api: { focusFirst: () => void; openArchived: () => void; clearFilter?: () => void }) => void;
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -166,6 +166,9 @@ export function Sidebar(props: SidebarProps) {
     openArchived: () => {
       setShowArchived(true);
       props.onRefreshArchived?.();
+    },
+    clearFilter: () => {
+      setQuery("");
     },
   });
 
@@ -405,7 +408,10 @@ export function Sidebar(props: SidebarProps) {
           aria-label="New thread"
           title="New thread (Ctrl+Shift+O)"
           disabled={props.creatingSession}
-          onClick={props.onCreate}
+          onClick={() => {
+            setQuery("");
+            props.onCreate();
+          }}
         >
           <SquarePen size={14} aria-hidden="true" />
           <span>New thread</span>
@@ -422,6 +428,17 @@ export function Sidebar(props: SidebarProps) {
             placeholder="Filter threads…"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (query()) {
+                  setQuery("");
+                } else {
+                  e.currentTarget.blur();
+                }
+              }
+            }}
           />
         </div>
       </div>
@@ -431,7 +448,18 @@ export function Sidebar(props: SidebarProps) {
           when={filteredRoots().length > 0}
           fallback={
             <div style={{ padding: "16px 10px", color: "var(--text-dim)", "font-size": "13px" }}>
-              No sessions
+              <Show when={query().trim()} fallback="No sessions">
+                <div class="flex flex-col items-start gap-2">
+                  <span>No matching sessions</span>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => setQuery("")}
+                  >
+                    Clear filter
+                  </button>
+                </div>
+              </Show>
             </div>
           }
         >

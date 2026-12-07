@@ -27,7 +27,13 @@ import {
   shortDigest,
   type PanelCallContext,
 } from "@mare-web/panel-sdk";
-import { formatCompactNum, formatErrorText, formatWindowLabel, isComposingKeyEvent } from "../lib/utils";
+import {
+  formatCompactNum,
+  formatErrorText,
+  formatWindowLabel,
+  formatWorkspaceRelativePath,
+  isComposingKeyEvent,
+} from "../lib/utils";
 import type {
   LiveSession,
   ModelInfo,
@@ -245,7 +251,11 @@ export function InspectorPane(props: InspectorPaneProps) {
   });
 
   const fileChanges = createMemo<AggregatedFileChange[]>(
-    (prev) => reconcileAggregatedFileChanges(prev ?? [], aggregateTimelineFileChanges(props.entries)),
+    (prev) =>
+      reconcileAggregatedFileChanges(
+        prev ?? [],
+        aggregateTimelineFileChanges(props.entries, props.session?.cwd),
+      ),
     [],
   );
 
@@ -652,7 +662,15 @@ export function InspectorPane(props: InspectorPaneProps) {
                           <Show when={isExpanded()}>
                             <div class="flex flex-col gap-2 pt-1">
                               <For each={item.diffs}>
-                                {(diff) => <DiffView {...diff} />}
+                                {(diff) => (
+                                  <DiffView
+                                    {...diff}
+                                    path={formatWorkspaceRelativePath(
+                                      diff.path ?? item.path,
+                                      props.session?.cwd,
+                                    )}
+                                  />
+                                )}
                               </For>
                             </div>
                           </Show>

@@ -1,11 +1,19 @@
 import type { JSX } from "solid-js";
-import { countDiffLines, splitMultiFileDiff } from "../lib/utils";
+import {
+  applyUnifiedPatch,
+  countDiffLines,
+  formatWorkspaceRelativePath,
+  getDiffLineTexts,
+  reverseUnifiedPatch,
+  splitMultiFileDiff,
+} from "../lib/utils";
 import type { TimelineEntry, ToolCallView } from "../state/timeline";
 import type { DiffViewProps } from "./DiffView";
 import {
   AskUserQuestionView,
   CodemodeToolView,
   FileToolView,
+  getRichToolHighlightTexts,
   GoalToolView,
   MermaidToolView,
   parseToolDetailsRecord,
@@ -24,12 +32,12 @@ import {
 export { parseToolDetailsRecord };
 
 export interface ToolPresenter {
-  summarize: (tool: ToolCallView) => string;
+  summarize: (tool: ToolCallView, workspaceCwd?: string) => string;
   extractDiff?: (tool: ToolCallView) => DiffViewProps | null;
-  renderBody?: (tool: ToolCallView) => JSX.Element | null;
+  renderBody?: (tool: ToolCallView, workspaceCwd?: string) => JSX.Element | null;
 }
 
-function getPath(tool: ToolCallView): string | undefined {
+export function getToolPath(tool: ToolCallView): string | undefined {
   const d = tool.details;
   const args = tool.arguments;
   if (d && typeof d.path === "string") return d.path;
@@ -37,9 +45,14 @@ function getPath(tool: ToolCallView): string | undefined {
   return undefined;
 }
 
+function displayToolPath(tool: ToolCallView, workspaceCwd?: string): string | undefined {
+  const p = getToolPath(tool);
+  return p ? formatWorkspaceRelativePath(p, workspaceCwd) : undefined;
+}
+
 function extractStoredDiff(tool: ToolCallView): DiffViewProps | null {
   const d = tool.details;
-  const path = getPath(tool);
+  const path = getToolPath(tool);
   if (d && typeof d.diff === "string" && d.diff) {
     return { unified: d.diff, path };
   }
@@ -61,7 +74,7 @@ function extractEditDiff(tool: ToolCallView): DiffViewProps | null {
     const oldText = args.old_string;
     const newText = args.new_string;
     if (typeof oldText === "string" && typeof newText === "string") {
-      return { oldText, newText, path: getPath(tool) };
+      return { oldText, newText, path: getToolPath(tool) };
     }
   }
   return null;
@@ -72,7 +85,11 @@ function extractWriteDiff(tool: ToolCallView): DiffViewProps | null {
   if (stored) return stored;
   const content = tool.arguments?.content;
   if (typeof content === "string") {
-    return { oldText: "", newText: content, path: getPath(tool) };
+    const details = parseToolDetailsRecord(tool);
+    if (details?.replaced === true && details?.diff === "") {
+      return { oldText: content, newText: content, path: getToolPath(tool) };
+    }
+    return { oldText: "", newText: content, path: getToolPath(tool) };
   }
   return null;
 }
@@ -88,8 +105,8 @@ function extractApplyPatchDiff(tool: ToolCallView): DiffViewProps | null {
 }
 
 const DEFAULT_PRESENTER: ToolPresenter = {
-  summarize: (tool) => {
-    const path = getPath(tool);
+  summarize: (tool, workspaceCwd) => {
+    const path = displayToolPath(tool, workspaceCwd);
     return path ? `${tool.name}(${path})` : tool.name;
   },
   extractDiff: extractStoredDiff,
@@ -180,26 +197,39 @@ const PEERS_PRESENTER: ToolPresenter = {
 
 const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
   read: {
-    summarize: (tool) => (getPath(tool) ? `Read(${getPath(tool)})` : "Read"),
-    renderBody: (tool) => <FileToolView tool={tool} />,
+    summarize: (tool, workspaceCwd) => {
+      const p = displayToolPath(tool, workspaceCwd);
+      return p ? `Read(${p})` : "Read";
+    },
+    renderBody: (tool, workspaceCwd) => <FileToolView tool={tool} workspaceCwd={workspaceCwd} />,
   },
   write: {
-    summarize: (tool) => (getPath(tool) ? `Write(${getPath(tool)})` : "Write"),
+    summarize: (tool, workspaceCwd) => {
+      const p = displayToolPath(tool, workspaceCwd);
+      return p ? `Write(${p})` : "Write";
+    },
     extractDiff: extractWriteDiff,
-    renderBody: (tool) => <FileToolView tool={tool} diff={extractStoredDiff(tool)} />,
+    renderBody: (tool, workspaceCwd) => (
+      <FileToolView tool={tool} diff={extractStoredDiff(tool)} workspaceCwd={workspaceCwd} />
+    ),
   },
   edit: {
-    summarize: (tool) => (getPath(tool) ? `Edit(${getPath(tool)})` : "Edit"),
+    summarize: (tool, workspaceCwd) => {
+      const p = displayToolPath(tool, workspaceCwd);
+      return p ? `Edit(${p})` : "Edit";
+    },
     extractDiff: extractEditDiff,
-    renderBody: (tool) => {
-      return <FileToolView tool={tool} diff={extractEditDiff(tool)} />;
+    renderBody: (tool, workspaceCwd) => {
+      return <FileToolView tool={tool} diff={extractEditDiff(tool)} workspaceCwd={workspaceCwd} />;
     },
   },
   apply_patch: {
     summarize: () => "ApplyPatch",
     extractDiff: extractApplyPatchDiff,
-    renderBody: (tool) => {
-      return <FileToolView tool={tool} diff={extractApplyPatchDiff(tool)} />;
+    renderBody: (tool, workspaceCwd) => {
+      return (
+        <FileToolView tool={tool} diff={extractApplyPatchDiff(tool)} workspaceCwd={workspaceCwd} />
+      );
     },
   },
   bash: TERMINAL_PRESENTER,
@@ -227,7 +257,10 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
     },
   },
   ls: {
-    summarize: (tool) => (getPath(tool) ? `List(${getPath(tool)})` : "List"),
+    summarize: (tool, workspaceCwd) => {
+      const p = displayToolPath(tool, workspaceCwd);
+      return p ? `List(${p})` : "List";
+    },
   },
   todo_write: {
     summarize: (tool) => {
@@ -330,12 +363,19 @@ interface ToolDiffContribution {
   adds: number;
   dels: number;
   diff: DiffViewProps;
+  isFullWrite?: boolean;
+  hasExplicitOldText?: boolean;
+  isReplacementWrite?: boolean;
+  oldText?: string;
+  newText?: string;
+  replaceAll?: boolean;
 }
 
 const EMPTY_CONTRIBUTIONS: readonly ToolDiffContribution[] = [];
 const EMPTY_AGGREGATED: readonly AggregatedFileChange[] = [];
 const toolDiffCache = new WeakMap<ToolCallView, readonly ToolDiffContribution[]>();
-const entryChangesCache = new WeakMap<TimelineEntry, readonly AggregatedFileChange[]>();
+const entryContribCache = new WeakMap<TimelineEntry, readonly ToolDiffContribution[]>();
+const entryChangesCache = new WeakMap<TimelineEntry, Map<string, readonly AggregatedFileChange[]>>();
 
 function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribution[] {
   if (tool.status !== "completed" || tool.isError) return EMPTY_CONTRIBUTIONS;
@@ -353,6 +393,7 @@ function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribu
   const argPath =
     (typeof details?.path === "string" ? details.path : undefined) ??
     (typeof tool.arguments?.path === "string" ? tool.arguments.path : undefined);
+  const replaceAll = Boolean(tool.arguments?.replace_all);
 
   const contributions: ToolDiffContribution[] = [];
   if (diff.unified && (tool.name === "apply_patch" || diff.path === "apply_patch" || !argPath)) {
@@ -372,12 +413,67 @@ function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribu
     const path = diff.path ?? argPath ?? "workspace patch";
     const resolvedDiff: DiffViewProps = { ...diff, path };
     const st = countDiffLines(resolvedDiff);
+    const isNoopReplacement =
+      tool.name === "write" && details?.replaced === true && details?.diff === "";
+    const hasStoredPair =
+      Boolean(details && (typeof details.old === "string" || typeof details.new === "string")) &&
+      !(details && typeof details.diff === "string" && details.diff);
+    const hasExactPair =
+      resolvedDiff.oldText !== undefined &&
+      resolvedDiff.newText !== undefined &&
+      (tool.name !== "write" || hasStoredPair || isNoopReplacement);
+    const hasExplicitOldText = hasExactPair || typeof details?.old === "string";
+    const isReplacementWrite =
+      Boolean(details?.replaced) || Boolean(resolvedDiff.unified && !hasExplicitOldText);
+    let exactOld: string | undefined;
+    let exactNew: string | undefined;
+    let isFullWrite = false;
+    if (hasExactPair) {
+      exactOld = resolvedDiff.oldText;
+      exactNew = resolvedDiff.newText;
+      isFullWrite = tool.name === "write";
+    } else {
+      const detailsNew = typeof details?.new === "string" ? details.new : undefined;
+      const contentArg =
+        tool.name === "write" && typeof tool.arguments?.content === "string"
+          ? tool.arguments.content
+          : undefined;
+      isFullWrite = tool.name === "write" && (contentArg !== undefined || detailsNew !== undefined);
+      if (isFullWrite) {
+        exactOld =
+          typeof details?.old === "string"
+            ? details.old
+            : isReplacementWrite
+              ? undefined
+              : "";
+        exactNew = detailsNew ?? contentArg;
+      } else {
+        const detailsOld = typeof details?.old === "string" ? details.old : undefined;
+        if (detailsOld !== undefined && detailsNew !== undefined) {
+          exactOld = detailsOld;
+          exactNew = detailsNew;
+        } else {
+          const argOld = tool.arguments?.old_string;
+          const argNew = tool.arguments?.new_string;
+          if (typeof argOld === "string" && typeof argNew === "string") {
+            exactOld = argOld;
+            exactNew = argNew;
+          }
+        }
+      }
+    }
     contributions.push({
       path,
       lastTool: tool.name,
       adds: st.adds,
       dels: st.dels,
       diff: resolvedDiff,
+      isFullWrite,
+      hasExplicitOldText,
+      isReplacementWrite,
+      oldText: exactOld,
+      newText: exactNew,
+      replaceAll,
     });
   }
 
@@ -399,57 +495,400 @@ export function collectTimelineToolCalls(entries: TimelineEntry[]): ToolCallView
   return out;
 }
 
-function mergeContributionsInto(
-  byPath: Map<string, AggregatedFileChange>,
-  contributions: readonly ToolDiffContribution[],
-): void {
-  for (const c of contributions) {
-    const existing = byPath.get(c.path) ?? {
-      path: c.path,
-      ops: 0,
-      lastTool: c.lastTool,
-      adds: 0,
-      dels: 0,
-      diffs: [],
+interface PendingSnippet {
+  initial: string;
+  current: string;
+  replaceAll?: boolean;
+}
+
+interface NetFileAccumulator {
+  path: string;
+  ops: number;
+  lastTool: string;
+  singleContrib?: ToolDiffContribution;
+  initialText?: string;
+  currentText?: string;
+  pendingSnippets: PendingSnippet[];
+  fallbackDiffs: DiffViewProps[];
+}
+
+function replaceTextOccurrence(
+  haystack: string,
+  needle: string,
+  replacement: string,
+  replaceAll?: boolean,
+): string | null {
+  if (!needle) return null;
+  if (replaceAll) {
+    return haystack.includes(needle) ? haystack.split(needle).join(replacement) : null;
+  }
+  const idx = haystack.indexOf(needle);
+  if (idx < 0) return null;
+  return haystack.slice(0, idx) + replacement + haystack.slice(idx + needle.length);
+}
+
+function normalizeToolContributionPath(rawPath: string, workspaceCwd?: string): string {
+  const rel = workspaceCwd ? formatWorkspaceRelativePath(rawPath, workspaceCwd) : rawPath;
+  return rel.length > 2 && rel.startsWith("./") ? rel.slice(2) : rel;
+}
+
+/** Find longest line-aligned suffix of `left` matching a prefix of `right`. */
+function findLongestLineAlignedOverlap(left: string, right: string): number {
+  const maxLen = Math.min(left.length, right.length);
+  if (maxLen === 0) return 0;
+  const minStart = left.length - maxLen;
+  let pos = minStart;
+  if (pos > 0 && left[pos - 1] !== "\n") {
+    const nl = left.indexOf("\n", pos - 1);
+    if (nl < 0) return 0;
+    pos = nl + 1;
+  }
+  while (pos < left.length) {
+    const len = left.length - pos;
+    const endAligned =
+      len === right.length || right[len] === "\n" || right[len - 1] === "\n";
+    if (endAligned && right.startsWith(left.slice(pos))) {
+      return len;
+    }
+    const nl = left.indexOf("\n", pos);
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  return 0;
+}
+
+function mergeEarlierWithLater(
+  earlier: PendingSnippet,
+  later: PendingSnippet,
+): PendingSnippet | null {
+  const forward = replaceTextOccurrence(earlier.current, later.initial, later.current, false);
+  if (forward !== null) {
+    return {
+      initial: earlier.initial,
+      current: forward,
+      ...(earlier.replaceAll ? { replaceAll: true } : {}),
     };
-    existing.ops += 1;
-    existing.lastTool = c.lastTool;
-    existing.adds += c.adds;
-    existing.dels += c.dels;
-    existing.diffs.push(c.diff);
-    byPath.set(c.path, existing);
   }
+  const suffixPrefixLen = findLongestLineAlignedOverlap(earlier.current, later.initial);
+  if (suffixPrefixLen > 0) {
+    return {
+      initial: earlier.initial + later.initial.slice(suffixPrefixLen),
+      current: earlier.current.slice(0, -suffixPrefixLen) + later.current,
+    };
+  }
+  const prefixSuffixLen = findLongestLineAlignedOverlap(later.initial, earlier.current);
+  if (prefixSuffixLen > 0) {
+    return {
+      initial: later.initial.slice(0, -prefixSuffixLen) + earlier.initial,
+      current: later.current + earlier.current.slice(prefixSuffixLen),
+    };
+  }
+  return null;
 }
 
-/** Aggregate per-file diff statistics across completed tool calls, deduplicated by path. */
-export function aggregateFileChangesFromTools(tools: Iterable<ToolCallView>): AggregatedFileChange[] {
-  const byPath = new Map<string, AggregatedFileChange>();
-  for (const tool of tools) {
-    mergeContributionsInto(byPath, getToolDiffContributions(tool));
-  }
-  return Array.from(byPath.values());
-}
-
-/** Cached per-entry file diff aggregation; safe across immutable streaming entry updates. */
-export function aggregateEntryFileChanges(entry: TimelineEntry): readonly AggregatedFileChange[] {
-  const cached = entryChangesCache.get(entry);
-  if (cached) return cached;
-
-  let result: readonly AggregatedFileChange[] = EMPTY_AGGREGATED;
-  if (entry.kind === "tool_call") {
-    const changes = aggregateFileChangesFromTools([entry.tool]);
-    if (changes.length > 0) result = changes;
-  } else if (entry.kind === "assistant") {
-    const byPath = new Map<string, AggregatedFileChange>();
-    for (const blk of entry.blocks) {
-      if (blk.type === "tool_call") {
-        mergeContributionsInto(byPath, getToolDiffContributions(blk));
+function collapseIntoPendingSnippets(
+  pendingSnippets: PendingSnippet[],
+  latest: PendingSnippet,
+): void {
+  let cur = latest;
+  let mergedAny = true;
+  while (mergedAny) {
+    mergedAny = false;
+    // Reverse containment + transitive collapse when a later edit spans prior snippet(s).
+    const parts: Array<{ text: string; restored: boolean }> = [
+      { text: cur.initial, restored: false },
+    ];
+    const absorbed = new Set<number>();
+    for (let idx = 0; idx < pendingSnippets.length; idx += 1) {
+      const snip = pendingSnippets[idx]!;
+      if (!snip.current) continue;
+      for (let pIdx = 0; pIdx < parts.length; pIdx += 1) {
+        const part = parts[pIdx]!;
+        if (part.restored) continue;
+        const matchIdx = part.text.indexOf(snip.current);
+        if (matchIdx < 0) continue;
+        const nextParts: Array<{ text: string; restored: boolean }> = [];
+        if (matchIdx > 0) {
+          nextParts.push({ text: part.text.slice(0, matchIdx), restored: false });
+        }
+        nextParts.push({ text: snip.initial, restored: true });
+        const after = part.text.slice(matchIdx + snip.current.length);
+        if (after) {
+          nextParts.push({ text: after, restored: false });
+        }
+        parts.splice(pIdx, 1, ...nextParts);
+        absorbed.add(idx);
+        break;
       }
     }
-    if (byPath.size > 0) result = Array.from(byPath.values());
+
+    if (absorbed.size > 0) {
+      const reconstructedInitial = parts.map((p) => p.text).join("");
+      const kept = pendingSnippets.filter((_, idx) => !absorbed.has(idx));
+      pendingSnippets.length = 0;
+      pendingSnippets.push(...kept);
+      cur = { initial: reconstructedInitial, current: cur.current };
+      mergedAny = true;
+      continue;
+    }
+
+    for (let idx = 0; idx < pendingSnippets.length; idx += 1) {
+      const snip = pendingSnippets[idx]!;
+      const merged = mergeEarlierWithLater(snip, cur);
+      if (merged) {
+        pendingSnippets.splice(idx, 1);
+        cur = merged;
+        mergedAny = true;
+        break;
+      }
+    }
   }
 
-  // Only cache entry-level summary when all tool calls on the entry are settled (not pending/running).
+  pendingSnippets.push(cur);
+}
+
+function mergeSnippetContribution(
+  pendingSnippets: PendingSnippet[],
+  oldText: string,
+  newText: string,
+  replaceAll?: boolean,
+): void {
+  for (const snip of pendingSnippets) {
+    const updated = replaceTextOccurrence(snip.current, oldText, newText, replaceAll);
+    if (updated !== null) {
+      snip.current = updated;
+      if (replaceAll) snip.replaceAll = true;
+      return;
+    }
+  }
+
+  collapseIntoPendingSnippets(pendingSnippets, {
+    initial: oldText,
+    current: newText,
+    ...(replaceAll ? { replaceAll: true } : {}),
+  });
+}
+
+function recoverSessionStartFromWriteBefore(
+  beforeWrite: string,
+  pendingSnippets: readonly PendingSnippet[],
+): string | null {
+  let recovered = beforeWrite;
+  for (let i = pendingSnippets.length - 1; i >= 0; i -= 1) {
+    const snip = pendingSnippets[i]!;
+    if (snip.initial === snip.current) continue;
+    const next = replaceTextOccurrence(recovered, snip.current, snip.initial, snip.replaceAll);
+    if (next === null) return null;
+    recovered = next;
+  }
+  return recovered;
+}
+
+function mergeContributionsInto(
+  byPath: Map<string, NetFileAccumulator>,
+  contributions: readonly ToolDiffContribution[],
+  workspaceCwd?: string,
+): void {
+  for (const c of contributions) {
+    const normPath = normalizeToolContributionPath(c.path, workspaceCwd);
+    let acc = byPath.get(normPath);
+    if (!acc) {
+      acc = {
+        path: normPath,
+        ops: 1,
+        lastTool: c.lastTool,
+        singleContrib: c,
+        pendingSnippets: [],
+        fallbackDiffs: [],
+      };
+      if (c.isFullWrite && c.newText !== undefined) {
+        if (c.hasExplicitOldText && c.oldText !== undefined) {
+          acc.initialText = c.oldText;
+          acc.currentText = c.newText;
+        } else if (c.isReplacementWrite) {
+          const beforeWrite = c.diff.unified
+            ? reverseUnifiedPatch(c.newText, c.diff.unified)
+            : c.diff.oldText === c.newText
+              ? c.newText
+              : null;
+          if (beforeWrite !== null) {
+            acc.initialText = beforeWrite;
+            acc.currentText = c.newText;
+          } else {
+            acc.fallbackDiffs.push(c.diff);
+          }
+        } else {
+          acc.initialText = c.oldText ?? "";
+          acc.currentText = c.newText;
+        }
+      } else if (c.oldText !== undefined && c.newText !== undefined) {
+        acc.pendingSnippets.push({
+          initial: c.oldText,
+          current: c.newText,
+          ...(c.replaceAll ? { replaceAll: true } : {}),
+        });
+      } else {
+        acc.fallbackDiffs.push(c.diff);
+      }
+      byPath.set(normPath, acc);
+      continue;
+    }
+
+    acc.ops += 1;
+    acc.lastTool = c.lastTool;
+    acc.singleContrib = undefined;
+
+    if (c.isFullWrite && c.newText !== undefined) {
+      if (acc.initialText !== undefined) {
+        acc.currentText = c.newText;
+        acc.pendingSnippets = [];
+        acc.fallbackDiffs = [];
+        continue;
+      }
+      if (c.hasExplicitOldText && c.oldText !== undefined) {
+        const recovered =
+          acc.fallbackDiffs.length === 0
+            ? recoverSessionStartFromWriteBefore(c.oldText, acc.pendingSnippets)
+            : null;
+        if (recovered !== null) {
+          acc.initialText = recovered;
+          acc.currentText = c.newText;
+          acc.pendingSnippets = [];
+          acc.fallbackDiffs = [];
+        } else {
+          acc.fallbackDiffs.push(c.diff);
+        }
+        continue;
+      }
+      if (c.isReplacementWrite) {
+        const beforeWrite = c.diff.unified
+          ? reverseUnifiedPatch(c.newText, c.diff.unified)
+          : c.diff.oldText === c.newText
+            ? c.newText
+            : null;
+        const recovered =
+          beforeWrite !== null && acc.fallbackDiffs.length === 0
+            ? recoverSessionStartFromWriteBefore(beforeWrite, acc.pendingSnippets)
+            : null;
+        if (recovered !== null) {
+          acc.initialText = recovered;
+          acc.currentText = c.newText;
+          acc.pendingSnippets = [];
+          acc.fallbackDiffs = [];
+        } else {
+          acc.fallbackDiffs.push(c.diff);
+        }
+        continue;
+      }
+      acc.initialText = c.oldText ?? "";
+      acc.currentText = c.newText;
+      acc.pendingSnippets = [];
+      acc.fallbackDiffs = [];
+      continue;
+    }
+
+    if (acc.currentText !== undefined) {
+      let nextText: string | null = null;
+      if (c.oldText !== undefined && c.newText !== undefined) {
+        nextText = replaceTextOccurrence(acc.currentText, c.oldText, c.newText, c.replaceAll);
+      }
+      if (nextText === null && c.diff.unified) {
+        nextText = applyUnifiedPatch(acc.currentText, c.diff.unified);
+      }
+      if (nextText !== null) {
+        acc.currentText = nextText;
+      } else {
+        acc.fallbackDiffs.push(c.diff);
+      }
+      continue;
+    }
+
+    if (c.oldText !== undefined && c.newText !== undefined) {
+      mergeSnippetContribution(acc.pendingSnippets, c.oldText, c.newText, c.replaceAll);
+      continue;
+    }
+
+    acc.fallbackDiffs.push(c.diff);
+  }
+}
+
+function finalizeNetFileChanges(byPath: Map<string, NetFileAccumulator>): AggregatedFileChange[] {
+  const out: AggregatedFileChange[] = [];
+  for (const acc of byPath.values()) {
+    if (acc.singleContrib) {
+      const c = acc.singleContrib;
+      out.push({
+        path: acc.path,
+        ops: 1,
+        lastTool: acc.lastTool,
+        adds: c.adds,
+        dels: c.dels,
+        diffs: [c.diff],
+      });
+      continue;
+    }
+    const diffs: DiffViewProps[] = [];
+    if (acc.initialText !== undefined && acc.currentText !== undefined) {
+      if (acc.initialText !== acc.currentText) {
+        diffs.push({ path: acc.path, oldText: acc.initialText, newText: acc.currentText });
+      }
+    }
+    for (const snip of acc.pendingSnippets) {
+      if (snip.initial !== snip.current) {
+        diffs.push({ path: acc.path, oldText: snip.initial, newText: snip.current });
+      }
+    }
+    for (const fb of acc.fallbackDiffs) {
+      diffs.push(fb);
+    }
+    let adds = 0;
+    let dels = 0;
+    for (const d of diffs) {
+      const st = countDiffLines(d);
+      adds += st.adds;
+      dels += st.dels;
+    }
+    out.push({
+      path: acc.path,
+      ops: acc.ops,
+      lastTool: acc.lastTool,
+      adds,
+      dels,
+      diffs,
+    });
+  }
+  return out;
+}
+
+/** Aggregate per-file net diff statistics across completed tool calls, deduplicated by path. */
+export function aggregateFileChangesFromTools(
+  tools: Iterable<ToolCallView>,
+  workspaceCwd?: string,
+): AggregatedFileChange[] {
+  const byPath = new Map<string, NetFileAccumulator>();
+  for (const tool of tools) {
+    mergeContributionsInto(byPath, getToolDiffContributions(tool), workspaceCwd);
+  }
+  return finalizeNetFileChanges(byPath);
+}
+
+function getEntryDiffContributions(entry: TimelineEntry): readonly ToolDiffContribution[] {
+  const cached = entryContribCache.get(entry);
+  if (cached) return cached;
+
+  let contribs: readonly ToolDiffContribution[] = EMPTY_CONTRIBUTIONS;
+  if (entry.kind === "tool_call") {
+    contribs = getToolDiffContributions(entry.tool);
+  } else if (entry.kind === "assistant") {
+    const list: ToolDiffContribution[] = [];
+    for (const blk of entry.blocks) {
+      if (blk.type === "tool_call") {
+        for (const c of getToolDiffContributions(blk)) list.push(c);
+      }
+    }
+    if (list.length > 0) contribs = list;
+  }
+
   const hasRunningTool =
     (entry.kind === "tool_call" &&
       (entry.tool.status === "running" || entry.tool.status === "pending")) ||
@@ -458,7 +897,43 @@ export function aggregateEntryFileChanges(entry: TimelineEntry): readonly Aggreg
         (b) => b.type === "tool_call" && (b.status === "running" || b.status === "pending"),
       ));
   if (!hasRunningTool) {
-    entryChangesCache.set(entry, result);
+    entryContribCache.set(entry, contribs);
+  }
+  return contribs;
+}
+
+/** Cached per-entry file diff aggregation; safe across immutable streaming entry updates. */
+export function aggregateEntryFileChanges(
+  entry: TimelineEntry,
+  workspaceCwd?: string,
+): readonly AggregatedFileChange[] {
+  const cacheKey = workspaceCwd ?? "";
+  const cachedMap = entryChangesCache.get(entry);
+  const cached = cachedMap?.get(cacheKey);
+  if (cached) return cached;
+
+  const contribs = getEntryDiffContributions(entry);
+  let result: readonly AggregatedFileChange[] = EMPTY_AGGREGATED;
+  if (contribs.length > 0) {
+    const byPath = new Map<string, NetFileAccumulator>();
+    mergeContributionsInto(byPath, contribs, workspaceCwd);
+    result = finalizeNetFileChanges(byPath);
+  }
+
+  const hasRunningTool =
+    (entry.kind === "tool_call" &&
+      (entry.tool.status === "running" || entry.tool.status === "pending")) ||
+    (entry.kind === "assistant" &&
+      entry.blocks.some(
+        (b) => b.type === "tool_call" && (b.status === "running" || b.status === "pending"),
+      ));
+  if (!hasRunningTool) {
+    let map = cachedMap;
+    if (!map) {
+      map = new Map();
+      entryChangesCache.set(entry, map);
+    }
+    map.set(cacheKey, result);
   }
   return result;
 }
@@ -526,34 +1001,16 @@ export function reconcileAggregatedFileChanges(
   return allSame ? (prev as AggregatedFileChange[]) : reconciled;
 }
 
-/** Cached timeline-wide file diff aggregation reusing per-entry and per-tool caches. */
+/** Cached timeline-wide net file diff aggregation reusing per-entry and per-tool caches. */
 export function aggregateTimelineFileChanges(
   entries: readonly TimelineEntry[],
+  workspaceCwd?: string,
 ): AggregatedFileChange[] {
-  const byPath = new Map<string, AggregatedFileChange>();
+  const byPath = new Map<string, NetFileAccumulator>();
   for (const entry of entries) {
-    const changes = aggregateEntryFileChanges(entry);
-    for (const c of changes) {
-      const existing = byPath.get(c.path);
-      if (!existing) {
-        byPath.set(c.path, {
-          path: c.path,
-          ops: c.ops,
-          lastTool: c.lastTool,
-          adds: c.adds,
-          dels: c.dels,
-          diffs: c.diffs.slice(),
-        });
-      } else {
-        existing.ops += c.ops;
-        existing.lastTool = c.lastTool;
-        existing.adds += c.adds;
-        existing.dels += c.dels;
-        for (const d of c.diffs) existing.diffs.push(d);
-      }
-    }
+    mergeContributionsInto(byPath, getEntryDiffContributions(entry), workspaceCwd);
   }
-  return Array.from(byPath.values());
+  return finalizeNetFileChanges(byPath);
 }
 
 export function summarizeFileChangeTotals(
@@ -566,4 +1023,57 @@ export function summarizeFileChangeTotals(
     dels += item.dels;
   }
   return { adds, dels };
+}
+
+export const TOOL_OUTPUT_PREVIEW_CHARS = 16_000;
+
+export function formatToolArgumentsText(tool: ToolCallView): string {
+  if (!tool.arguments || Object.keys(tool.arguments).length === 0) return "";
+  return typeof tool.arguments.command === "string"
+    ? tool.arguments.command
+    : JSON.stringify(tool.arguments, null, 2);
+}
+
+export function formatToolExtraDetails(tool: ToolCallView, diff: DiffViewProps | null): string {
+  const d = tool.details;
+  if (!d || typeof d !== "object") return "";
+  const entries = Object.entries(d).filter(
+    ([k]) => !(diff && (k === "diff" || k === "old" || k === "new")),
+  );
+  if (entries.length === 0) return "";
+  return JSON.stringify(Object.fromEntries(entries), null, 2);
+}
+
+/**
+ * Collect the exact text segments rendered with `<mark class="search-highlight">`
+ * when `ToolCard` auto-expands for a transcript search match.
+ */
+export function getToolRenderedHighlightTexts(
+  tool: ToolCallView,
+  workspaceCwd?: string,
+): string[] {
+  const presenter = resolveToolPresenter(tool.name);
+  const out: string[] = [presenter.summarize(tool, workspaceCwd)];
+  const diff = presenter.extractDiff?.(tool) ?? null;
+
+  if (presenter.renderBody) {
+    const bodyDiff = tool.name === "write" ? extractStoredDiff(tool) : diff;
+    const richTexts = getRichToolHighlightTexts(tool, bodyDiff, workspaceCwd);
+    if (richTexts !== null) {
+      out.push(...richTexts);
+      return out;
+    }
+  }
+
+  const argsText = formatToolArgumentsText(tool);
+  if (argsText) out.push(argsText);
+  if (diff) {
+    out.push(diff.path ?? "diff");
+    out.push(...getDiffLineTexts(diff));
+  }
+  const rawBody = tool.resultText ?? tool.output ?? "";
+  if (rawBody) out.push(rawBody.slice(0, TOOL_OUTPUT_PREVIEW_CHARS));
+  const extraDetails = formatToolExtraDetails(tool, diff);
+  if (extraDetails) out.push(extraDetails);
+  return out;
 }

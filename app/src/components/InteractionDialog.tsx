@@ -1517,99 +1517,110 @@ export function InteractionDialog(props: InteractionDialogProps) {
                             }
                           }}
                         >
-                          <For each={filteredSelectItems()}>
-                            {({ item, idx }) => (
-                              <Show
-                                when={item.header !== true}
-                                fallback={
-                                  <div class="sidebar-group-label" data-select-header="true">
-                                    {item.label}
-                                  </div>
-                                }
-                              >
-                                <button
-                                  ref={(el) => {
-                                    if (
-                                      (selectDialog()?.params.allow_search === false || selectHasPlainKey()) &&
-                                      idx === activeSelectIdx()
-                                    ) {
-                                      primaryFieldRef = el;
-                                    }
-                                  }}
-                                  id={`select-opt-${idx}`}
-                                  type="button"
-                                  role={selectDialog()?.params.multi ? "checkbox" : "option"}
-                                  tabIndex={activeSelectIdx() === idx && !item.disabled ? 0 : -1}
-                                  aria-checked={
-                                    selectDialog()?.params.multi ? checkedIndices().includes(idx) : undefined
-                                  }
-                                  aria-selected={
-                                    selectDialog()?.params.multi ? undefined : activeSelectIdx() === idx
-                                  }
-                                  disabled={Boolean(item.disabled)}
-                                  class={`session-item ${activeSelectIdx() === idx ? "active" : ""}`}
-                                  onMouseEnter={() => {
-                                    if (pointerMovedSinceKeyboard && isSelectableSelectItem(item)) {
-                                      setSelectionClearedByUpdate(false);
-                                      setSelectedIdx(idx);
-                                    }
-                                  }}
-                                  onFocus={() => {
-                                    lastFocusWasInSelectList = true;
-                                    if (isSelectableSelectItem(item)) {
-                                      setSelectionClearedByUpdate(false);
-                                      setSelectedIdx(idx);
-                                    }
-                                  }}
-                                  onClick={() => {
-                                    if (!isSelectableSelectItem(item)) return;
-                                    setSelectionClearedByUpdate(false);
-                                    setSelectedIdx(idx);
-                                    if (selectDialog()?.params.multi) {
-                                      toggleMultiChecked(idx);
-                                    } else if (!selectHasKeys()) {
-                                      resolveSelect(idx);
-                                    }
-                                  }}
-                                >
-                                  <div class="session-item-title">
-                                    {(() => {
-                                      const parsed = parseCheckboxLabel(item.label);
-                                      const showBox = Boolean(selectDialog()?.params.multi) || parsed.checked !== null;
-                                      const checked = selectDialog()?.params.multi
-                                        ? checkedIndices().includes(idx)
-                                        : parsed.checked === true;
-                                      return (
-                                        <>
-                                          <Show when={showBox}>
-                                            <span
-                                              class={`dialog-checkbox ${checked ? "is-checked" : ""}`}
-                                              aria-hidden="true"
-                                            >
-                                              <Show when={checked}>
-                                                <Check size={12} strokeWidth={2.5} />
-                                              </Show>
-                                            </span>
-                                          </Show>
-                                          <span><BidiLabel text={parsed.label} /></span>
-                                        </>
-                                      );
-                                    })()}
-                                  </div>
-                                  <Show when={item.detail}>
-                                    <div class="session-item-meta"><BidiText text={item.detail!} /></div>
-                                  </Show>
-                                  <Show when={item.lines && item.lines.length > 0}>
-                                    <div class="text-[12px] text-dim-foreground">
-                                      <For each={item.lines}>
-                                        {(line) => <NodeView node={line as WireNode} />}
-                                      </For>
+                          <Show
+                            when={filteredSelectItems().length > 0}
+                            fallback={
+                              <div class="select-empty-state" role="status">
+                                {filterText().trim()
+                                  ? `No matching options for "${filterText().trim()}"`
+                                  : "No options available"}
+                              </div>
+                            }
+                          >
+                            <For each={filteredSelectItems()}>
+                              {({ item, idx }) => (
+                                <Show
+                                  when={item.header !== true}
+                                  fallback={
+                                    <div class="sidebar-group-label" data-select-header="true">
+                                      {item.label}
                                     </div>
-                                  </Show>
-                                </button>
-                              </Show>
-                            )}
-                          </For>
+                                  }
+                                >
+                                  <button
+                                    ref={(el) => {
+                                      if (
+                                        (selectDialog()?.params.allow_search === false || selectHasPlainKey()) &&
+                                        idx === activeSelectIdx()
+                                      ) {
+                                        primaryFieldRef = el;
+                                      }
+                                    }}
+                                    id={`select-opt-${idx}`}
+                                    type="button"
+                                    role={selectDialog()?.params.multi ? "checkbox" : "option"}
+                                    tabIndex={activeSelectIdx() === idx && !item.disabled ? 0 : -1}
+                                    aria-checked={
+                                      selectDialog()?.params.multi ? checkedIndices().includes(idx) : undefined
+                                    }
+                                    aria-selected={
+                                      selectDialog()?.params.multi ? undefined : activeSelectIdx() === idx
+                                    }
+                                    disabled={Boolean(item.disabled)}
+                                    class={`session-item ${activeSelectIdx() === idx ? "active" : ""}`}
+                                    onMouseEnter={() => {
+                                      if (pointerMovedSinceKeyboard && isSelectableSelectItem(item)) {
+                                        setSelectionClearedByUpdate(false);
+                                        setSelectedIdx(idx);
+                                      }
+                                    }}
+                                    onFocus={() => {
+                                      lastFocusWasInSelectList = true;
+                                      if (isSelectableSelectItem(item)) {
+                                        setSelectionClearedByUpdate(false);
+                                        setSelectedIdx(idx);
+                                      }
+                                    }}
+                                    onClick={() => {
+                                      if (!isSelectableSelectItem(item)) return;
+                                      setSelectionClearedByUpdate(false);
+                                      setSelectedIdx(idx);
+                                      if (selectDialog()?.params.multi) {
+                                        toggleMultiChecked(idx);
+                                      } else if (!selectHasKeys()) {
+                                        resolveSelect(idx);
+                                      }
+                                    }}
+                                  >
+                                    <div class="session-item-title">
+                                      {(() => {
+                                        const parsed = parseCheckboxLabel(item.label);
+                                        const showBox = Boolean(selectDialog()?.params.multi) || parsed.checked !== null;
+                                        const checked = selectDialog()?.params.multi
+                                          ? checkedIndices().includes(idx)
+                                          : parsed.checked === true;
+                                        return (
+                                          <>
+                                            <Show when={showBox}>
+                                              <span
+                                                class={`dialog-checkbox ${checked ? "is-checked" : ""}`}
+                                                aria-hidden="true"
+                                              >
+                                                <Show when={checked}>
+                                                  <Check size={12} strokeWidth={2.5} />
+                                                </Show>
+                                              </span>
+                                            </Show>
+                                            <span><BidiLabel text={parsed.label} /></span>
+                                          </>
+                                        );
+                                      })()}
+                                    </div>
+                                    <Show when={item.detail}>
+                                      <div class="session-item-meta"><BidiText text={item.detail!} /></div>
+                                    </Show>
+                                    <Show when={item.lines && item.lines.length > 0}>
+                                      <div class="text-[12px] text-dim-foreground">
+                                        <For each={item.lines}>
+                                          {(line) => <NodeView node={line as WireNode} />}
+                                        </For>
+                                      </div>
+                                    </Show>
+                                  </button>
+                                </Show>
+                              )}
+                            </For>
+                          </Show>
                         </div>
                         <Show when={previewNode() !== undefined && previewNode() !== null}>
                           <div class="select-preview-pane" data-component="select-preview">

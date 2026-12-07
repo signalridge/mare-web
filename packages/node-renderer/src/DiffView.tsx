@@ -1,7 +1,35 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { createTwoFilesPatch } from "diff";
-import { BidiLabel, BidiText } from "./BidiText";
+import { applyPatch, createTwoFilesPatch, parsePatch, reversePatch } from "diff";
+import { BidiText, SplitHighlightPath } from "./BidiText";
 import { stripBidiControls } from "./core/bidi";
+
+/** Apply a unified diff patch to `text`, returning the patched string or `null` if it fails to apply. */
+export function applyUnifiedPatch(text: string, unified: string): string | null {
+  try {
+    const res = applyPatch(text, unified);
+    return typeof res === "string" ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Invert and apply a unified diff patch to `newText` to recover the prior string, or `null` if it fails. */
+export function reverseUnifiedPatch(newText: string, unified: string): string | null {
+  if (!unified.trim()) return null;
+  try {
+    const parsed = parsePatch(unified);
+    if (parsed.length === 0 || parsed.every((p) => p.hunks.length === 0)) {
+      return null;
+    }
+    const reversed = reversePatch(parsed);
+    const target = Array.isArray(reversed) ? reversed[0] : reversed;
+    if (!target) return null;
+    const res = applyPatch(newText, target);
+    return typeof res === "string" ? res : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface DiffViewProps {
   unified?: string;
@@ -52,26 +80,48 @@ function parseUnifiedDiff(unified: string): DiffLine[] {
   return out;
 }
 
+function extractDiffLines(diff: {
+  unified?: string;
+  oldText?: string;
+  newText?: string;
+  path?: string;
+}): DiffLine[] {
+  if (diff.unified) {
+    return parseUnifiedDiff(diff.unified);
+  }
+  if (diff.oldText !== undefined || diff.newText !== undefined) {
+    const patch = createTwoFilesPatch(
+      diff.path ?? "file",
+      diff.path ?? "file",
+      diff.oldText ?? "",
+      diff.newText ?? "",
+    );
+    return parseUnifiedDiff(patch);
+  }
+  return [];
+}
+
+/** Return the ordered line text strings rendered inside `<DiffView>` for search matching. */
+export function getDiffLineTexts(diff: {
+  unified?: string;
+  oldText?: string;
+  newText?: string;
+  path?: string;
+}): string[] {
+  return extractDiffLines(diff).map((line) => line.text);
+}
+
 export function countDiffLines(diff: {
   unified?: string;
   oldText?: string;
   newText?: string;
   path?: string;
 }): { adds: number; dels: number } {
-  const patchText =
-    diff.unified ??
-    (diff.oldText !== undefined || diff.newText !== undefined
-      ? createTwoFilesPatch(
-          diff.path ?? "file",
-          diff.path ?? "file",
-          diff.oldText ?? "",
-          diff.newText ?? "",
-        )
-      : "");
-  if (!patchText) return { adds: 0, dels: 0 };
+  const parsed = extractDiffLines(diff);
+  if (parsed.length === 0) return { adds: 0, dels: 0 };
   let adds = 0;
   let dels = 0;
-  for (const line of parseUnifiedDiff(patchText)) {
+  for (const line of parsed) {
     if (line.kind === "add") adds++;
     else if (line.kind === "del") dels++;
   }
@@ -79,21 +129,7 @@ export function countDiffLines(diff: {
 }
 
 export function DiffView(props: DiffViewProps) {
-  const lines = createMemo<DiffLine[]>(() => {
-    if (props.unified) {
-      return parseUnifiedDiff(props.unified);
-    }
-    if (props.oldText !== undefined || props.newText !== undefined) {
-      const patch = createTwoFilesPatch(
-        props.path ?? "file",
-        props.path ?? "file",
-        props.oldText ?? "",
-        props.newText ?? "",
-      );
-      return parseUnifiedDiff(patch);
-    }
-    return [];
-  });
+  const lines = createMemo<DiffLine[]>(() => extractDiffLines(props));
 
   const stats = createMemo(() => {
     let adds = 0;
@@ -143,13 +179,27 @@ export function DiffView(props: DiffViewProps) {
     onCleanup(() => cancelAnimationFrame(raf));
   });
 
+  const splitHeaderPath = createMemo(() => {
+    const full = props.path ?? "diff";
+    const lastSep = Math.max(full.lastIndexOf("/"), full.lastIndexOf("\\"));
+    if (lastSep < 0) return { dir: "", file: full };
+    return { dir: full.slice(0, lastSep + 1), file: full.slice(lastSep + 1) };
+  });
+
   return (
     <Show when={lines().length > 0}>
       <div class="diff-view" data-component="diff-view">
         <Show when={!props.hideHeader || (props.onFullDiffViewed && !reviewed())}>
           <div class="diff-header">
-            <BidiLabel text={props.path ?? "diff"} />
-            <span style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+            <span class="diff-header-path" title={stripBidiControls(props.path ?? "diff")}>
+              <SplitHighlightPath
+                dir={splitHeaderPath().dir}
+                file={splitHeaderPath().file}
+                dirClass="diff-header-dir"
+                fileClass="diff-header-file"
+              />
+            </span>
+            <span class="diff-header-meta" style={{ display: "flex", "align-items": "center", gap: "8px" }}>
               <span>
                 +{stats().adds} / -{stats().dels}
               </span>

@@ -1275,6 +1275,39 @@ export function applyTimelineEvent(
         node: data.node as WireNode | undefined,
       });
     }
+  } else if (ev.type === "compact/started") {
+    const compactId =
+      typeof data.compact_id === "string" && data.compact_id ? data.compact_id : `compact-${ev.seq}`;
+    if (!entries.some((e) => e.kind === "compaction" && e.id === compactId)) {
+      entries.push({
+        kind: "compaction",
+        id: compactId,
+        summary: "Compacting conversation...",
+      });
+    }
+  } else if (ev.type === "compact/completed") {
+    const compactId =
+      typeof data.compact_id === "string" && data.compact_id ? data.compact_id : `compact-${ev.seq}`;
+    const idx = entries.findIndex((e) => e.kind === "compaction" && e.id === compactId);
+    const hasChanges = Boolean(data.changed) || data.status === "completed";
+    if (
+      !hasChanges &&
+      (data.cancelled ||
+        data.error ||
+        data.status === "failed" ||
+        data.status === "cancelled" ||
+        typeof data.summary !== "string")
+    ) {
+      if (idx >= 0) entries.splice(idx, 1);
+    } else if (hasChanges || typeof data.summary === "string") {
+      const nextEntry = compactionEntryFromRecord(compactId, {
+        summary: typeof data.summary === "string" ? data.summary : undefined,
+        tokens_before: typeof data.tokens_before === "number" ? data.tokens_before : undefined,
+        tokens_after: typeof data.tokens_after === "number" ? data.tokens_after : undefined,
+      });
+      if (idx >= 0) entries[idx] = nextEntry;
+      else entries.push(nextEntry);
+    }
   } else if (
     ev.type === "turn/completed" &&
     (data.status === "failed" || data.status === "error" || Boolean(data.error))

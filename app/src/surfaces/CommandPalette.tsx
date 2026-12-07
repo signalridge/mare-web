@@ -32,13 +32,31 @@ export function CommandPalette(props: CommandPaletteProps) {
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
     if (!q) return props.items;
-    return props.items.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        (item.subtitle ?? "").toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q) ||
-        (item.shortcut ?? "").toLowerCase().includes(q),
-    );
+    const scored: { item: PaletteItem; score: number; index: number }[] = [];
+    for (let index = 0; index < props.items.length; index++) {
+      const item = props.items[index]!;
+      const title = item.title.toLowerCase();
+      const subtitle = (item.subtitle ?? "").toLowerCase();
+      const category = item.category.toLowerCase();
+      const shortcut = (item.shortcut ?? "").toLowerCase();
+      let score = -1;
+      if (title === q) {
+        score = 0;
+      } else if (title.startsWith(q)) {
+        score = 1;
+      } else if (title.includes(q)) {
+        score = 2;
+      } else if (shortcut.includes(q) || category.includes(q)) {
+        score = 3;
+      } else if (subtitle.includes(q)) {
+        score = 4;
+      }
+      if (score >= 0) {
+        scored.push({ item, score, index });
+      }
+    }
+    scored.sort((a, b) => (a.score - b.score) || (a.index - b.index));
+    return scored.map((entry) => entry.item);
   });
 
   createEffect(() => {

@@ -975,7 +975,12 @@ function parseOptionTypeInfo(typeStr?: string, current?: unknown): OptionTypeInf
   return { kind, variants, nullable };
 }
 
-export function SettingsView(props: { store: MareStore; onBack: () => void }) {
+export function SettingsView(props: {
+  store: MareStore;
+  onBack: () => void;
+  onPendingEditsChange?: (count: number) => void;
+  onRegisterApi?: (api: { discardDrafts: () => void; pendingCount: () => number }) => void;
+}) {
   const [described, setDescribed] = createSignal<ConfigDescribeResult | null>(null);
   const [optionValues, setOptionValues] = createSignal<Record<string, unknown>>({});
   const [draftEdits, setDraftEdits] = createSignal<Record<string, DraftOptionState>>({});
@@ -1026,6 +1031,15 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
     }
   });
 
+  createEffect(() => {
+    props.onPendingEditsChange?.(pendingCount());
+  });
+
+  props.onRegisterApi?.({
+    discardDrafts: () => setDraftEdits({}),
+    pendingCount: () => pendingCount(),
+  });
+
   const rows = createMemo(() => {
     const descMap = described()?.options ?? {};
     const vals = optionValues();
@@ -1036,7 +1050,7 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
         const desc: OptionDescriptor = descMap[key] ?? { effective: vals[key] };
         const current = key in vals ? vals[key] : desc.effective;
         const isSecret = Boolean(
-          desc.redacted || desc.sensitive || desc.effective === "[REDACTED]" || current === "[REDACTED]",
+          desc.redacted || desc.effective === "[REDACTED]" || current === "[REDACTED]",
         );
         return { key, desc, current, isSecret };
       })
@@ -1150,6 +1164,17 @@ export function SettingsView(props: { store: MareStore; onBack: () => void }) {
           placeholder="Filter configuration options…"
           value={filter()}
           onInput={(e) => setFilter(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              if (filter()) {
+                setFilter("");
+              } else {
+                e.currentTarget.blur();
+              }
+            }
+          }}
         />
       </div>
 

@@ -710,6 +710,7 @@ export interface McpElicitationParams {
 
 export interface UiNotifyParams {
   session_id?: string | null;
+  id?: string | null;
   text: string;
   level?: "info" | "success" | "warning" | "error" | string | null;
 }

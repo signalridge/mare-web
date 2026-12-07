@@ -1392,4 +1392,46 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(caught).toMatchObject({ code: "error_too_large" });
     mounted.dispose();
   });
+
+  test("sets descriptive title on host panel iframe from iframeTitle option or plugin/panel fallback (#101)", () => {
+    const container = createContainer();
+    const explicitBridge = createPanelHostBridge({
+      container,
+      entryUrl: "/panels/titled.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      iframeTitle: "Schedule Dashboard",
+      binding: {
+        scope: "host",
+        plugin: "demo",
+        panel_id: "sched",
+        instance_id: "inst-title-1",
+        mount_generation: "mg-title-1",
+      },
+      methods: [],
+      onCall: async () => ({}),
+    });
+    bridgesToCleanup.push(explicitBridge);
+    expect(explicitBridge.iframe.getAttribute("title")).toBe("Schedule Dashboard");
+
+    const fallbackBridge = createPanelHostBridge({
+      container,
+      entryUrl: "/panels/fallback-title.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      binding: {
+        scope: "host",
+        plugin: "alpha",
+        panel_id: "inspector",
+        instance_id: "inst-title-2",
+        mount_generation: "mg-title-2",
+      },
+      methods: [],
+      onCall: async () => ({}),
+    });
+    bridgesToCleanup.push(fallbackBridge);
+    expect(fallbackBridge.iframe.getAttribute("title")).toBe("alpha/inspector");
+  });
 });

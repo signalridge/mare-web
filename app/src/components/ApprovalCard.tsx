@@ -104,9 +104,10 @@ function describeProposedAmendment(
         ? `Expires: ${expires}`
         : "Persistent rule (saved across sessions)";
 
-  const scopeParts = [ruleScope ? `scope: ${ruleScope}` : null, ruleCwd ? `cwd: ${ruleCwd}` : null].filter(
-    Boolean,
-  );
+  const scopeParts = [
+    ruleScope ? `scope: ${ruleScope}` : null,
+    ruleCwd && ruleCwd !== params.cwd ? `cwd: ${ruleCwd}` : null,
+  ].filter(Boolean);
   const scopeLabel = scopeParts.length > 0 ? scopeParts.join(" · ") : null;
 
   let broaderNote: string | null = null;
@@ -316,9 +317,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
           <div><BidiLabel text={p().reason!} /></div>
         </Show>
 
-        <div style={{ "font-size": "13px", color: "var(--text-muted)" }}>
-          cwd: <code><BidiLabel text={p().cwd} /></code>
-        </div>
+        <Show when={p().cwd && !p().reason?.includes(p().cwd)}>
+          <div style={{ "font-size": "13px", color: "var(--text-muted)" }}>
+            cwd: <code><BidiLabel text={p().cwd} /></code>
+          </div>
+        </Show>
 
         <Show when={p().command}>
           <div>
@@ -375,7 +378,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
         >
           <div>
             <span>
-              <strong>Allow session:</strong> This session only (reused until session or permissions change)
+              <strong>Allow session:</strong>{" "}
+              {typeof (p().arguments as Record<string, unknown> | undefined)?.path === "string"
+                ? "Allow matching requests for this target in this session (until session or permissions change)"
+                : "Allow matching requests in this session only (until session or permissions change)"}
             </span>
           </div>
           <Show when={amendmentRule()}>

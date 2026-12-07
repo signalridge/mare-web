@@ -11,14 +11,23 @@ import {
   GitFork,
   Layers,
   Paperclip,
+  RotateCcw,
   Search,
   Send,
   Square,
   X,
 } from "lucide-solid";
-import { BidiLabel, BidiText, copyCodeToClipboard, NodeView, stripBidiControls, type WireNode } from "@mare-web/node-renderer";
+import {
+  BidiLabel,
+  BidiText,
+  copyCodeToClipboard,
+  NodeView,
+  SearchHighlightProvider,
+  stripBidiControls,
+  type WireNode,
+} from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import { focusElementSafely, formatErrorText, isComposingKeyEvent } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
 import {
@@ -31,8 +40,12 @@ import {
 } from "../state/timeline";
 import { MareLogoMark } from "./MareLogoMark";
 import { Markdown } from "./Markdown";
-import { aggregateEntryFileChanges, parseToolDetailsRecord } from "./tool-registry";
-import { ToolCard } from "./ToolCard";
+import {
+  aggregateEntryFileChanges,
+  getToolRenderedHighlightTexts,
+  parseToolDetailsRecord,
+} from "./tool-registry";
+import { ToolCard, toolMatchesSearchQuery } from "./ToolCard";
 import { Button } from "./ui/button";
 import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
 import {
@@ -62,17 +75,60 @@ function splitFileLabel(path: string): { basename: string; ext?: string } {
   return { basename };
 }
 
+function isMarkVisibleInScroller(scroller: HTMLElement, mark: HTMLElement): boolean {
+  const sr = scroller.getBoundingClientRect();
+  const mr = mark.getBoundingClientRect();
+  if (sr.height <= 0 || mr.height <= 0) return false;
+  return mr.top >= sr.top - 1 && mr.bottom <= sr.bottom + 1;
+}
+
+function scrollMarkIntoCenter(scroller: HTMLElement, mark: HTMLElement): void {
+  const sr = scroller.getBoundingClientRect();
+  const mr = mark.getBoundingClientRect();
+  if (sr.height > 0 && mr.height > 0) {
+    const targetOffset =
+      scroller.scrollTop + (mr.top - sr.top) - (sr.height - mr.height) / 2;
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    scroller.scrollTop = Math.max(0, Math.min(maxScroll, targetOffset));
+    const prevTop = scroller.scrollTop;
+    mark.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (Math.abs(scroller.scrollTop - prevTop) > 1) {
+      scroller.scrollTop = prevTop;
+    }
+  } else {
+    mark.scrollIntoView?.({ block: "center", inline: "nearest" });
+  }
+}
+
 export function ReasoningBlock(props: {
   text: string;
   streaming: boolean;
   durationMs?: number;
+  searchQuery?: string;
   expandSignal?: { seq: number; expanded: boolean };
 }) {
   const [open, setOpen] = createSignal(false);
+  let autoExpandedBySearch = false;
   createEffect(() => {
     const sig = props.expandSignal;
     if (sig && sig.seq > 0) {
+      autoExpandedBySearch = false;
       setOpen(sig.expanded);
+    }
+  });
+  const searchMatched = createMemo(() => {
+    const q = props.searchQuery?.trim().toLowerCase() ?? "";
+    if (!q) return false;
+    return props.text.toLowerCase().includes(q);
+  });
+  createEffect(() => {
+    const matched = searchMatched();
+    if (matched && !open()) {
+      autoExpandedBySearch = true;
+      setOpen(true);
+    } else if (!matched && autoExpandedBySearch) {
+      autoExpandedBySearch = false;
+      setOpen(false);
     }
   });
   const lineCount = () => (props.text ? props.text.split("\n").length : 0);
@@ -89,7 +145,10 @@ export function ReasoningBlock(props: {
   return (
     <AppCollapsible
       open={open()}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        autoExpandedBySearch = false;
+        setOpen(next);
+      }}
       variant="inline"
       dataComponent="reasoning-block"
     >
@@ -190,44 +249,67 @@ export function serializeEntryToMarkdown(entry: TimelineEntry): string {
   return entry.tool.resultText ?? entry.tool.output ?? entry.tool.name;
 }
 
-function entryMatchesQuery(entry: TimelineEntry, q: string): boolean {
-  if (!q) return false;
+function countSubstringOccurrences(haystack: string, lowerQuery: string): number {
+  if (!haystack || !lowerQuery) return 0;
+  const lower = haystack.toLowerCase();
+  let count = 0;
+  let pos = 0;
+  while (pos < lower.length) {
+    const idx = lower.indexOf(lowerQuery, pos);
+    if (idx < 0) break;
+    count += 1;
+    pos = idx + lowerQuery.length;
+  }
+  return count;
+}
+
+function countToolMatches(tool: ToolCallView, q: string, workspaceCwd?: string): number {
+  const lower = q.toLowerCase();
+  let count = 0;
+  for (const text of getToolRenderedHighlightTexts(tool, workspaceCwd)) {
+    count += countSubstringOccurrences(text, lower);
+  }
+  if (count === 0 && toolMatchesSearchQuery(tool, q, workspaceCwd)) {
+    count = 1;
+  }
+  return count;
+}
+
+function countEntryMatches(entry: TimelineEntry, q: string, workspaceCwd?: string): number {
+  if (!q) return 0;
   const lower = q.toLowerCase();
   if (entry.kind === "user") {
-    return entry.text.toLowerCase().includes(lower);
+    return countSubstringOccurrences(entry.text, lower);
   }
   if (entry.kind === "assistant") {
+    let total = 0;
     for (const blk of entry.blocks) {
       if (blk.type === "text" || blk.type === "reasoning") {
-        if (blk.text.toLowerCase().includes(lower)) return true;
+        total += countSubstringOccurrences(blk.text, lower);
       } else if (blk.type === "tool_call") {
-        if (
-          blk.name.toLowerCase().includes(lower) ||
-          blk.argumentsText.toLowerCase().includes(lower) ||
-          (blk.resultText ?? blk.output ?? "").toLowerCase().includes(lower)
-        ) {
-          return true;
-        }
+        total += countToolMatches(blk, q, workspaceCwd);
       }
     }
-    return Boolean(entry.error?.toLowerCase().includes(lower));
+    if (entry.error) total += countSubstringOccurrences(entry.error, lower);
+    return total;
   }
   if (entry.kind === "tool_call") {
-    return (
-      entry.tool.name.toLowerCase().includes(lower) ||
-      entry.tool.argumentsText.toLowerCase().includes(lower) ||
-      (entry.tool.resultText ?? entry.tool.output ?? "").toLowerCase().includes(lower)
-    );
+    return countToolMatches(entry.tool, q, workspaceCwd);
   }
   if (entry.kind === "notice" || entry.kind === "print") {
-    return entry.text.toLowerCase().includes(lower);
+    return (
+      countSubstringOccurrences(entry.text, lower) +
+      (entry.kind === "notice" && entry.title
+        ? countSubstringOccurrences(entry.title, lower)
+        : 0)
+    );
   }
   if (entry.kind === "compaction") {
-    return entry.summary.toLowerCase().includes(lower);
+    return countSubstringOccurrences(entry.summary, lower);
   }
   return (
-    (entry.title ?? "").toLowerCase().includes(lower) ||
-    (entry.text ?? "").toLowerCase().includes(lower)
+    countSubstringOccurrences(entry.title ?? "", lower) +
+    countSubstringOccurrences(entry.text ?? "", lower)
   );
 }
 
@@ -431,6 +513,16 @@ function SubagentRunCard(props: {
   const steerBtnRefs = new Map<string, HTMLButtonElement>();
   let cancelRestoreEl: HTMLButtonElement | null = null;
 
+  createEffect(() => {
+    const activeSteerId = steeringId();
+    if (!activeSteerId) return;
+    const match = props.subagents.find((s) => s.subagent_id === activeSteerId);
+    if (!match || match.status !== "running") {
+      setSteeringId(null);
+      setSteerText("");
+    }
+  });
+
   const summaryText = createMemo(() => {
     let running = 0;
     let completed = 0;
@@ -456,6 +548,12 @@ function SubagentRunCard(props: {
   const submitSteer = async (subagentId: string) => {
     const text = steerText().trim();
     if (!text || !props.onSteerSubagent) return;
+    const target = props.subagents.find((s) => s.subagent_id === subagentId);
+    if (!target || target.status !== "running") {
+      setSteeringId(null);
+      setSteerText("");
+      return;
+    }
     setBusyId(subagentId);
     try {
       await props.onSteerSubagent(subagentId, text);
@@ -463,6 +561,11 @@ function SubagentRunCard(props: {
       setSteerText("");
       queueMicrotask(() => focusElementSafely(steerBtnRefs.get(subagentId)));
     } catch {
+      const refreshed = props.subagents.find((s) => s.subagent_id === subagentId);
+      if (!refreshed || refreshed.status !== "running") {
+        setSteeringId(null);
+        setSteerText("");
+      }
       // Error surfaced via toast in store.
     } finally {
       setBusyId((cur) => (cur === subagentId ? null : cur));
@@ -578,7 +681,7 @@ function SubagentRunCard(props: {
                     </div>
                   )}
                 </Show>
-                <Show when={steeringId() === sub.subagent_id}>
+                <Show when={steeringId() === sub.subagent_id && sub.status === "running"}>
                   <form
                     class="subagent-steer-form"
                     onSubmit={(e) => {
@@ -682,19 +785,25 @@ function SubagentRunCard(props: {
 
 function AssistantEntry(props: {
   entry: Extract<TimelineEntry, { kind: "assistant" }>;
+  workspaceCwd?: string;
+  searchQuery?: string;
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
   expandSignal?: { seq: number; expanded: boolean };
   canFork?: boolean;
   onForkEntry?: (itemId: string) => void;
+  canRetry?: boolean;
+  onRetryTurn?: () => void;
   onInspectChanges?: (filePath?: string) => void;
   subagents?: SubagentSummary[];
   onPeekSubagent?: (subagentId: string) => void;
   onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
   onCancelSubagent?: (subagentId: string) => Promise<void>;
 }) {
-  const turnFileChanges = createMemo(() => aggregateEntryFileChanges(props.entry));
+  const turnFileChanges = createMemo(() =>
+    aggregateEntryFileChanges(props.entry, props.workspaceCwd),
+  );
   const turnSubagents = createMemo(() =>
     collectTurnSubagents(props.entry.blocks, props.subagents ?? []),
   );
@@ -711,6 +820,7 @@ function AssistantEntry(props: {
                   text={(blk() as Extract<AssistantBlock, { type: "reasoning" }>).text}
                   streaming={props.entry.streaming}
                   durationMs={(blk() as Extract<AssistantBlock, { type: "reasoning" }>).durationMs}
+                  searchQuery={props.searchQuery}
                   expandSignal={props.expandSignal}
                 />
               </Match>
@@ -727,6 +837,8 @@ function AssistantEntry(props: {
               <Match when={blk().type === "tool_call"}>
                 <ToolCard
                   tool={blk() as Extract<AssistantBlock, { type: "tool_call" }>}
+                  workspaceCwd={props.workspaceCwd}
+                  searchQuery={props.searchQuery}
                   expandSignal={props.expandSignal}
                 />
               </Match>
@@ -735,7 +847,20 @@ function AssistantEntry(props: {
         }}
       </Index>
       <Show when={props.entry.error}>
-        <div class="notice-card error">{props.entry.error}</div>
+        <div class="notice-card error flex flex-wrap items-center justify-between gap-2">
+          <span class="min-w-0 flex-1"><BidiText text={props.entry.error!} /></span>
+          <Show when={props.canRetry && !props.entry.streaming && props.onRetryTurn}>
+            <Button
+              size="sm"
+              variant="default"
+              data-action="retry-turn"
+              onClick={() => props.onRetryTurn?.()}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              <span>Retry</span>
+            </Button>
+          </Show>
+        </div>
       </Show>
       <Show when={turnSubagents().length > 0}>
         <SubagentRunCard
@@ -762,7 +887,7 @@ function AssistantEntry(props: {
                   <Show when={label().ext}>
                     {(ext) => <span class="turn-file-ext">{ext()}</span>}
                   </Show>
-                  <BidiLabel class="turn-file-name" text={label().basename} />
+                  <BidiLabel class="turn-file-name" text={label().basename} highlightQuery="" />
                   <span class="turn-file-stats">
                     <Show when={file.adds > 0}>
                       <span class="file-stat-add">+{file.adds}</span>
@@ -800,12 +925,16 @@ function AssistantEntry(props: {
 
 export function TimelineEntryView(props: {
   entry: TimelineEntry;
+  workspaceCwd?: string;
+  searchQuery?: string;
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
   expandSignal?: { seq: number; expanded: boolean };
   canFork?: boolean;
   onForkEntry?: (itemId: string) => void;
+  canRetry?: boolean;
+  onRetryTurn?: () => void;
   onInspectChanges?: (filePath?: string) => void;
   subagents?: SubagentSummary[];
   onPeekSubagent?: (subagentId: string) => void;
@@ -867,12 +996,16 @@ export function TimelineEntryView(props: {
       <Match when={props.entry.kind === "assistant"}>
         <AssistantEntry
           entry={props.entry as Extract<TimelineEntry, { kind: "assistant" }>}
+          workspaceCwd={props.workspaceCwd}
+          searchQuery={props.searchQuery}
           widthCols={props.widthCols}
           presentations={props.presentations}
           onRequestPresentation={props.onRequestPresentation}
           expandSignal={props.expandSignal}
           canFork={props.canFork}
           onForkEntry={props.onForkEntry}
+          canRetry={props.canRetry}
+          onRetryTurn={props.onRetryTurn}
           onInspectChanges={props.onInspectChanges}
           subagents={props.subagents}
           onPeekSubagent={props.onPeekSubagent}
@@ -883,6 +1016,8 @@ export function TimelineEntryView(props: {
       <Match when={props.entry.kind === "tool_call"}>
         <ToolCard
           tool={(props.entry as Extract<TimelineEntry, { kind: "tool_call" }>).tool}
+          workspaceCwd={props.workspaceCwd}
+          searchQuery={props.searchQuery}
           expandSignal={props.expandSignal}
         />
       </Match>
@@ -912,7 +1047,29 @@ export function TimelineEntryView(props: {
           <Show when={noticeEntry().title}>
             <strong><BidiLabel text={noticeEntry().title!} /></strong>
           </Show>
-          <Markdown text={noticeEntry().text} />
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <Markdown text={noticeEntry().text} />
+            </div>
+            <Show
+              when={
+                props.canRetry &&
+                noticeEntry().level === "error" &&
+                noticeEntry().title === "Turn failed" &&
+                props.onRetryTurn
+              }
+            >
+              <Button
+                size="sm"
+                variant="default"
+                data-action="retry-turn"
+                onClick={() => props.onRetryTurn?.()}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                <span>Retry</span>
+              </Button>
+            </Show>
+          </div>
         </div>
       </Match>
       <Match when={props.entry.kind === "print"}>
@@ -982,11 +1139,13 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
 export function Timeline(props: {
   entries: TimelineEntry[];
   loading?: boolean;
+  busy?: boolean;
   workspaceCwd?: string;
   widthCols?: number;
   presentations?: Record<string, MarkdownPresentationSnapshot>;
   onRequestPresentation?: (documentId: string, source: string) => void;
   onForkEntry?: (itemId: string) => void;
+  onRetryTurn?: () => void;
   onInspectChanges?: (filePath?: string) => void;
   subagents?: SubagentSummary[];
   onPeekSubagent?: (subagentId: string) => void;
@@ -1003,26 +1162,43 @@ export function Timeline(props: {
   const [stickBottom, setStickBottom] = createSignal(true);
   const [searchQuery, setSearchQuery] = createSignal("");
   const [matchCursor, setMatchCursor] = createSignal(0);
+  const [searchNavSeq, setSearchNavSeq] = createSignal(0);
+  let activeCancelSearchScroll: (() => void) | null = null;
+  const cancelPendingSearchScroll = () => {
+    activeCancelSearchScroll?.();
+  };
 
   const workspaceLabel = createMemo(() => workspaceBasename(props.workspaceCwd));
   const firstCompletedIdx = createMemo(() => firstCompletedTurnIndex(props.entries));
+  const activeSearchQuery = createMemo(() => (props.searchOpen ? searchQuery().trim() : ""));
 
-  const matchingIndices = createMemo<number[]>(() => {
-    const q = props.searchOpen ? searchQuery().trim() : "";
+  const searchOccurrences = createMemo<Array<{ entryIdx: number; occurrenceInEntry: number }>>(() => {
+    const q = activeSearchQuery();
     if (!q) return [];
-    const hits: number[] = [];
-    props.entries.forEach((e, idx) => {
-      if (entryMatchesQuery(e, q)) hits.push(idx);
+    const hits: Array<{ entryIdx: number; occurrenceInEntry: number }> = [];
+    props.entries.forEach((e, entryIdx) => {
+      const count = countEntryMatches(e, q, props.workspaceCwd);
+      for (let occ = 0; occ < count; occ += 1) {
+        hits.push({ entryIdx, occurrenceInEntry: occ });
+      }
     });
     return hits;
   });
 
-  const activeMatchEntryIndex = createMemo(() => {
-    const hits = matchingIndices();
-    if (hits.length === 0) return -1;
-    const clamped = Math.max(0, Math.min(hits.length - 1, matchCursor()));
-    return hits[clamped] ?? -1;
+  const matchingEntryIndexSet = createMemo(() => {
+    const set = new Set<number>();
+    for (const hit of searchOccurrences()) set.add(hit.entryIdx);
+    return set;
   });
+
+  const activeMatch = createMemo(() => {
+    const hits = searchOccurrences();
+    if (hits.length === 0) return null;
+    const clamped = Math.max(0, Math.min(hits.length - 1, matchCursor()));
+    return hits[clamped] ?? null;
+  });
+
+  const activeMatchEntryIndex = createMemo(() => activeMatch()?.entryIdx ?? -1);
 
   createEffect(() => {
     void props.searchFocusSeq;
@@ -1032,7 +1208,7 @@ export function Timeline(props: {
   });
 
   createEffect(() => {
-    const hits = matchingIndices();
+    const hits = searchOccurrences();
     if (matchCursor() >= hits.length) setMatchCursor(0);
   });
 
@@ -1054,26 +1230,235 @@ export function Timeline(props: {
   });
 
   const jumpToMatch = (delta: -1 | 1) => {
-    const hits = matchingIndices();
+    const hits = searchOccurrences();
     if (hits.length === 0) return;
     const next = (matchCursor() + delta + hits.length) % hits.length;
     setMatchCursor(next);
-    const entryIdx = hits[next]!;
-    setStickBottom(false);
-    virtualizer.scrollToIndex(entryIdx, { align: "center" });
+    setSearchNavSeq((s) => s + 1);
   };
 
   createEffect(() => {
-    const targetIdx = activeMatchEntryIndex();
-    if (props.searchOpen && targetIdx >= 0 && searchQuery().trim()) {
-      setStickBottom(false);
-      virtualizer.scrollToIndex(targetIdx, { align: "center" });
+    const q = activeSearchQuery();
+    if (q) {
+      setSearchNavSeq((s) => s + 1);
     }
+  });
+
+  // Effect 1: highlight-only (updates .search-highlight-current; never mutates scrollTop or calls scrollToIndex)
+  createEffect(() => {
+    const cur = activeMatch();
+    const q = activeSearchQuery();
+    void props.entries;
+    const applyCurrentMarkHighlight = () => {
+      if (!scrollRef) return;
+      for (const prev of scrollRef.querySelectorAll("mark.search-highlight-current")) {
+        prev.classList.remove("search-highlight-current");
+      }
+      if (!props.searchOpen || !cur || !q) return;
+      const row = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`);
+      if (!row) return;
+      const marks = Array.from(row.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"));
+      if (marks.length === 0) return;
+      const target = marks[Math.min(cur.occurrenceInEntry, marks.length - 1)] as HTMLElement | undefined;
+      if (target) {
+        target.classList.add("search-highlight-current");
+        if (target.dataset.splitHl === "start") {
+          let sib = target.closest("[data-split-prefix], [data-split-dir]")?.nextElementSibling ?? null;
+          while (sib && (sib.hasAttribute("data-split-dir") || sib.hasAttribute("data-split-file"))) {
+            const first = sib.firstChild;
+            if (first instanceof HTMLElement && first.matches('mark.search-highlight-cont[data-split-hl="cont"]')) {
+              first.classList.add("search-highlight-current");
+              sib = sib.nextElementSibling;
+            } else {
+              break;
+            }
+          }
+        }
+      }
+    };
+    queueMicrotask(applyCurrentMarkHighlight);
+    const raf =
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(applyCurrentMarkHighlight)
+        : undefined;
+    let observerRaf: number | undefined;
+    let observerMicrotask = false;
+    let mo: MutationObserver | undefined;
+    if (
+      props.searchOpen &&
+      cur &&
+      q &&
+      scrollRef &&
+      typeof MutationObserver !== "undefined"
+    ) {
+      mo = new MutationObserver(() => {
+        if (typeof requestAnimationFrame === "function") {
+          if (observerRaf !== undefined) return;
+          observerRaf = requestAnimationFrame(() => {
+            observerRaf = undefined;
+            applyCurrentMarkHighlight();
+          });
+        } else if (!observerMicrotask) {
+          observerMicrotask = true;
+          queueMicrotask(() => {
+            observerMicrotask = false;
+            applyCurrentMarkHighlight();
+          });
+        }
+      });
+      mo.observe(scrollRef, { childList: true, subtree: true });
+    }
+    onCleanup(() => {
+      if (raf !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(raf);
+      }
+      if (observerRaf !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(observerRaf);
+      }
+      mo?.disconnect();
+    });
+  });
+
+  // Effect 2: one-shot search navigation (runs only on query change / Next / Prev / search open)
+  createEffect(() => {
+    const navSeq = searchNavSeq();
+    const isOpen = Boolean(props.searchOpen);
+    const cur = untrack(activeMatch);
+    const q = untrack(activeSearchQuery);
+    if (!isOpen || !cur || !q || navSeq === 0 || !scrollRef) return;
+
+    setStickBottom(false);
+
+    let finished = false;
+    let rafId: number | undefined;
+    let settleRafId: number | undefined;
+    let navTimer: ReturnType<typeof setTimeout> | undefined;
+    let navObserver: MutationObserver | undefined;
+    let settleFramesLeft = 6;
+    let centeredOnce = false;
+    let lastMarkTop = Number.NaN;
+
+    const finish = (cancelVirtualScroll = false) => {
+      if (finished) return;
+      finished = true;
+      if (cancelVirtualScroll) {
+        (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+      }
+      if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      if (settleRafId !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(settleRafId);
+        settleRafId = undefined;
+      }
+      if (navTimer !== undefined) {
+        clearTimeout(navTimer);
+        navTimer = undefined;
+      }
+      navObserver?.disconnect();
+      navObserver = undefined;
+      if (activeCancelSearchScroll === cancel) {
+        activeCancelSearchScroll = null;
+      }
+    };
+
+    const cancel = () => finish(true);
+    activeCancelSearchScroll = cancel;
+
+    const scheduleSettleCheck = (target: HTMLElement) => {
+      if (finished || typeof requestAnimationFrame !== "function") {
+        finish(false);
+        return;
+      }
+      if (settleRafId !== undefined) return;
+      settleRafId = requestAnimationFrame(() => {
+        settleRafId = undefined;
+        if (finished || !scrollRef || !target.isConnected) {
+          finish(false);
+          return;
+        }
+        const sr = scrollRef.getBoundingClientRect();
+        const mr = target.getBoundingClientRect();
+        if (sr.height <= 0 || mr.height <= 0) {
+          finish(false);
+          return;
+        }
+        const visible = isMarkVisibleInScroller(scrollRef, target);
+        const drifted = !Number.isFinite(lastMarkTop) || Math.abs(mr.top - lastMarkTop) >= 2;
+        if (!visible || drifted) {
+          (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+          scrollMarkIntoCenter(scrollRef, target);
+          lastMarkTop = target.getBoundingClientRect().top;
+          settleFramesLeft -= 1;
+          if (settleFramesLeft > 0) {
+            scheduleSettleCheck(target);
+            return;
+          }
+        }
+        finish(false);
+      });
+    };
+
+    const tryCenterTarget = (fallbackToRow = false) => {
+      if (finished || !scrollRef) return;
+      const row = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`) as HTMLElement | null;
+      if (!row) return;
+      const marks = Array.from(row.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"));
+      const targetIdx =
+        cur.occurrenceInEntry < marks.length
+          ? cur.occurrenceInEntry
+          : fallbackToRow && marks.length > 0
+            ? marks.length - 1
+            : -1;
+      const target = targetIdx >= 0 ? (marks[targetIdx] as HTMLElement | undefined) : undefined;
+      if (!target) {
+        if (fallbackToRow && !centeredOnce) {
+          (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+          scrollMarkIntoCenter(scrollRef, row);
+          centeredOnce = true;
+          finish(false);
+        }
+        return;
+      }
+      (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+      scrollMarkIntoCenter(scrollRef, target);
+      centeredOnce = true;
+      lastMarkTop = target.getBoundingClientRect().top;
+      scheduleSettleCheck(target);
+    };
+
+    const existingRow = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`);
+    if (!existingRow) {
+      virtualizer.scrollToIndex(cur.entryIdx, { align: "center" });
+    } else {
+      (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+    }
+
+    queueMicrotask(() => tryCenterTarget(false));
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(() => {
+        rafId = undefined;
+        tryCenterTarget(false);
+      });
+    }
+    if (typeof MutationObserver !== "undefined") {
+      navObserver = new MutationObserver(() => {
+        if (!centeredOnce) tryCenterTarget(false);
+      });
+      navObserver.observe(scrollRef, { childList: true, subtree: true });
+    }
+    navTimer = setTimeout(() => {
+      tryCenterTarget(true);
+      finish(false);
+    }, 500);
+
+    onCleanup(cancel);
   });
 
   createEffect(() => {
     void virtualizer.getTotalSize();
-    if (stickBottom() && scrollRef && props.entries.length > 0) {
+    if (stickBottom() && !activeSearchQuery() && scrollRef && props.entries.length > 0) {
       scrollRef.scrollTop = scrollRef.scrollHeight;
     }
   });
@@ -1085,10 +1470,40 @@ export function Timeline(props: {
   };
 
   const scrollToBottom = () => {
+    cancelPendingSearchScroll();
     if (!scrollRef) return;
     scrollRef.scrollTop = scrollRef.scrollHeight;
     setStickBottom(true);
   };
+
+  createEffect(() => {
+    const el = scrollRef;
+    if (!el) return;
+    const onUserScrollIntent = () => cancelPendingSearchScroll();
+    const onUserScrollKey = (e: KeyboardEvent) => {
+      if (
+        e.key === "End" ||
+        e.key === "Home" ||
+        e.key === "PageDown" ||
+        e.key === "PageUp" ||
+        e.key === "ArrowDown" ||
+        e.key === "ArrowUp" ||
+        e.key === " "
+      ) {
+        cancelPendingSearchScroll();
+      }
+    };
+    el.addEventListener("wheel", onUserScrollIntent, { passive: true });
+    el.addEventListener("touchstart", onUserScrollIntent, { passive: true });
+    el.addEventListener("pointerdown", onUserScrollIntent, { passive: true });
+    el.addEventListener("keydown", onUserScrollKey);
+    onCleanup(() => {
+      el.removeEventListener("wheel", onUserScrollIntent);
+      el.removeEventListener("touchstart", onUserScrollIntent);
+      el.removeEventListener("pointerdown", onUserScrollIntent);
+      el.removeEventListener("keydown", onUserScrollKey);
+    });
+  });
 
   createEffect(() => {
     const len = props.entries.length;
@@ -1109,7 +1524,7 @@ export function Timeline(props: {
       void last.tool.argumentsText.length;
       void last.tool.resultText?.length;
     }
-    if (stickBottom() && scrollRef && len > 0) {
+    if (stickBottom() && !activeSearchQuery() && scrollRef && len > 0) {
       const raf = requestAnimationFrame(() => {
         if (scrollRef) scrollRef.scrollTop = scrollRef.scrollHeight;
       });
@@ -1145,9 +1560,9 @@ export function Timeline(props: {
               }
             }}
           />
-          <span class="text-[13px] text-dim-foreground tabular-nums shrink-0">
-            {matchingIndices().length > 0
-              ? `${matchCursor() + 1} of ${matchingIndices().length}`
+          <span class="text-[13px] text-dim-foreground tabular-nums shrink-0" data-component="search-match-count">
+            {searchOccurrences().length > 0
+              ? `${matchCursor() + 1} of ${searchOccurrences().length}`
               : searchQuery().trim()
                 ? "0 matches"
                 : ""}
@@ -1155,7 +1570,7 @@ export function Timeline(props: {
           <Button
             size="sm"
             variant="ghost"
-            disabled={matchingIndices().length === 0}
+            disabled={searchOccurrences().length === 0}
             aria-label="Previous match"
             onClick={() => jumpToMatch(-1)}
           >
@@ -1164,7 +1579,7 @@ export function Timeline(props: {
           <Button
             size="sm"
             variant="ghost"
-            disabled={matchingIndices().length === 0}
+            disabled={searchOccurrences().length === 0}
             aria-label="Next match"
             onClick={() => jumpToMatch(1)}
           >
@@ -1209,55 +1624,72 @@ export function Timeline(props: {
             </div>
           }
         >
-          <div
-            class="timeline-inner"
-            style={{ height: `${virtualizer.getTotalSize()}px` }}
-          >
-            <For each={virtualizer.getVirtualItems()}>
-              {(vRow) => {
-                const entry = () => props.entries[vRow.index];
-                const isMatch = () => matchingIndices().includes(vRow.index);
-                const isCurrentMatch = () => activeMatchEntryIndex() === vRow.index;
-                return (
-                  <div
-                    data-index={vRow.index}
-                    ref={(el) => {
-                      queueMicrotask(() => {
-                        if (el.isConnected) virtualizer.measureElement(el);
-                      });
-                    }}
-                    class={`entry-row ${isCurrentMatch() ? "entry-search-current" : isMatch() ? "entry-search-match" : ""}`}
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      width: "100%",
-                      transform: `translateY(${vRow.start}px)`,
-                    }}
-                  >
-                    <Show when={entry()}>
-                      {(e) => (
-                        <TimelineEntryView
-                          entry={e()}
-                          widthCols={props.widthCols}
-                          presentations={props.presentations}
-                          onRequestPresentation={props.onRequestPresentation}
-                          expandSignal={props.expandSignal}
-                          canFork={canForkTimelineEntry(props.entries, vRow.index, firstCompletedIdx())}
-                          onForkEntry={props.onForkEntry}
-                          onInspectChanges={props.onInspectChanges}
-                          subagents={props.subagents}
-                          onPeekSubagent={props.onPeekSubagent}
-                          onSteerSubagent={props.onSteerSubagent}
-                          onCancelSubagent={props.onCancelSubagent}
-                        />
-                      )}
-                    </Show>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
+          <SearchHighlightProvider query={activeSearchQuery}>
+            <div
+              class="timeline-inner"
+              style={{ height: `${virtualizer.getTotalSize()}px` }}
+            >
+              <For each={virtualizer.getVirtualItems()}>
+                {(vRow) => {
+                  const entry = () => props.entries[vRow.index];
+                  const isMatch = () => matchingEntryIndexSet().has(vRow.index);
+                  const isCurrentMatch = () => activeMatchEntryIndex() === vRow.index;
+                  const canRetryThis = () =>
+                    !props.busy &&
+                    Boolean(props.onRetryTurn) &&
+                    vRow.index === props.entries.length - 1;
+                  return (
+                    <div
+                      data-index={vRow.index}
+                      ref={(el) => {
+                        queueMicrotask(() => {
+                          if (el.isConnected) virtualizer.measureElement(el);
+                        });
+                        if (typeof ResizeObserver !== "undefined") {
+                          const ro = new ResizeObserver(() => {
+                            if (el.isConnected) virtualizer.measureElement(el);
+                          });
+                          ro.observe(el);
+                          onCleanup(() => ro.disconnect());
+                        }
+                      }}
+                      class={`entry-row ${isCurrentMatch() ? "entry-search-current" : isMatch() ? "entry-search-match" : ""}`}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        transform: `translateY(${vRow.start}px)`,
+                      }}
+                    >
+                      <Show when={entry()}>
+                        {(e) => (
+                          <TimelineEntryView
+                            entry={e()}
+                            workspaceCwd={props.workspaceCwd}
+                            searchQuery={activeSearchQuery()}
+                            widthCols={props.widthCols}
+                            presentations={props.presentations}
+                            onRequestPresentation={props.onRequestPresentation}
+                            expandSignal={props.expandSignal}
+                            canFork={canForkTimelineEntry(props.entries, vRow.index, firstCompletedIdx())}
+                            onForkEntry={props.onForkEntry}
+                            canRetry={canRetryThis()}
+                            onRetryTurn={props.onRetryTurn}
+                            onInspectChanges={props.onInspectChanges}
+                            subagents={props.subagents}
+                            onPeekSubagent={props.onPeekSubagent}
+                            onSteerSubagent={props.onSteerSubagent}
+                            onCancelSubagent={props.onCancelSubagent}
+                          />
+                        )}
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </SearchHighlightProvider>
         </Show>
       </div>
       <Show when={!stickBottom() && props.entries.length > 0 && !props.hasPendingApproval}>

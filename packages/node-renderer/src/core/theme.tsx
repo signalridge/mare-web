@@ -52,6 +52,48 @@ function hexLuminance(hex: string | undefined): number | null {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+function luminanceRatio(l1: number, l2: number): number {
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
+}
+
+/**
+ * Nudge a `#hex` foreground color toward crisp light/dark text if its WCAG contrast ratio
+ * against the worst-case surface luminance falls below `minRatio`.
+ */
+function ensureContrastHex(fgHex: string, surfaceLum: number, isLight: boolean, minRatio = 4.7): string {
+  const rgb = parseHexRgb(fgHex);
+  const fgLum = hexLuminance(fgHex);
+  if (!rgb || fgLum === null) return fgHex;
+  if (luminanceRatio(fgLum, surfaceLum) >= minRatio) return fgHex;
+  const target = isLight ? { r: 17, g: 17, b: 19 } : { r: 242, g: 242, b: 245 };
+  let lo = 0;
+  let hi = 1;
+  let best = fgHex;
+  for (let i = 0; i < 16; i += 1) {
+    const mid = (lo + hi) / 2;
+    const candidate = rgbToHex(
+      rgb.r + (target.r - rgb.r) * mid,
+      rgb.g + (target.g - rgb.g) * mid,
+      rgb.b + (target.b - rgb.b) * mid,
+    );
+    const candLum = hexLuminance(candidate) ?? fgLum;
+    if (luminanceRatio(candLum, surfaceLum) >= minRatio) {
+      best = candidate;
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return best;
+}
+
 /**
  * Convert a `#rgb` / `#rrggbb` color into CSS Color 4 `oklch(L C H)` using the
  * Björn Ottosson linear-sRGB -> OKLab matrix so mare themes map cleanly into
@@ -151,19 +193,26 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
   }
 
   // Derive full oklch semantic palette for Tailwind v4 @theme from Mare* styles.
-  const styleOklch = (name: string, channel: "fg" | "bg"): string | undefined => {
+  const rawCodeBgHex = isSafeCssColor(theme.styles?.MareCodeBlock?.bg);
+  const rawCodeBgLum = hexLuminance(rawCodeBgHex);
+  const worstCaseSurfaceLum = isLight
+    ? Math.min(0.68, rawCodeBgLum ?? 0.85)
+    : Math.max(0.075, (rawCodeBgLum ?? 0.015) + 0.06);
+  const styleOklch = (name: string, channel: "fg" | "bg", minContrast = 0): string | undefined => {
     const raw = isSafeCssColor(theme.styles?.[name]?.[channel]);
-    return raw ? hexToOklch(raw) : undefined;
+    if (!raw) return undefined;
+    const adjusted = minContrast > 0 ? ensureContrastHex(raw, worstCaseSurfaceLum, isLight, minContrast) : raw;
+    return hexToOklch(adjusted);
   };
   const accentOk =
-    styleOklch("MareAccent", "fg") ??
-    styleOklch("MareTitle", "fg") ??
-    (isLight ? "oklch(0.49 0.16 212)" : "oklch(0.74 0.145 205)");
+    styleOklch("MareAccent", "fg", 4.8) ??
+    styleOklch("MareTitle", "fg", 4.8) ??
+    (isLight ? "oklch(0.45 0.16 212)" : "oklch(0.74 0.145 205)");
   const codeBgOk =
     styleOklch("MareCodeBlock", "bg") ??
     (isLight ? "oklch(0.958 0.006 250)" : "oklch(0.145 0.014 252)");
   const fgOk =
-    styleOklch("MareText", "fg") ??
+    styleOklch("MareText", "fg", 5.5) ??
     (isLight ? "oklch(0.21 0.018 252)" : "oklch(0.92 0.012 248)");
   const bgApp = isLight
     ? `color-mix(in oklch, ${codeBgOk} 28%, oklch(0.985 0.003 250))`
@@ -179,11 +228,11 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
     : `color-mix(in oklch, ${bgApp} 76%, white)`;
 
   const mutedOk =
-    styleOklch("MareMuted", "fg") ??
-    `color-mix(in oklch, ${fgOk} 76%, ${bgApp})`;
+    styleOklch("MareMuted", "fg", 4.8) ??
+    `color-mix(in oklch, ${fgOk} 90%, ${bgApp})`;
   const dimOk =
-    styleOklch("MareDim", "fg") ??
-    `color-mix(in oklch, ${fgOk} 62%, ${bgApp})`;
+    styleOklch("MareDim", "fg", 4.8) ??
+    `color-mix(in oklch, ${fgOk} 82%, ${bgApp})`;
   const borderSeedOk =
     styleOklch("MareBorder", "fg") ??
     `color-mix(in oklch, ${fgOk} 26%, ${bgApp})`;
@@ -195,24 +244,24 @@ export function buildThemeStylesheet(theme: ThemeSnapshot): string {
     styleOklch("MareModeReadOnly", "fg") ??
     (isLight ? "oklch(0.99 0.002 250)" : "oklch(0.15 0.02 220)");
   const successOk =
-    styleOklch("MareSuccess", "fg") ??
-    (isLight ? "oklch(0.47 0.14 156)" : "oklch(0.78 0.135 156)");
+    styleOklch("MareSuccess", "fg", 4.8) ??
+    (isLight ? "oklch(0.44 0.14 156)" : "oklch(0.78 0.135 156)");
   const warningOk =
-    styleOklch("MareWarning", "fg") ??
-    (isLight ? "oklch(0.56 0.15 72)" : "oklch(0.83 0.13 78)");
+    styleOklch("MareWarning", "fg", 4.8) ??
+    (isLight ? "oklch(0.48 0.14 70)" : "oklch(0.83 0.13 78)");
   const dangerOk =
-    styleOklch("MareError", "fg") ??
-    (isLight ? "oklch(0.52 0.19 18)" : "oklch(0.71 0.175 18)");
+    styleOklch("MareError", "fg", 4.8) ??
+    (isLight ? "oklch(0.48 0.19 18)" : "oklch(0.71 0.175 18)");
   const infoOk =
-    styleOklch("MareInfo", "fg") ??
-    styleOklch("MareLink", "fg") ??
-    (isLight ? "oklch(0.50 0.14 232)" : "oklch(0.76 0.115 225)");
+    styleOklch("MareInfo", "fg", 4.8) ??
+    styleOklch("MareLink", "fg", 4.8) ??
+    (isLight ? "oklch(0.45 0.14 232)" : "oklch(0.76 0.115 225)");
   const diffAddBgOk =
     styleOklch("MareDiffAdd", "bg") ?? `color-mix(in oklch, ${successOk} 15%, transparent)`;
-  const diffAddFgOk = styleOklch("MareDiffAddText", "fg") ?? successOk;
+  const diffAddFgOk = styleOklch("MareDiffAddText", "fg", 4.8) ?? successOk;
   const diffDelBgOk =
     styleOklch("MareDiffDelete", "bg") ?? `color-mix(in oklch, ${dangerOk} 15%, transparent)`;
-  const diffDelFgOk = styleOklch("MareDiffDeleteText", "fg") ?? dangerOk;
+  const diffDelFgOk = styleOklch("MareDiffDeleteText", "fg", 4.8) ?? dangerOk;
 
   const appTokens = [
     `  --bg-app: ${bgApp};`,
