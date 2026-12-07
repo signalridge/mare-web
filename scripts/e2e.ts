@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { startMareWebHarness } from "./mare-harness";
+import { scaleTimeout, startMareWebHarness } from "./mare-harness";
 
 const screenshotDir = process.env.SCREENSHOT_DIR;
 if (screenshotDir) {
@@ -103,7 +103,7 @@ try {
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
         "connected" && document.body.innerText.includes("READ"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   if (page.url().includes("token=")) {
     throw new Error(`Expected token query parameter to be stripped after redirect, got ${page.url()}`);
@@ -116,7 +116,7 @@ try {
   await textarea.press("Enter");
 
   const approvalCard = page.locator('[data-component="approval-card"]');
-  await approvalCard.waitFor({ state: "visible", timeout: 10_000 });
+  await approvalCard.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "01-approval-prompt.png") });
   }
@@ -124,13 +124,13 @@ try {
   // 3. Approve once -> tool executes, turn completes with Shiki highlighted code block
   console.log("[e2e] 3. approving write tool...");
   await approvalCard.getByRole("button", { name: "Allow once" }).click();
-  await page.locator('[data-component="code-block"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator('[data-component="code-block"]').waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Done! Created") &&
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   // Verify context_disclosure (<system-reminder>) stays hidden and pluralization/TUI labels hold
   const bodyBeforeSwitch = await page.evaluate(() => document.body.innerText);
@@ -170,11 +170,11 @@ try {
   console.log("[e2e] 5. creating new session...");
   await page.getByRole("button", { name: "New thread", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll(".session-item").length >= 2, null, {
-    timeout: 10_000,
+    timeout: scaleTimeout(10_000),
   });
   await page.locator(".session-item:not(.active) button.session-item-select").first().click();
   await page.waitForFunction(() => document.body.innerText.includes("Done! Created"), null, {
-    timeout: 10_000,
+    timeout: scaleTimeout(10_000),
   });
   const bodyAfterSwitch = await page.evaluate(() => document.body.innerText);
   if (bodyAfterSwitch.includes("Available subagent models") || bodyAfterSwitch.includes("<system-reminder>")) {
@@ -185,15 +185,15 @@ try {
   console.log("[e2e] 6. verifying plugin widgets, status, print, overlay, Nerd Font & permissions.set...");
   await textarea.fill("/e2e-surface");
   await textarea.press("Enter");
-  await page.locator('[data-component="widget-area-above-editor"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator('[data-component="widget-area-above-editor"]').waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Workspace widget") &&
       document.body.innerText.includes("E2E"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
-  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   const fontLoaded = await page.evaluate(async () => {
     await document.fonts.ready;
     return document.fonts.check('12px "Symbols Nerd Font Mono"');
@@ -206,33 +206,33 @@ try {
     await page.screenshot({ path: join(screenshotDir, "06-plugin-surfaces.png") });
   }
   await page.keyboard.press("Escape");
-  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
+  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
   await page.locator(".timeline-scroll").evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
-  await page.locator('[data-entry-kind="print"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator('[data-entry-kind="print"]').waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
 
   // #37: Open /help overlay, close via X (ui.close_overlay), switch sessions & return, reload page -> stays closed
   console.log("[e2e] 6b. verifying /help overlay stays closed across session switch & reload (#37)...");
   await textarea.fill("/help");
   await textarea.press("Enter");
-  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   await page.locator('[data-component="overlay-surface"] button[aria-label="Close overlay"]').click();
-  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
+  await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
   await page.getByRole("button", { name: "New thread", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll(".session-item").length >= 2, null, {
-    timeout: 10_000,
+    timeout: scaleTimeout(10_000),
   });
   await page.locator(".session-item:not(.active) button.session-item-select").first().click();
   await page.waitForFunction(() => document.body.innerText.includes("Done! Created"), null, {
-    timeout: 10_000,
+    timeout: scaleTimeout(10_000),
   });
   await page.waitForTimeout(250);
   if ((await page.locator('[data-component="overlay-surface"]').count()) !== 0) {
     throw new Error("Expected dismissed /help overlay to remain closed after switching back to session");
   }
   await page.reload();
-  await page.locator("textarea.composer-textarea").waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator("textarea.composer-textarea").waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   await page.waitForTimeout(300);
   if ((await page.locator('[data-component="overlay-surface"]').count()) !== 0) {
     throw new Error("Expected dismissed /help overlay to remain closed across session switch and reload");
@@ -246,21 +246,21 @@ try {
       document.querySelectorAll(".session-item").length >= 2 &&
       !document.body.innerText.includes("Done! Created"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   await page.waitForFunction(
     () => document.activeElement?.classList?.contains("composer-textarea") === true,
     null,
-    { timeout: 5_000 },
+    { timeout: scaleTimeout(5_000) },
   );
 
   await page.getByTitle("Switch permission preset").click();
-  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   await page.locator(".dialog-content button", { hasText: "AUTO · auto" }).click();
   await page.waitForFunction(
     () => document.querySelector('[data-component="statusbar"]')?.textContent?.includes("AUTO"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
 
   // 7. Rotate token -> server closes WS with 4001 -> UI shows Login required & mare --web hint
@@ -279,7 +279,7 @@ try {
       document.body.innerText.includes("Login required") &&
       document.body.innerText.includes("?token="),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "05-auth-required.png") });

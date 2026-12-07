@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { buildCiFixturePanelHtml } from "../packages/panel-sdk/fixtures/ci-panel/build";
+import { scaleTimeout } from "./mare-harness";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const DIST_DIR = join(REPO_ROOT, "plugins/web-ui/dist");
@@ -189,7 +190,7 @@ const server = Bun.serve({
 
       if (!msg.method) return;
       if (msg.id === undefined || msg.id === null) {
-        if (msg.method === "$/cancel_request" || msg.method === "$/cancelRequest") {
+        if (msg.method === "$/cancel_request") {
           const cid = msg.params?.id;
           if (cid !== undefined) state.cancelledIds.push(cid);
         }
@@ -203,10 +204,11 @@ const server = Bun.serve({
       switch (msg.method) {
         case "initialize":
           reply({
-            protocol_version: "3.1",
+            protocol_version: "3.2",
             server: { name: "mare", version: "1.1.0" },
             capabilities: {
               methods: [
+                "services.list",
                 "session.list",
                 "session.load",
                 "ui.attach",
@@ -343,6 +345,30 @@ const server = Bun.serve({
           }
           break;
         }
+        case "services.list":
+          reply({
+            data: [
+              {
+                name: "usage",
+                methods: {
+                  get: {
+                    scope: "session",
+                    parameters: {
+                      type: "object",
+                      properties: { session_id: { type: "string" }, expected_epoch: { type: "string" } },
+                    },
+                  },
+                },
+              },
+              {
+                name: "webserver",
+                methods: {
+                  get: { scope: "host", parameters: { type: "object", properties: {} } },
+                },
+              },
+            ],
+          });
+          break;
         case "usage.get": {
           state.calledRpcs.push({ method: "usage.get", params: msg.params });
           if (msg.params?.slow) {
@@ -390,12 +416,12 @@ try {
   console.log("[e2e:panels] 1. Opening workbench shell and verifying panels/provenance UI...");
   await page.goto(`${baseUrl}/ui/`);
   await page.waitForSelector('[data-component="mare-app"]');
-  await page.waitForFunction(() => document.body.innerText.includes("Connected"), null, { timeout: 10_000 });
+  await page.waitForFunction(() => document.body.innerText.includes("Connected"), null, { timeout: scaleTimeout(10_000) });
 
   await page.locator('button[aria-label="Toggle workbench inspector"]').click();
   await page.locator("#inspector-tab-runtime").click();
-  await page.waitForSelector('[data-panel-entry="ci-fixture-panel:overview"]', { timeout: 8_000 });
-  await page.waitForSelector('[data-panel-entry="gated-plugin:admin"]', { timeout: 8_000 });
+  await page.waitForSelector('[data-panel-entry="ci-fixture-panel:overview"]', { timeout: scaleTimeout(8_000) });
+  await page.waitForSelector('[data-panel-entry="gated-plugin:admin"]', { timeout: scaleTimeout(8_000) });
 
   const gatedEntry = page.locator('[data-panel-entry="gated-plugin:admin"]');
   assert(
@@ -417,15 +443,15 @@ try {
   console.log("[e2e:panels] 2. Mounting sandboxed iframe panel and verifying opaque origin + nonce cleanup...");
   await readyEntry.locator('[data-action="open-panel-entry"]').click();
   const mainSlot = page.locator('[data-panel-slot="main"]');
-  await mainSlot.waitFor({ state: "visible", timeout: 8_000 });
+  await mainSlot.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
 
   const iframeEl = mainSlot.locator("iframe");
-  await iframeEl.waitFor({ state: "visible", timeout: 8_000 });
+  await iframeEl.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
   assert((await iframeEl.getAttribute("sandbox")) === "allow-scripts", "Expected sandbox='allow-scripts'");
   assert((await iframeEl.getAttribute("referrerpolicy")) === "no-referrer", "Expected referrerpolicy='no-referrer'");
 
   const frame = mainSlot.frameLocator("iframe");
-  await frame.locator('[data-panel-mounted="true"]').waitFor({ state: "visible", timeout: 10_000 });
+  await frame.locator('[data-panel-mounted="true"]').waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
 
   const iframeHandle = await iframeEl.elementHandle();
   const contentFrame = await iframeHandle!.contentFrame();
@@ -460,20 +486,20 @@ try {
       return Boolean(f);
     },
     null,
-    { timeout: 5_000 },
+    { timeout: scaleTimeout(5_000) },
   );
   await frame.locator('[data-testid="panel-rpc-output"]').waitFor({ state: "visible" });
   await contentFrame.waitForFunction(
     () => (document.querySelector('[data-testid="panel-rpc-output"]')?.textContent ?? "").includes("4200"),
     null,
-    { timeout: 8_000 },
+    { timeout: scaleTimeout(8_000) },
   );
 
   await frame.getByTestId("panel-cancel-btn").click();
   await contentFrame.waitForFunction(
     () => (document.querySelector('[data-testid="panel-rpc-output"]')?.textContent ?? "").includes("error:aborted:"),
     null,
-    { timeout: 8_000 },
+    { timeout: scaleTimeout(8_000) },
   );
   assert(state.cancelledIds.length >= 1, "Expected $/cancel_request on WebSocket server after AbortSignal");
 
@@ -501,7 +527,7 @@ try {
   await contentFrame.waitForFunction(
     () => document.querySelector('[data-testid="panel-theme-badge"]')?.textContent?.includes("theme=light rev=2"),
     null,
-    { timeout: 8_000 },
+    { timeout: scaleTimeout(8_000) },
   );
 
   // Focus button inside iframe, click releaseFocus -> persistent launcher button must receive focus
@@ -514,7 +540,7 @@ try {
         "ci-fixture-panel:overview" &&
       document.activeElement?.getAttribute("data-action") === "close-panel-entry",
     null,
-    { timeout: 5_000 },
+    { timeout: scaleTimeout(5_000) },
   );
 
   console.log("[e2e:panels] 5. Testing unrelated panels-changed preserves iframe, then asset_epoch bump -> DISPOSE -> remount...");
@@ -548,15 +574,15 @@ try {
       document.querySelector('[data-panel-slot="main"] [data-component="panel-host"]')?.getAttribute("data-mount-generation") ===
       "s1-ep-2",
     null,
-    { timeout: 8_000 },
+    { timeout: scaleTimeout(8_000) },
   );
   const waitForActiveSlotIframe = async (slot: ReturnType<typeof page.locator>) => {
     const activeFrame = slot.locator('iframe:not([aria-hidden="true"])');
-    await activeFrame.waitFor({ state: "visible", timeout: 8_000 });
+    await activeFrame.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
     await page.waitForFunction(
       (sel) => document.querySelectorAll(`${sel} iframe`).length === 1,
       '[data-panel-slot="main"]',
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     const handle = await activeFrame.elementHandle();
     return (await handle?.contentFrame()) ?? null;
@@ -566,7 +592,7 @@ try {
   await contentFrame2!.waitForFunction(
     () => document.getElementById("panel-root")?.dataset.mountGeneration === "s1-ep-2",
     null,
-    { timeout: 8_000 },
+    { timeout: scaleTimeout(8_000) },
   );
 
   console.log("[e2e:panels] 6. Testing session switch S1 -> S2 full unmount -> DISPOSE -> remount...");
@@ -576,7 +602,7 @@ try {
       document.querySelector('[data-panel-slot="main"] [data-component="panel-host"]')?.getAttribute("data-panel-state") ===
       "ready",
     null,
-    { timeout: 8_000 },
+    { timeout: scaleTimeout(8_000) },
   );
   const contentFrame3 = await waitForActiveSlotIframe(mainSlot);
   await contentFrame3!.waitForFunction(
@@ -584,7 +610,7 @@ try {
       document.getElementById("panel-root")?.dataset.sessionId === "s2" &&
       document.getElementById("panel-root")?.dataset.sessionEpoch === "ep2",
     null,
-    { timeout: 8_000 },
+    { timeout: scaleTimeout(8_000) },
   );
 
   console.log("[e2e:panels] 7. Testing ready: true -> false transition -> immediate unmount & fallback...");
@@ -598,7 +624,7 @@ try {
       params: { revision: 4, session_id: "s2", reason: "service_unloaded", asset_epoch: "s2-ep-2" },
     }),
   );
-  await page.waitForSelector('[data-panel-slot="main"] [data-component="panel-unavailable"]', { timeout: 8_000 });
+  await page.waitForSelector('[data-panel-slot="main"] [data-component="panel-unavailable"]', { timeout: scaleTimeout(8_000) });
   assert((await mainSlot.locator("iframe").count()) === 0, "Expected zero iframes after ready=false");
   assert(
     (await mainSlot.locator('[data-component="panel-unavailable"]').innerText()).includes("service_missing"),
@@ -607,24 +633,24 @@ try {
 
   console.log("[e2e:panels] 8. Testing host-scoped inspector slot panel open, RPC & close focus restore...");
   await page.locator('[data-action="close-main-panel"]').click();
-  await mainSlot.waitFor({ state: "hidden", timeout: 5_000 });
+  await mainSlot.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
   const hostEntry = page.locator('[data-panel-entry="host-fixture:diag"]');
   await hostEntry.locator('[data-action="open-panel-entry"]').click();
   const inspectorSlot = page.locator('[data-panel-slot="inspector"]');
-  await inspectorSlot.waitFor({ state: "visible", timeout: 8_000 });
+  await inspectorSlot.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
   const inspFrame = inspectorSlot.frameLocator("iframe");
   await inspFrame.locator('[data-panel-mounted="true"][data-panel-scope="host"]').waitFor({
     state: "visible",
-    timeout: 8_000,
+    timeout: scaleTimeout(8_000),
   });
   await inspectorSlot.getByRole("button", { name: "Close inspector panel" }).click();
-  await inspectorSlot.waitFor({ state: "hidden", timeout: 5_000 });
+  await inspectorSlot.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
   await page.waitForFunction(
     () =>
       document.activeElement?.closest("[data-panel-entry]")?.getAttribute("data-panel-entry") ===
       "host-fixture:diag",
     null,
-    { timeout: 5_000 },
+    { timeout: scaleTimeout(5_000) },
   );
 
   assert(pageErrors.length === 0 && consoleErrors.length === 0, `Browser errors: ${[...pageErrors, ...consoleErrors].join("; ")}`);

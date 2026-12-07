@@ -18,11 +18,11 @@ export function isSupportedPanelSlot(slot: string): boolean {
 }
 
 /**
- * Derive an opaque mount generation key for a panel view, supporting `asset_epoch`
- * as well as explicit `mount_generation` and `dist_digest` fallbacks.
+ * Derive an opaque mount generation key for a panel view from `asset_epoch`
+ * or `dist_digest`.
  */
 export function resolveMountGeneration(panel: PanelView): string {
-  return panel.mount_generation ?? panel.asset_epoch ?? panel.dist_digest ?? "v1";
+  return panel.asset_epoch ?? panel.dist_digest ?? "v1";
 }
 
 /**

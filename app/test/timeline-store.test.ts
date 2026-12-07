@@ -1473,7 +1473,7 @@ describe("createMareStore baseline + callbacks", () => {
       "RPC 3.1 object error",
     ]);
 
-    // 2. Store: 3.0 created_at/updated_at, "notice" + "host/notice", session/changed id vs session_id,
+    // 2. Store: SessionSummary normalization, "notice" + "host/notice", session/changed id vs session_id,
     //    refreshSessions generation guard vs stale loadMoreSessions, eager transient UI clear on switch,
     //    and lastKnownProtocolVersion persistence across 4001.
     let resolveLoadMore!: (v: unknown) => void;
@@ -1505,8 +1505,8 @@ describe("createMareStore baseline + callbacks", () => {
               name: "Initial 3.0",
               cwd: "/repo",
               loaded: true,
-              created_at: 1_700_000_000_000,
-              updated_at: 1_700_000_123_000,
+              created_at_ms: 1_700_000_000_000,
+              updated_at_ms: 1_700_000_123_000,
             },
           };
         } else if (req.method === "session.list") {
@@ -1527,8 +1527,8 @@ describe("createMareStore baseline + callbacks", () => {
                 name: "Initial 3.0",
                 cwd: "/repo",
                 loaded: true,
-                created_at: 1_700_000_000_000,
-                updated_at: 1_700_000_123_000,
+                created_at_ms: 1_700_000_000_000,
+                updated_at_ms: 1_700_000_123_000,
               },
               {
                 session_id: "s-other",
@@ -2942,7 +2942,7 @@ describe("createMareStore baseline + callbacks", () => {
             this.emit({
               jsonrpc: "2.0",
               id: msg.id,
-              result: [{ input_id: "q-s2", lane: "follow_up", text: "Hydrated queued message" }],
+              result: { data: [{ input_id: "q-s2", lane: "follow_up", text: "Hydrated queued message" }] },
             }),
           );
           return;
@@ -5953,14 +5953,6 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       expect(lockToast).toBeDefined();
       expect(store.toasts().some((t) => t.text.includes("/Users/alice") || t.text.includes("secret.jsonl"))).toBe(false);
 
-      // #41: Active tab lease in localStorage prevents closing or deleting a session open in another tab
-      localStorage.setItem(
-        "mare:web:active-tabs",
-        JSON.stringify({ "other-tab-id": { sessionId: "s-other", updatedAt: Date.now() } }),
-      );
-      await store.deleteSession("s-other");
-      expect(ws.sent.filter((m) => m.method === "session.delete" && m.params?.session_id === "s-other").length).toBe(1); // only the earlier test call
-
       // #42 / mare#782: Reload with persisted sessionStorage selects this tab's session over init.session
       sessionStorage.setItem("mare:web:tab-session-id", "s-other");
       store.stop();
@@ -7147,7 +7139,109 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     }
   });
 
-  test("switchSession, createSession, and forkSession detach ui.detach and reset subscription even when another tab holds the outgoing session", async () => {
+  test("deleteSession and archiveSession hit server without client tab-lease blocking and surface server in_use/busy errors cleanly", async () => {
+    const ws = new SessionMockWs();
+    let closeMode: "ok" | "in_use" = "ok";
+    let mutationErrMode: "none" | "busy" = "none";
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+      persistTabSession: true,
+    });
+    try {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.2",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.load",
+                "session.close",
+                "session.delete",
+                "session.archive",
+                "session.list",
+                "events.subscribe",
+                "ui.attach",
+                "ui.close_overlay",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-init", session_epoch: "ep-init", name: "Init", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [
+              { session_id: "s-init", name: "Init", cwd: "/repo", loaded: true, leaf_entry_id: "l-init" },
+              { session_id: "s-other", name: "Other", cwd: "/repo", loaded: true, leaf_entry_id: "l-other" },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "session.close") {
+          reply(closeMode === "in_use" ? { closed: false, reason: "in_use" } : { closed: true });
+        } else if (msg.method === "session.archive" || msg.method === "session.delete") {
+          if (mutationErrMode === "busy") {
+            queueMicrotask(() =>
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "session is already open in this process", data: { code: "busy" } },
+              }),
+            );
+            return;
+          }
+          reply({ ok: true });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: msg.params.session_id, session_epoch: "ep-init", responder: true, takeover: [], snapshot: {} });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep-init", seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+
+      // 1. Archive when server session.close returns { closed: false, reason: "in_use" } surfaces toast
+      closeMode = "in_use";
+      await store.archiveSession("s-other");
+      await Bun.sleep(15);
+      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s-other")).toBe(true);
+      expect(ws.sent.some((m) => m.method === "session.archive" && m.params?.session_id === "s-other")).toBe(false);
+      expect(
+        store.toasts().some((t) => t.level === "error" && t.text === "Session is in use by another tab, client, or active task."),
+      ).toBe(true);
+
+      // 2. Server busy error on session.archive surfaces friendly toast
+      closeMode = "ok";
+      mutationErrMode = "busy";
+      await store.archiveSession("s-other");
+      await Bun.sleep(15);
+      expect(ws.sent.some((m) => m.method === "session.archive" && m.params?.session_id === "s-other")).toBe(true);
+      expect(
+        store.toasts().some((t) => t.level === "error" && t.text === "Cannot archive this thread while it is open in another tab or client."),
+      ).toBe(true);
+
+      // 3. Server busy error on session.delete surfaces friendly toast
+      await store.deleteSession("s-other");
+      await Bun.sleep(15);
+      expect(ws.sent.some((m) => m.method === "session.delete" && m.params?.session_id === "s-other")).toBe(true);
+      expect(
+        store.toasts().some((t) => t.level === "error" && t.text === "Cannot delete this thread while it is open in another tab or client."),
+      ).toBe(true);
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  test("switchSession, createSession, and forkSession detach ui.detach and reset subscription even when server reports session in_use", async () => {
     const ws = new SessionMockWs();
     let createSeq = 0;
     const store = createMareStore({
@@ -7156,16 +7250,12 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       persistTabSession: true,
     });
     try {
-      localStorage.setItem(
-        "mare:web:active-tabs",
-        JSON.stringify({ "other-tab": { sessionId: "s1", updatedAt: Date.now() } }),
-      );
       ws.onSend = (msg, emit) => {
         if (!msg.method) return;
         const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
         if (msg.method === "initialize") {
           reply({
-            protocol_version: "3.1",
+            protocol_version: "3.2",
             server: { name: "mare", version: "1.4.0" },
             capabilities: {
               methods: [
@@ -7227,7 +7317,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
         } else if (msg.method === "events.subscribe") {
           reply({ mode: "live", session_epoch: `ep-${msg.params.session_id ?? "all"}`, seq: 1 });
         } else if (msg.method === "session.close") {
-          reply({ closed: true });
+          reply({ closed: false, reason: "in_use" });
         } else {
           reply({ data: [] });
         }
@@ -7238,10 +7328,10 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       ws.open();
       await Bun.sleep(30);
 
-      // 1. Switch from s1 (held by another tab) -> s2: skips session.close on s1, STILL sends ui.detach + scope:"all" before subscribing to s2
+      // 1. Switch from s1 -> s2: sends ui.detach + scope:"all" before subscribing to s2, and lets server decide session.close(if_unused)
       await store.switchSession("s2");
       await Bun.sleep(25);
-      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s1")).toBe(false);
+      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s1" && m.params?.if_unused === true)).toBe(true);
       const detachS1Idx = ws.sent.findIndex((m) => m.method === "ui.detach" && m.params?.session_id === "s1");
       const resetSubIdx = ws.sent.findIndex(
         (m, idx) => idx > detachS1Idx - 5 && m.method === "events.subscribe" && m.params?.scope === "all",
@@ -7253,23 +7343,13 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       expect(attachS2Idx).toBeGreaterThan(resetSubIdx);
 
       // 2. createSession from s2 detaches s2 and resets subscription
-      localStorage.setItem(
-        "mare:web:active-tabs",
-        JSON.stringify({ "other-tab": { sessionId: "s2", updatedAt: Date.now() } }),
-      );
       await store.createSession();
       await Bun.sleep(25);
-      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s2")).toBe(false);
       expect(ws.sent.some((m) => m.method === "ui.detach" && m.params?.session_id === "s2")).toBe(true);
 
-      // 3. forkSession from s-created-1 detaches s-created-1 even if held by another tab
-      localStorage.setItem(
-        "mare:web:active-tabs",
-        JSON.stringify({ "other-tab": { sessionId: "s-created-1", updatedAt: Date.now() } }),
-      );
+      // 3. forkSession from s-created-1 detaches s-created-1
       await store.forkSession("s-created-1", "u2");
       await Bun.sleep(25);
-      expect(ws.sent.some((m) => m.method === "session.close" && m.params?.session_id === "s-created-1")).toBe(false);
       expect(ws.sent.some((m) => m.method === "ui.detach" && m.params?.session_id === "s-created-1")).toBe(true);
     } finally {
       store.stop();
@@ -7531,8 +7611,8 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     localStorage.clear();
     const ws = new SessionMockWs();
     let sessions = [
-      { session_id: "s1", title: "First", updated_at: "2026-04-04T00:00:00Z", active: false },
-      { session_id: "s2", title: "Second", updated_at: "2026-04-04T00:00:01Z", active: false },
+      { session_id: "s1", title: "First", updated_at_ms: 1000, active: false },
+      { session_id: "s2", title: "Second", updated_at_ms: 2000, active: false },
     ];
     const store = createMareStore({
       url: "ws://localhost/rpc",
@@ -7886,27 +7966,6 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       await Bun.sleep(0);
       ws.open();
       await Bun.sleep(35);
-
-      // Simulate another tab holding alpha and taking responder
-      localStorage.setItem(
-        "mare:web:active-tabs",
-        JSON.stringify({ "other-tab": { sessionId: "s1", updatedAt: Date.now() } }),
-      );
-      ws.emit({
-        jsonrpc: "2.0",
-        method: "ui.responder_changed",
-        params: { session_id: "s1", responder: false },
-      });
-      await Bun.sleep(5);
-      expect(store.uiResponder()).toBe(false);
-
-      // When other-tab drops its lease and fires storage event, store reclaims responder via ui.attach
-      const attachCountBefore = ws.sent.filter((m) => m.method === "ui.attach").length;
-      localStorage.setItem("mare:web:active-tabs", JSON.stringify({}));
-      window.dispatchEvent(new StorageEvent("storage", { key: "mare:web:active-tabs" }));
-      await Bun.sleep(25);
-      expect(ws.sent.filter((m) => m.method === "ui.attach").length).toBeGreaterThan(attachCountBefore);
-      expect(store.uiResponder()).toBe(true);
 
       // Start slow /resume target-late, switch to alpha while refreshSessions() is in flight -> must not override alpha
       const pendingResume = store.sendPrompt("/resume target-late");
@@ -8455,12 +8514,12 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     sessionStorage.clear();
     const ws = new SessionMockWs();
     let sessions: Array<Record<string, unknown>> = [
-      { session_id: "s1", name: undefined, cwd: "/repo", loaded: true, updated_at: 200 },
-      { session_id: "s2", name: "Second", cwd: "/repo", loaded: false, updated_at: 100 },
-      { session_id: "s-empty", name: "Empty", cwd: "/repo", loaded: false, updated_at: 90 },
+      { session_id: "s1", name: undefined, cwd: "/repo", loaded: true, updated_at_ms: 200 },
+      { session_id: "s2", name: "Second", cwd: "/repo", loaded: false, updated_at_ms: 100 },
+      { session_id: "s-empty", name: "Empty", cwd: "/repo", loaded: false, updated_at_ms: 90 },
     ];
     let archived: Array<Record<string, unknown>> = [
-      { session_id: "arch-1", name: "Old Archived", cwd: "/repo", archived: true, updated_at: 50 },
+      { session_id: "arch-1", name: "Old Archived", cwd: "/repo", archived: true, updated_at_ms: 50 },
     ];
     let loadedItems: Record<string, any[]> = {
       s1: [{ item_id: "u-s1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Investigate flaky CI" }] } }],
@@ -8620,7 +8679,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
 
       // #57: Cross-tab storage fallback sync triggers list refresh on catalog change
       const listBeforeBroadcast = ws.sent.filter((m) => m.method === "session.list").length;
-      sessions = [...sessions, { session_id: "s-tab2", name: "From Tab 2", cwd: "/repo", loaded: false, updated_at: 300 }];
+      sessions = [...sessions, { session_id: "s-tab2", name: "From Tab 2", cwd: "/repo", loaded: false, updated_at_ms: 300 }];
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: "mare:web:session-sync-event",
@@ -8717,7 +8776,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       await store.sendPrompt("/name Temp Name");
       await Bun.sleep(20);
       sessions = sessions.map((s) =>
-        s.session_id === "s2" ? { session_id: "s2", cwd: "/repo", loaded: true, updated_at: 500 } : s,
+        s.session_id === "s2" ? { session_id: "s2", cwd: "/repo", loaded: true, updated_at_ms: 500 } : s,
       );
       await store.refreshSessions();
       await Bun.sleep(20);

@@ -47,17 +47,13 @@ export interface SessionSummary {
   path?: string;
   parent_session_id?: string;
   source_leaf_entry_id?: string;
-  source_leaf_id?: string;
   leaf_entry_id?: string;
-  leaf_id?: string;
   loaded: boolean;
   status?: "idle" | "busy";
   ephemeral?: boolean;
   archived?: boolean;
   created_at_ms?: number;
   updated_at_ms?: number;
-  created_at?: number;
-  updated_at?: number;
 }
 
 export interface LiveSession extends SessionSummary {
@@ -968,7 +964,6 @@ export interface PanelView {
   requires_remote_admin?: boolean;
   order?: number;
   asset_epoch?: string;
-  mount_generation?: string;
   asset_id?: string;
   dist_digest?: string;
   provenance?: WebProvenanceInfo;
@@ -992,28 +987,12 @@ export interface PanelSnapshot {
   data: PanelView[];
 }
 
-export interface OpenPanelParams {
-  target: PanelTarget;
-  key: { plugin: string; panel_id: string };
-  mount_generation: string;
-}
-
 export interface OpenPanelResult {
   instance_id: string;
   mount_generation: string;
   entry_url: string;
   dist_digest?: string;
   methods: string[];
-}
-
-export interface CallPanelParams {
-  instance_id: string;
-  method: string;
-  params?: unknown;
-}
-
-export interface ClosePanelParams {
-  instance_id: string;
 }
 
 export interface WebCatalogChangedEvent {

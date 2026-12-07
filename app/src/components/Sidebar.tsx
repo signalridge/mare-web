@@ -39,7 +39,7 @@ function formatShortCwd(cwd: string): string {
 }
 
 function sessionTimestampMs(s: SessionSummary): number | undefined {
-  const raw = s.updated_at_ms ?? s.updated_at ?? s.created_at_ms ?? s.created_at;
+  const raw = s.updated_at_ms ?? s.created_at_ms;
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : undefined;
 }
 

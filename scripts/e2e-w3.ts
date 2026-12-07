@@ -4,7 +4,7 @@ import { extname, join, resolve } from "node:path";
 import { chromium, type Page } from "playwright";
 import { buildCiFixturePanelHtml } from "../packages/panel-sdk/fixtures/ci-panel/build";
 import { buildWebBuildManifest } from "./gen-web-build-manifest";
-import { startMareWebHarness } from "./mare-harness";
+import { scaleTimeout, startMareWebHarness } from "./mare-harness";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) {
@@ -23,7 +23,7 @@ async function waitForConnected(page: Page) {
       );
     },
     null,
-    { timeout: 15_000 },
+    { timeout: scaleTimeout(15_000) },
   );
 }
 
@@ -597,18 +597,18 @@ async function runRealMareW3Suite() {
     // #79: Attach file and verify remove target >= 24x24px on desktop and >= 44x44px on mobile
     await page.setInputFiles('input[type="file"].sr-only', join(harness.wsDir, "attach-note.txt"));
     const rmBtn = page.locator(".composer-attachment-remove").first();
-    await rmBtn.waitFor({ state: "visible", timeout: 5_000 });
+    await rmBtn.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const rmDesktopRect = await rmBtn.boundingBox();
     assert(
       rmDesktopRect && rmDesktopRect.width >= 24 && rmDesktopRect.height >= 24,
       `#79: attachment remove button too small on desktop: ${JSON.stringify(rmDesktopRect)}`,
     );
     await rmBtn.click();
-    await rmBtn.waitFor({ state: "hidden", timeout: 3_000 });
+    await rmBtn.waitFor({ state: "hidden", timeout: scaleTimeout(3_000) });
 
     // #73 & #102: Slash popup excludes TUI-only commands & ranks /tree above /retry
     await textarea.fill("/tree");
-    await page.locator("#composer-slash-listbox .slash-item").first().waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator("#composer-slash-listbox .slash-item").first().waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const slashFirst = await page.locator("#composer-slash-listbox .slash-item").first().innerText();
     assert(slashFirst.includes("/tree"), `#102: expected /tree first in slash popup, got ${slashFirst}`);
     await textarea.fill("/hotkey");
@@ -621,7 +621,7 @@ async function runRealMareW3Suite() {
 
     await page.keyboard.press("Control+k");
     const palInput = page.locator('[data-component="command-palette"] input');
-    await palInput.waitFor({ state: "visible", timeout: 5_000 });
+    await palInput.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await palInput.fill("tree");
     await page.waitForTimeout(80);
     const firstPalTitle = await page.locator(".cmd-palette-item .cmd-palette-title").first().innerText();
@@ -637,14 +637,14 @@ async function runRealMareW3Suite() {
     // Switch permission preset to full-access so multi-tool Turn 1 executes without blocking (also exercises #89 single confirm dialog)
     await page.locator('button[title="Switch permission preset"]').click();
     await page.locator('.dialog-content button', { hasText: "full-access" }).click();
-    await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     assert((await page.evaluate(() => document.querySelectorAll('[role="dialog"]').length)) === 1, "#89: expected 1 dialog on full-access confirm");
     await page.locator('[role="dialog"] button', { hasText: "Yes" }).click();
-    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // Submit Turn 1 (triggers write + edit + revert edit + todo_write + bash + mermaid + wide code block)
     await textarea.fill("Run W3 multi-tool verification");
-    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.locator('button[aria-label="Send"]').click();
     try {
       await page.waitForFunction(
@@ -652,7 +652,7 @@ async function runRealMareW3Suite() {
           document.body.innerText.includes("Updated nested module, tracked tasks, and diagram below") &&
           document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
         null,
-        { timeout: 20_000 },
+        { timeout: scaleTimeout(20_000) },
       );
     } catch {
       const diag = await page.evaluate(() => ({
@@ -683,7 +683,7 @@ async function runRealMareW3Suite() {
         return pres.some((p) => p.scrollWidth > p.clientWidth && p.getAttribute("tabindex") === "0");
       },
       null,
-      { timeout: 5_000 },
+      { timeout: scaleTimeout(5_000) },
     );
 
     // #89 item 3: Unbroken todo item wraps without horizontal overflow
@@ -697,7 +697,7 @@ async function runRealMareW3Suite() {
     const inspToggle = page.locator('button[aria-label="Toggle workbench inspector"]');
     await inspToggle.click();
     const inspPane = page.locator("#workbench-inspector");
-    await inspPane.waitFor({ state: "visible", timeout: 5_000 });
+    await inspPane.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const inspChangesText = await inspPane.innerText();
     assert(
       inspChangesText.includes("+3") && !inspChangesText.includes("+5"),
@@ -736,19 +736,19 @@ async function runRealMareW3Suite() {
     // Close via Escape while focus is inside #workbench-inspector, reopen, close via X
     await page.locator("#workbench-inspector .inspector-close-btn").focus();
     await page.keyboard.press("Escape");
-    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
     await inspToggle.click();
 
     // #101: Real mare + real official todo plugin at 1440x900 -> >= 3 full todo cards visible without scrolling
     if (hasTodoPlugin) {
       await page.locator('#workbench-inspector [role="tab"]', { hasText: "Runtime" }).click();
       const todoLauncher = page.locator('[data-panel-launcher="todo:checklist"]');
-      await todoLauncher.waitFor({ state: "visible", timeout: 5_000 });
+      await todoLauncher.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
       await todoLauncher.click();
       const todoIframe = page.locator(".inspector-panel-slot iframe");
-      await todoIframe.waitFor({ state: "visible", timeout: 5_000 });
+      await todoIframe.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
       const todoFrame = page.frameLocator(".inspector-panel-slot iframe");
-      await todoFrame.locator(".card", { hasText: "5." }).waitFor({ state: "visible", timeout: 8_000 });
+      await todoFrame.locator(".card", { hasText: "5." }).waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
       await page.waitForTimeout(150);
       const hostMetrics = await page.evaluate(() => {
         const slot = document.querySelector(".inspector-panel-slot") as HTMLElement | null;
@@ -790,7 +790,7 @@ async function runRealMareW3Suite() {
     }
 
     await page.locator("#workbench-inspector .inspector-close-btn").click();
-    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
 
     // Submit Turn 2 (edit demo.txt with 2 occurrences of editUniqueNeedle)
     await textarea.fill("Edit demo.txt");
@@ -800,16 +800,16 @@ async function runRealMareW3Suite() {
         document.body.innerText.includes("Turn 2 conversation message after editing demo.txt.") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
       null,
-      { timeout: 15_000 },
+      { timeout: scaleTimeout(15_000) },
     );
 
     // #67: Ctrl+F transcript search highlights <mark class="search-highlight"> and auto-expands collapsed ToolCard / ReasoningBlock
     await textarea.focus();
     await page.keyboard.press("Control+f");
     const searchInput = page.locator('input[aria-label="Search transcript"]');
-    await searchInput.waitFor({ state: "visible", timeout: 5_000 });
+    await searchInput.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await searchInput.fill("reasoningMatchToken");
-    await page.waitForFunction(() => document.querySelectorAll("mark.search-highlight").length > 0, null, { timeout: 5_000 });
+    await page.waitForFunction(() => document.querySelectorAll("mark.search-highlight").length > 0, null, { timeout: scaleTimeout(5_000) });
     const autoExpandedCount = await page.evaluate(
       () => Array.from(document.querySelectorAll('.collapsible-trigger[aria-expanded="true"]')).length,
     );
@@ -823,7 +823,7 @@ async function runRealMareW3Suite() {
           document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() === "1 of 2" &&
           document.querySelectorAll("mark.search-highlight").length === 2,
         null,
-        { timeout: 5_000 },
+        { timeout: scaleTimeout(5_000) },
       );
     } catch {
       const diag = await page.evaluate(() => ({
@@ -842,7 +842,7 @@ async function runRealMareW3Suite() {
     await page.waitForFunction(
       () => document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() === "2 of 2",
       null,
-      { timeout: 3_000 },
+      { timeout: scaleTimeout(3_000) },
     );
     const secondMarkActive = await page.evaluate(() => {
       const marks = Array.from(document.querySelectorAll("mark.search-highlight"));
@@ -859,12 +859,12 @@ async function runRealMareW3Suite() {
         document.body.innerText.includes("Turn 3 completed updates to existing module.") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
       null,
-      { timeout: 15_000 },
+      { timeout: scaleTimeout(15_000) },
     );
 
     await textarea.focus();
     await page.keyboard.press("Control+f");
-    await searchInput.waitFor({ state: "visible", timeout: 5_000 });
+    await searchInput.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await searchInput.fill("src/existing.ts");
     await page.waitForFunction(
       () => {
@@ -875,7 +875,7 @@ async function runRealMareW3Suite() {
         return Number(m[1]) >= 8 && primaryMarks === Number(m[1]);
       },
       null,
-      { timeout: 5_000 },
+      { timeout: scaleTimeout(5_000) },
     );
     const splitPathAudit = await page.evaluate(() => {
       const txt = document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() ?? "";
@@ -897,7 +897,7 @@ async function runRealMareW3Suite() {
       await page.waitForFunction(
         (expected) => document.querySelector('[data-component="search-match-count"]')?.textContent?.trim() === expected,
         `${step} of ${splitPathAudit.total}`,
-        { timeout: 3_000 },
+        { timeout: scaleTimeout(3_000) },
       );
       const curCheck = await page.evaluate((idx) => {
         const primaries = Array.from(document.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"));
@@ -921,7 +921,7 @@ async function runRealMareW3Suite() {
       if (expectComposer) {
         prevVal = await textarea.inputValue();
         await textarea.fill("trial-check");
-        await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 3_000 });
+        await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
       }
       const overlap = await page.evaluate(({ checkInsp, checkComp }) => {
         const rectsOverlap = (a: DOMRect, b: DOMRect) =>
@@ -998,11 +998,11 @@ async function runRealMareW3Suite() {
 
     await textarea.fill("/w3-burst6");
     await page.locator('button[aria-label="Send"]:not([disabled])').click();
-    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: 5_000 });
+    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: scaleTimeout(5_000) });
     await inspToggle.click();
-    await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
     await page.locator('#workbench-inspector [role="tab"]', { hasText: "Changes" }).click();
-    await page.locator('#workbench-inspector button', { hasText: "Expand all" }).waitFor({ state: "visible", timeout: 3_000 });
+    await page.locator('#workbench-inspector button', { hasText: "Expand all" }).waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     for (const vp of [
       { label: "Part A 1440x900", width: 1440, height: 900 },
       { label: "Part A 1024x800", width: 1024, height: 800 },
@@ -1013,7 +1013,7 @@ async function runRealMareW3Suite() {
       await page.waitForTimeout(100);
       if (await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"))) {
         await inspToggle.click();
-        await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+        await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
       }
       await assertToastNoOverlap(`${vp.label} with inspector Changes open`, true);
     }
@@ -1095,11 +1095,11 @@ async function runRealMareW3Suite() {
     await page.waitForTimeout(100);
     if (!(await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed")))) {
       await page.locator("#workbench-inspector .inspector-close-btn").click();
-      await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+      await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
     }
     if (await page.evaluate(() => document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"))) {
       await page.getByRole("button", { name: "Toggle sessions sidebar" }).click();
-      await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+      await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
     }
     const burst6Texts = await page.evaluate(() =>
       Array.from(document.querySelectorAll(".toast-item .toast-text")).map((el) => el.textContent?.trim()),
@@ -1133,7 +1133,7 @@ async function runRealMareW3Suite() {
 
     await textarea.fill("/w3-burst8");
     await page.locator('button[aria-label="Send"]:not([disabled])').click();
-    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: 5_000 });
+    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: scaleTimeout(5_000) });
     const revealed8: string[] = [];
     for (let i = 0; i < 3; i++) {
       await page.locator(".toast-item .toast-dismiss").first().click();
@@ -1153,27 +1153,27 @@ async function runRealMareW3Suite() {
     // #72: With fresh toasts + inspector open, verify Ctrl+F search bar and #/settings clear .toast-stack
     await textarea.fill("/w3-burst6");
     await page.locator('button[aria-label="Send"]:not([disabled])').click();
-    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: 5_000 });
+    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: scaleTimeout(5_000) });
     if (await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"))) {
       await inspToggle.click();
-      await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+      await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
     }
     await textarea.focus();
     await page.keyboard.press("Control+f");
-    await searchInput.waitFor({ state: "visible", timeout: 3_000 });
+    await searchInput.waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     await searchInput.fill("src/existing.ts");
-    await page.locator('button[aria-label="Next match"]:not([disabled])').waitFor({ state: "visible", timeout: 3_000 });
+    await page.locator('button[aria-label="Next match"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     await assertToastNoOverlap("Part A 1440x900 with Ctrl+F search + inspector", true, true);
     await searchInput.press("Escape");
-    await page.locator(".timeline-search-bar").waitFor({ state: "hidden", timeout: 3_000 });
+    await page.locator(".timeline-search-bar").waitFor({ state: "hidden", timeout: scaleTimeout(3_000) });
 
     await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
-    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await assertToastNoOverlap("Part A 1440x900 #/settings with inspector", true, false);
     await page.locator('button[aria-label="Back to thread"]').click();
-    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.locator("#workbench-inspector .inspector-close-btn").click();
-    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
     await clearAllToasts();
 
     await textarea.fill("/theme nonexistent_xyz");
@@ -1181,7 +1181,7 @@ async function runRealMareW3Suite() {
     await page.waitForFunction(
       () => document.querySelectorAll(".toast-item.error").length >= 1,
       null,
-      { timeout: 5_000 },
+      { timeout: scaleTimeout(5_000) },
     );
     await page.waitForTimeout(150);
     const themeErrToasts = await page.evaluate(() =>
@@ -1199,7 +1199,7 @@ async function runRealMareW3Suite() {
 
     // #74 & #86: Comprehensive WCAG 2.1 AA contrast audit across Studio Dark, Studio Light, TUI Dark, and TUI Light
     const toggleAppBtn = page.locator('button[title="Toggle appearance"]');
-    await toggleAppBtn.waitFor({ state: "visible", timeout: 5_000 });
+    await toggleAppBtn.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
 
     const auditAllViewsInTheme = async (themeLabel: string) => {
       // Workbench (with Inspector Runtime open if todo plugin present so .panel-pill-info is scanned)
@@ -1214,61 +1214,61 @@ async function runRealMareW3Suite() {
         await page.waitForFunction(
           () => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"),
           null,
-          { timeout: 3_000 },
+          { timeout: scaleTimeout(3_000) },
         );
       }
 
       // Command Palette
       await page.keyboard.press("Control+k");
-      await page.locator('[data-component="command-palette"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('[data-component="command-palette"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
       await scanWcagContrast(page, `${themeLabel} / Command Palette`);
       await page.keyboard.press("Escape");
-      await page.locator('[data-component="command-palette"]').waitFor({ state: "hidden", timeout: 5_000 });
+      await page.locator('[data-component="command-palette"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
       // Model Picker
       await page.locator('button[title="Select model and reasoning effort"]').click();
-      await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
       await scanWcagContrast(page, `${themeLabel} / Model Picker`);
       await page.keyboard.press("Escape");
-      await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: 5_000 });
+      await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
       // Plugins & Settings
       await page.locator("#sessions-sidebar button", { hasText: "Plugins" }).click();
-      await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
       await scanWcagContrast(page, `${themeLabel} / Plugins`);
 
       await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
-      await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
       await scanWcagContrast(page, `${themeLabel} / Settings`);
 
       await page.locator('button[aria-label="Back to thread"]').click();
-      await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator("#main-timeline").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     };
 
     const switchShellThemeViaPalette = async (target: "TUI" | "Studio") => {
       await page.keyboard.press("Control+k");
       const pal = page.locator('[data-component="command-palette"] input');
-      await pal.waitFor({ state: "visible", timeout: 5_000 });
+      await pal.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
       await pal.fill(`Switch web shell to ${target} theme`);
       await page.waitForTimeout(80);
       await pal.press("Enter");
       await page.waitForFunction(
         (expected) => document.documentElement.dataset.mareShellTheme === expected,
         target.toLowerCase(),
-        { timeout: 3_000 },
+        { timeout: scaleTimeout(3_000) },
       );
     };
 
     // 1. Studio Dark
     if ((await page.evaluate(() => document.documentElement.dataset.mareAppearance)) !== "dark") {
       await toggleAppBtn.click();
-      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: 3_000 });
+      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: scaleTimeout(3_000) });
     }
     await auditAllViewsInTheme("Studio Dark");
 
     // 2. Studio Light + reload persistence (#74)
     await toggleAppBtn.click();
-    await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: scaleTimeout(3_000) });
     await page.reload({ waitUntil: "domcontentloaded" });
     await waitForConnected(page);
     const appLightAfterReload = await page.evaluate(() => document.documentElement.dataset.mareAppearance);
@@ -1279,14 +1279,14 @@ async function runRealMareW3Suite() {
     await switchShellThemeViaPalette("TUI");
     if ((await page.evaluate(() => document.documentElement.dataset.mareAppearance)) !== "dark") {
       await toggleAppBtn.click();
-      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: 3_000 });
+      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: scaleTimeout(3_000) });
     }
     await auditAllViewsInTheme("TUI Dark");
 
     // 4. TUI Light
     if ((await page.evaluate(() => document.documentElement.dataset.mareAppearance)) !== "light") {
       await toggleAppBtn.click();
-      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: 3_000 });
+      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: scaleTimeout(3_000) });
     }
     await auditAllViewsInTheme("TUI Light");
 
@@ -1311,15 +1311,15 @@ async function runRealMareW3Suite() {
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole("button", { name: "Toggle sessions sidebar" }).click().catch(() => {});
-    await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: 3_000 }).catch(async () => {
+    await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) }).catch(async () => {
       await page.keyboard.press("Control+b");
     });
 
     // #78 & #79: Sidebar filter Escape, No matching sessions, New thread clears filter, non-overlapping actions
     const sbFilter = page.locator('input[aria-label="Search sessions"]');
-    await sbFilter.waitFor({ state: "visible", timeout: 5_000 });
+    await sbFilter.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await sbFilter.fill("nomatch-xyz");
-    await page.waitForFunction(() => document.body.innerText.includes("No matching sessions"), null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.body.innerText.includes("No matching sessions"), null, { timeout: scaleTimeout(3_000) });
     await sbFilter.press("Escape");
     assert((await sbFilter.inputValue()) === "", "#78: Escape must clear sidebar filter");
 
@@ -1328,7 +1328,7 @@ async function runRealMareW3Suite() {
     await page.waitForFunction(
       () => (document.querySelector('input[aria-label="Search sessions"]') as HTMLInputElement)?.value === "",
       null,
-      { timeout: 3_000 },
+      { timeout: scaleTimeout(3_000) },
     );
 
     const sidebarOverlap = await page.evaluate(() => {
@@ -1372,7 +1372,7 @@ async function runRealMareW3Suite() {
     });
     assert(!hoverOverlap1024, "#79: hovered session-item-actions overlapped title/time/diff at 1024px");
     await page.keyboard.press("Control+f");
-    await page.locator(".timeline-search-bar").waitFor({ state: "visible", timeout: 3_000 });
+    await page.locator(".timeline-search-bar").waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     const searchBarH = await page.evaluate(
       () => Math.round(document.querySelector(".timeline-search-bar")?.getBoundingClientRect().height ?? 0),
     );
@@ -1385,7 +1385,7 @@ async function runRealMareW3Suite() {
     await textarea.fill("/help");
     await textarea.press("Enter");
     const ovBody = page.locator(".overlay-body");
-    await ovBody.waitFor({ state: "visible", timeout: 5_000 });
+    await ovBody.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.waitForTimeout(100);
     const ovBefore = await page.evaluate(() => {
       const b = document.querySelector(".overlay-body") as HTMLElement;
@@ -1397,23 +1397,23 @@ async function runRealMareW3Suite() {
     const ovAfter = await page.evaluate(() => (document.querySelector(".overlay-body") as HTMLElement).scrollTop);
     assert(ovAfter > ovBefore.scrollTop, `#89: PageDown should scroll overlay-body (${ovBefore.scrollTop} -> ${ovAfter})`);
     await page.keyboard.press("Escape");
-    await ovBody.waitFor({ state: "hidden", timeout: 5_000 });
+    await ovBody.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     await page.setViewportSize({ width: 1440, height: 900 });
 
     // #89 item 9: Permission picker -> full-access -> single dialog count (never 2!)
     await page.locator('button[title="Switch permission preset"]').click();
     await page.locator('.dialog-content button', { hasText: "full-access" }).click();
-    await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const stackedDialogs = await page.evaluate(() => document.querySelectorAll('[role="dialog"]').length);
     assert(stackedDialogs === 1, `#89: expected exactly 1 dialog during full-access confirm, got ${stackedDialogs}`);
     await page.locator('[role="dialog"] button', { hasText: "No" }).click();
-    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // #100: Searchable ui.select 0-match empty state
     await textarea.fill("/w3-select");
     await page.locator('button[aria-label="Send"]:not([disabled])').click();
     try {
-      await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.locator('[role="dialog"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     } catch {
       const selDiag = await page.evaluate(() => ({
         val: (document.querySelector("textarea#composer-input") as HTMLTextAreaElement)?.value,
@@ -1429,10 +1429,10 @@ async function runRealMareW3Suite() {
       throw new Error(`#100: expected Filter options input in dialog: ${dlgDiag}`);
     }
     await selFilter.fill("nomatch-option");
-    await page.locator(".select-empty-state").waitFor({ state: "visible", timeout: 3_000 });
+    await page.locator(".select-empty-state").waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
-    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // #94: Live /compact, /exit, bare /mermaid, /archive
     await textarea.fill("/exit");
@@ -1440,7 +1440,7 @@ async function runRealMareW3Suite() {
     await page.waitForFunction(
       () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.toLowerCase().includes("browser tab")),
       null,
-      { timeout: 5_000 },
+      { timeout: scaleTimeout(5_000) },
     );
 
     await textarea.fill("/mermaid");
@@ -1451,7 +1451,7 @@ async function runRealMareW3Suite() {
           t.textContent?.includes("Usage: /mermaid [view|on|off|toggle|prefs|copy"),
         ),
       null,
-      { timeout: 5_000 },
+      { timeout: scaleTimeout(5_000) },
     );
 
     // Run on session 1 with turns -> /compact and /archive
@@ -1460,7 +1460,7 @@ async function runRealMareW3Suite() {
     await page.waitForFunction(
       () => document.body.innerText.includes("Updated nested module"),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     await clearAllToasts();
     await textarea.fill("/compact");
@@ -1471,7 +1471,7 @@ async function runRealMareW3Suite() {
         document.body.innerText.includes("Nothing to compact") ||
         Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.toLowerCase().includes("compact")),
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     await page.waitForTimeout(250);
     const compactToasts = await page.evaluate(() =>
@@ -1489,7 +1489,7 @@ async function runRealMareW3Suite() {
     await page.waitForFunction(
       () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.includes("Archived")),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     const archiveToast = await page.evaluate(
       () => Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent ?? "").find((t) => t.includes("Archived")) ?? "",
@@ -1498,9 +1498,9 @@ async function runRealMareW3Suite() {
 
     // #75 & #76: URL hash routing & unsaved Settings dialog
     await page.locator("#sessions-sidebar button", { hasText: "Plugins" }).click();
-    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
-    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     assert(page.url().includes("#/settings"), `#75: expected #/settings URL, got ${page.url()}`);
 
     const settingsFilter = page.locator('input[aria-label="Filter settings"]');
@@ -1512,16 +1512,16 @@ async function runRealMareW3Suite() {
 
     // #76: Editing a Settings input, pressing Escape, and clicking "Keep editing" restores focus to that exact <input> in Chromium
     const editedOptInput = page.locator('[data-component="settings-view"] input[aria-label^="Option "]:not([type="checkbox"])').first();
-    await editedOptInput.waitFor({ state: "visible", timeout: 5_000 });
+    await editedOptInput.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const editedOptLabel = await editedOptInput.getAttribute("aria-label");
     const origOptVal = await editedOptInput.inputValue();
     await editedOptInput.focus();
     await editedOptInput.fill(origOptVal === "42" ? "43" : "42");
     await editedOptInput.press("Escape");
     const unsavedDlg = page.locator('[data-component="unsaved-settings-dialog"]');
-    await unsavedDlg.waitFor({ state: "visible", timeout: 3_000 });
+    await unsavedDlg.waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     await unsavedDlg.getByRole("button", { name: "Keep editing" }).click();
-    await unsavedDlg.waitFor({ state: "hidden", timeout: 3_000 });
+    await unsavedDlg.waitFor({ state: "hidden", timeout: scaleTimeout(3_000) });
     await page.waitForTimeout(50);
     const activeAfterKeep = await page.evaluate(() => ({
       tag: document.activeElement?.tagName,
@@ -1532,30 +1532,30 @@ async function runRealMareW3Suite() {
       `#76: Keep editing must restore focus to ${editedOptLabel}, got ${JSON.stringify(activeAfterKeep)}`,
     );
     await page.keyboard.press("Escape");
-    await unsavedDlg.waitFor({ state: "visible", timeout: 3_000 });
+    await unsavedDlg.waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     await unsavedDlg.getByRole("button", { name: "Discard changes" }).click();
-    await unsavedDlg.waitFor({ state: "hidden", timeout: 3_000 });
-    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
+    await unsavedDlg.waitFor({ state: "hidden", timeout: scaleTimeout(3_000) });
+    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
 
     // Browser Back pops #/settings -> #/plugins, then reload preserves #/plugins
     await page.locator("#sessions-sidebar button", { hasText: "Plugins" }).click();
-    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
-    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.goBack();
-    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.reload({ waitUntil: "domcontentloaded" });
     await waitForConnected(page);
-    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.locator('button[aria-label="Back to thread"]').click();
-    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
 
     // #100 & #79 mobile 390x844: attachment remove target >= 44px, zero horizontal overflow, and toast clears header/composer
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(100);
     await textarea.fill("/exit");
     await page.locator('button[aria-label="Send"]:not([disabled])').click();
-    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length >= 1, null, { timeout: 5_000 });
+    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length >= 1, null, { timeout: scaleTimeout(5_000) });
     await assertToastNoOverlap("Part A 390x844 mobile", false);
     await clearAllToasts();
     await page.setInputFiles('input[type="file"].sr-only', join(harness.wsDir, "attach-note.txt"));
@@ -1655,7 +1655,6 @@ async function runMockedW3Suite() {
                 "theme.get",
                 "webserver.list_panels",
                 "webserver.list_assets",
-                "webserver.open_panel",
               ],
               callbacks: { callbacks: true, ui: true, approvals: true },
             },
@@ -1796,20 +1795,6 @@ async function runMockedW3Suite() {
               },
             ],
           });
-        } else if (msg.method === "webserver.open_panel") {
-          reply({
-            instance_id: "inst-w3",
-            entry_url: "/panels/ci-fixture.html",
-            dist_digest: `sha256:${"1".repeat(64)}`,
-            panel: {
-              plugin: "ci-fixture-panel",
-              panel_id: "overview",
-              entry_url: "/panels/ci-fixture.html",
-              asset_epoch: "ep1",
-            },
-            mount_generation: "ep1",
-            methods: [],
-          });
         } else if (msg.method === "commands.run" && String(msg.params?.line ?? "").trim() === "/retry") {
           ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "model/changed", session_id: "w3-mock", data: { ref: "no-effort/fast" } } }));
           ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "model/changed", session_id: "w3-mock", data: { ref: "no-effort/fast" } } }));
@@ -1841,7 +1826,7 @@ async function runMockedW3Suite() {
     await page.locator('[data-panel-launcher="ci-fixture-panel:overview"]').click();
     const iframeLoc = page.locator('.inspector-panel-slot iframe');
     try {
-      await iframeLoc.waitFor({ state: "visible", timeout: 5_000 });
+      await iframeLoc.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     } catch {
       const slotDiag = await page.evaluate(() => ({
         slotHtml: document.querySelector(".inspector-panel-slot")?.innerHTML ?? "MISSING_SLOT",
@@ -1882,24 +1867,24 @@ async function runMockedW3Suite() {
 
     // #89 item 8: Subagent Steer closes when subagent finishes
     await page.locator('[data-component="subagent-run-card"] button', { hasText: "Steer" }).click();
-    await page.locator('form.subagent-steer-form input').waitFor({ state: "visible", timeout: 3_000 });
+    await page.locator('form.subagent-steer-form input').waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     mockSubagentStatus = "completed";
     ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "subagent/completed", session_id: "w3-mock", data: { subagent_id: "sa-mock-1", status: "completed" } } }));
-    await page.locator('form.subagent-steer-form').waitFor({ state: "hidden", timeout: 3_000 });
+    await page.locator('form.subagent-steer-form').waitFor({ state: "hidden", timeout: scaleTimeout(3_000) });
 
     // #82: Alt+. when model has no efforts displays helpful toast
     await page.keyboard.press("Alt+.");
     await page.waitForFunction(
       () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.includes("does not support reasoning effort")),
       null,
-      { timeout: 3_000 },
+      { timeout: scaleTimeout(3_000) },
     );
 
     // #72 & #88: Toast deduplication + overflow badge + non-overlap with inspector controls
     for (let i = 0; i < 3; i++) {
       ws.send(JSON.stringify({ jsonrpc: "2.0", method: "ui.notify", params: { text: "Repeated RPC error", level: "error" } }));
     }
-    await page.waitForFunction(() => document.querySelector(".toast-count-badge")?.textContent?.includes("×3"), null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.querySelector(".toast-count-badge")?.textContent?.includes("×3"), null, { timeout: scaleTimeout(3_000) });
     const toastOverlap = await page.evaluate(() => {
       const toastEls = [
         document.querySelector(".toast-stack"),
@@ -1931,7 +1916,7 @@ async function runMockedW3Suite() {
     // #94: compact/started -> compact/completed surfaces compaction banner & toast
     ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "compact/started", session_id: "w3-mock", data: { compact_id: "c1" } } }));
     ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "compact/completed", session_id: "w3-mock", data: { compact_id: "c1", status: "completed", tokens_before: 8000, tokens_after: 2000, summary: "Done" } } }));
-    await page.waitForFunction(() => document.body.innerText.includes("Compacted conversation"), null, { timeout: 5_000 });
+    await page.waitForFunction(() => document.body.innerText.includes("Compacted conversation"), null, { timeout: scaleTimeout(5_000) });
 
     // #89 items 6 & 7: ApprovalCard avoids duplicate cwd + clarifies Allow session
     ws.send(JSON.stringify({
@@ -1940,7 +1925,7 @@ async function runMockedW3Suite() {
       method: "approval.request",
       params: { session_id: "w3-mock", kind: "tool", tool: "bash", cwd: "/repo", command: "ls", proposed_amendment: { argv: ["ls"], cwd: "/repo" } },
     }));
-    await page.locator('[data-component="approval-card"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="approval-card"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const apText = await page.locator('[data-component="approval-card"]').innerText();
     assert((apText.match(/cwd:\s*\/repo/g) ?? []).length === 1, `#89: duplicated cwd in ApprovalCard: ${apText}`);
     assert(apText.includes("Allow matching requests in this session only"), `#89: unclear Allow session copy: ${apText}`);
@@ -1948,7 +1933,7 @@ async function runMockedW3Suite() {
     // #100.2: Rich mermaid tool renders inside [data-rich-tool="mermaid"] .mermaid-card with scrollWidth <= clientWidth at 390px
     await page.locator('#workbench-inspector .inspector-close-btn').click();
     await page.locator('[data-component="tool-card"] .collapsible-trigger', { hasText: "Mermaid diagram" }).click();
-    await page.locator('[data-rich-tool="mermaid"] .mermaid-card .mermaid-svg-stage svg').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-rich-tool="mermaid"] .mermaid-card .mermaid-svg-stage svg').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(100);
     const richMermaid390 = await page.evaluate(() => {
@@ -1970,16 +1955,16 @@ async function runMockedW3Suite() {
     await page.waitForTimeout(100);
     if (await page.evaluate(() => document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"))) {
       await page.getByRole("button", { name: "Toggle sessions sidebar" }).click();
-      await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+      await page.waitForFunction(() => !document.querySelector("#sessions-sidebar")?.classList.contains("collapsed"), null, { timeout: scaleTimeout(3_000) });
     }
 
     // #91: SettingsView keeps sensitive && !redacted editable
     await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
-    await page.locator('input[aria-label="Option proxy.secret"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('input[aria-label="Option proxy.secret"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
 
     // #81: Disconnect with protocol 3.2 renders 3.1+ mare web url guidance
     ws.close();
-    await page.locator(".auth-banner").first().waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator(".auth-banner").first().waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const authText = await page.locator(".auth-banner").first().innerText();
     assert(authText.includes("mare web url") && !authText.includes("on 3.1+"), `#81: 3.2 treated as legacy instead of 3.1+: ${authText}`);
 
@@ -2080,13 +2065,13 @@ async function runSearchScrollRegressionSuite() {
       const page = await ctx.newPage();
       await page.goto(`http://127.0.0.1:${server.port}/ui/?rpc=ws://127.0.0.1:${server.port}/rpc`, { waitUntil: "domcontentloaded" });
       await waitForConnected(page);
-      await page.waitForFunction(() => document.body.innerText.includes("turn2BottomNeedle"), null, { timeout: 5_000 });
+      await page.waitForFunction(() => document.body.innerText.includes("turn2BottomNeedle"), null, { timeout: scaleTimeout(5_000) });
       await page.waitForTimeout(150);
 
       await page.locator("textarea#composer-input").focus();
       await page.keyboard.press("Control+f");
       const searchInput = page.locator('input[aria-label="Search transcript"]');
-      await searchInput.waitFor({ state: "visible", timeout: 3_000 });
+      await searchInput.waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
       await searchInput.fill("turn1TopNeedle");
       await page.waitForTimeout(450);
 
@@ -2120,7 +2105,7 @@ async function runSearchScrollRegressionSuite() {
     const pageLong = await ctxLong.newPage();
     await pageLong.goto(`http://127.0.0.1:${server.port}/ui/?rpc=ws://127.0.0.1:${server.port}/rpc`, { waitUntil: "domcontentloaded" });
     await waitForConnected(pageLong);
-    await pageLong.waitForFunction(() => document.body.innerText.includes("Follow-up prompt 10"), null, { timeout: 5_000 });
+    await pageLong.waitForFunction(() => document.body.innerText.includes("Follow-up prompt 10"), null, { timeout: scaleTimeout(5_000) });
     await pageLong.waitForTimeout(150);
 
     await pageLong.locator("textarea#composer-input").focus();

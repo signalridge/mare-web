@@ -1,5 +1,5 @@
 import { chromium } from "playwright";
-import { startMareWebHarness } from "./mare-harness";
+import { scaleTimeout, startMareWebHarness } from "./mare-harness";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) {
@@ -192,20 +192,21 @@ async function openConnectedApp(
   await page.waitForFunction(
     () =>
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
-      "connected",
+        "connected" &&
+      document.querySelector('[data-component="readonly-banner"]') === null,
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
 }
 
 async function switchToAutoPreset(page: import("playwright").Page) {
   await page.getByTitle("Switch permission preset").click();
-  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   await page.locator(".dialog-content button", { hasText: "AUTO · auto" }).click();
   await page.waitForFunction(
     () => document.querySelector('[data-component="statusbar"]')?.textContent?.includes("AUTO"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
 }
 
@@ -225,7 +226,7 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     await permTrigger.click();
     await page.locator(".dialog-content button", { hasText: "full-access" }).click();
     const denyConfirmBtn = page.getByRole("button", { name: "No", exact: true });
-    await denyConfirmBtn.waitFor({ state: "visible", timeout: 5_000 });
+    await denyConfirmBtn.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await denyConfirmBtn.click();
     await page.waitForTimeout(220);
 
@@ -243,7 +244,7 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     // Retry via Escape
     await permTrigger.click();
     await page.locator(".dialog-content button", { hasText: "full-access" }).click();
-    await denyConfirmBtn.waitFor({ state: "visible", timeout: 5_000 });
+    await denyConfirmBtn.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.press("Escape");
     await page.waitForTimeout(220);
 
@@ -260,9 +261,9 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     // Verify Escape still closes Command Palette cleanly afterward
     await page.getByRole("button", { name: "Open command palette" }).click();
     const paletteInput = page.locator('[data-component="command-palette"] input');
-    await paletteInput.waitFor({ state: "visible", timeout: 5_000 });
+    await paletteInput.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.press("Escape");
-    await paletteInput.waitFor({ state: "hidden", timeout: 5_000 });
+    await paletteInput.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // ------------------------------------------------------------------
     // #47, #68, #65, #49: Focus & layering, bidi ApprovalCard, diff height/reason box, 390px sidebar nav
@@ -276,7 +277,7 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     await textarea.type("draft ");
 
     const approvalCard = page.locator('[data-component="approval-card"]');
-    await approvalCard.waitFor({ state: "visible", timeout: 10_000 });
+    await approvalCard.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
 
     // #47a: ApprovalCard must NOT steal focus from composer
     const activeIsComposer = await page.evaluate(() => document.activeElement?.classList.contains("composer-textarea") === true);
@@ -287,7 +288,7 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
 
     // #47b: Command Palette stacks ABOVE ApprovalCard and captures keyboard focus + Enter
     await page.getByRole("button", { name: "Open command palette" }).click();
-    await paletteInput.waitFor({ state: "visible", timeout: 5_000 });
+    await paletteInput.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const paletteFocusAndLayer = await page.evaluate(() => {
       const input = document.querySelector('[data-component="command-palette"] input') as HTMLElement | null;
       const dialog = document.querySelector('[data-component="command-palette"]') as HTMLElement | null;
@@ -308,16 +309,18 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     );
     await paletteInput.fill("help");
     await paletteInput.press("Enter");
-    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     assert(await approvalCard.isVisible(), "#47: Pressing Enter in Command Palette must NOT approve/dismiss ApprovalCard");
     await page.locator('[data-component="overlay-surface"] button[aria-label="Close overlay"]').click();
-    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // #68 + Review #8: Bidi isolation, control stripping, and DiffView header target path in ApprovalCard
     const approvalBidi = await page.evaluate(() => {
       const card = document.querySelector('[data-component="approval-card"]');
       const text = card?.textContent ?? "";
-      const diffHeader = card?.querySelector(".diff-header bdi")?.textContent ?? "";
+      const diffHeader = Array.from(card?.querySelectorAll(".diff-header bdi") ?? [])
+        .map((el) => el.textContent ?? "")
+        .join("");
       const bdis = Array.from(card?.querySelectorAll("bdi") ?? []).map((el) => ({
         text: el.textContent ?? "",
         bidi: getComputedStyle(el).unicodeBidi,
@@ -340,7 +343,7 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     await permTrigger.click();
     await page.locator(".dialog-content button", { hasText: "full-access" }).click();
     const confirmYes = page.getByRole("button", { name: "Yes", exact: true });
-    await confirmYes.waitFor({ state: "visible", timeout: 5_000 });
+    await confirmYes.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const confirmLayerCheck = await page.evaluate(() => {
       const dlg = document.querySelector(".dialog-content") as HTMLElement | null;
       const yesBtn = Array.from(dlg?.querySelectorAll("button") ?? []).find((b) => b.textContent?.trim() === "Yes") as HTMLElement | undefined;
@@ -427,7 +430,7 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     // #49: At 390x844, open mobile sidebar drawer while approval pending -> Plugins / MCP Servers / Settings clickable
     console.log("[e2e:w1] Testing #49 (390px mobile sidebar nav above pending approval)...");
     await page.locator('button[aria-controls="sessions-sidebar"]').click();
-    await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.waitForTimeout(120);
 
     const navChecks = await page.evaluate(() => {
@@ -467,23 +470,23 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     );
     assert(!activeInsideApproval, "Review #2: Tab inside mobile sidebar drawer must not enter inert behind-drawer approval card");
     await page.keyboard.press("Escape");
-    await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     assert(await approvalCard.isVisible(), "Review #2: Escape closing mobile drawer must NOT deny pending approval");
 
     // Re-open drawer, enter Settings -> Review #9 .with-elevated-approval bottom clearance
     await page.locator('button[aria-controls="sessions-sidebar"]').click();
-    await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
-    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const hasElevatedMgmtPad = await page.evaluate(() =>
       Boolean(document.querySelector(".mgmt-scroll-wrap")?.classList.contains("with-elevated-approval")),
     );
     assert(hasElevatedMgmtPad, "Review #9: Expected .mgmt-scroll-wrap to have .with-elevated-approval while elevated approval is visible");
     await page.getByRole("button", { name: "Back to thread" }).click();
-    await page.locator('[data-component="settings-view"]').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('[data-component="settings-view"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     if (await page.locator('[data-component="sidebar-backdrop"]').isVisible().catch(() => false)) {
       await page.locator('[data-component="sidebar-backdrop"]').click({ position: { x: 350, y: 400 } });
-      await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: 5_000 });
+      await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(100);
@@ -499,12 +502,12 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
         document.body.innerText.includes("Wrote bidi script cleanly.") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
 
     // #68 post-completion: check ToolCard header, .file-path-chip, .turn-file-chip, and InspectorPane .change-path
     await page.locator('[data-component="tool-card"] button.collapsible-trigger').first().click();
-    await page.locator(".file-card .file-path-chip").waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator(".file-card .file-path-chip").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const postWriteBidi = await page.evaluate(() => {
       const toolCard = document.querySelector('[data-component="tool-card"]');
       const titleBdi = toolCard?.querySelector(".collapsible-title bdi");
@@ -547,7 +550,7 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
     await textarea.click();
     await textarea.type("@rep");
     const mentionPopup = page.locator('[data-component="mention-popup"]');
-    await mentionPopup.waitFor({ state: "visible", timeout: 8_000 });
+    await mentionPopup.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
     const mentionCheck = await page.evaluate(() => {
       const pop = document.querySelector('[data-component="mention-popup"]');
       const bdi = pop?.querySelector(".slash-name bdi");
@@ -570,14 +573,14 @@ async function verifyHarnessA(browser: import("playwright").Browser, pageErrors:
         document.body.innerText.includes("Listed notes cleanly.") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     const bashCard = page.locator('[data-component="tool-card"]').nth(1);
     const bashTrigger = bashCard.locator("button.collapsible-trigger");
     if ((await bashTrigger.getAttribute("aria-expanded")) !== "true") {
       await bashTrigger.click();
     }
-    await bashCard.locator(".rich-terminal-out").waitFor({ state: "visible", timeout: 5_000 });
+    await bashCard.locator(".rich-terminal-out").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const termBidi = await bashCard.evaluate((el) => {
       const pre = el.querySelector(".rich-terminal-out");
       const bdi = pre?.querySelector("bdi");
@@ -634,7 +637,7 @@ async function verifyHarnessB(browser: import("playwright").Browser, pageErrors:
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false" &&
         Array.from(document.querySelectorAll(".md-root")).some((el) => (el.textContent?.length ?? 0) > 100_000),
       null,
-      { timeout: 20_000 },
+      { timeout: scaleTimeout(20_000) },
     );
 
     await cdp.send("HeapProfiler.collectGarbage");
@@ -651,7 +654,7 @@ async function verifyHarnessB(browser: import("playwright").Browser, pageErrors:
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") === "connected" &&
         Array.from(document.querySelectorAll(".md-root")).some((el) => (el.textContent?.length ?? 0) > 100_000),
       null,
-      { timeout: 15_000 },
+      { timeout: scaleTimeout(15_000) },
     );
     await cdp.send("HeapProfiler.collectGarbage");
     const heapAfterReload = (await cdp.send("Runtime.getHeapUsage")) as { usedSize: number; totalSize: number };
@@ -686,7 +689,7 @@ async function verifyHarnessC(browser: import("playwright").Browser, pageErrors:
         document.body.innerText.includes("Deep level 25") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
 
     const mdBidiCheck = await page.evaluate(() => {
@@ -725,7 +728,7 @@ async function verifyHarnessC(browser: import("playwright").Browser, pageErrors:
     assert(mdBidiCheck.ulDepth >= 25, `#96: Expected >= 25 nested ul lists, got ${mdBidiCheck.ulDepth}`);
 
     // Review #3: Nested list Mermaid diagram renders SVG after streaming finishes (streaming: true -> false)
-    await page.locator(".md-root li svg").first().waitFor({ state: "visible", timeout: 10_000 });
+    await page.locator(".md-root li svg").first().waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(100);
@@ -761,7 +764,7 @@ async function verifyHarnessC(browser: import("playwright").Browser, pageErrors:
           document.body.innerText.includes("All 4 2000-line tools finished.") &&
           document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
         null,
-        { timeout: 15_000 },
+        { timeout: scaleTimeout(15_000) },
       );
     } catch (err) {
       const diag = await page.evaluate(() => ({
@@ -847,7 +850,7 @@ async function verifyHarnessD(browser: import("playwright").Browser, pageErrors:
         document.body.innerText.includes("Massive output completed.") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
       null,
-      { timeout: 15_000 },
+      { timeout: scaleTimeout(15_000) },
     );
 
     wsFrames.length = 0;
@@ -859,7 +862,7 @@ async function verifyHarnessD(browser: import("playwright").Browser, pageErrors:
         (document.body.innerText.includes("Massive output completed.") ||
           document.body.innerText.includes("Run huge seq 1 150000")),
       null,
-      { timeout: 15_000 },
+      { timeout: scaleTimeout(15_000) },
     );
     await page.waitForTimeout(250);
 

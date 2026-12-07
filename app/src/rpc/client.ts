@@ -607,7 +607,7 @@ export class MareRpcClient {
         opened = true;
         try {
           const init = await this.call<InitializeResult>("initialize", {
-            protocol_version: "3.0",
+            protocol_version: "3.2",
             client: this.clientInfo,
             capabilities: this.capabilities,
           });
@@ -702,7 +702,7 @@ export class MareRpcClient {
 
     // Notification (no id)
     if (msg.method && (msg.id === undefined || msg.id === null)) {
-      if (msg.method === "$/cancelRequest" || msg.method === "$/cancel_request") {
+      if (msg.method === "$/cancel_request") {
         const targetId = (msg.params as { id?: RequestId } | undefined)?.id;
         if (targetId !== undefined) {
           const key = String(targetId);
