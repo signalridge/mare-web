@@ -8567,7 +8567,23 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
 
     const [earlySid, setEarlySid] = createSignal<string | undefined>(undefined);
     const savedDraftsBySid = new Map<string, { text: string; attachments: any[]; history: string[] }>([
-      ["s-with-draft", { text: "OLD SAVED ", attachments: [], history: ["old-cmd"] }],
+      [
+        "s-with-draft",
+        {
+          text: "OLD SAVED   \n  ",
+          attachments: [
+            {
+              id: "saved-dup-1",
+              kind: "file",
+              name: "dup.txt",
+              mime: "text/plain",
+              size: 9,
+              textContent: "old-bytes",
+            },
+          ],
+          history: ["old-cmd"],
+        },
+      ],
     ]);
     const earlyCompRoot = mount(() => (
       <Composer
@@ -8586,11 +8602,26 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     const earlyTa = earlyCompRoot.querySelector("textarea#composer-input") as HTMLTextAreaElement;
     earlyTa.value = "EARLY";
     earlyTa.dispatchEvent(new Event("input", { bubbles: true }));
-    await Bun.sleep(10);
+    const earlyFileInput = earlyCompRoot.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(earlyFileInput, "files", {
+      value: [
+        new File(["new-bytes"], "dup.txt", { type: "text/plain" }),
+        new File(["fresh-file-body"], "extra.txt", { type: "text/plain" }),
+      ],
+      configurable: true,
+    });
+    earlyFileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(25);
     setEarlySid("s-with-draft");
     await Bun.sleep(15);
-    expect(earlyTa.value).toBe("OLD SAVED EARLY");
-    expect(savedDraftsBySid.get("s-with-draft")?.text).toBe("OLD SAVED EARLY");
+    expect(earlyTa.value).toBe("OLD SAVED\n\nEARLY");
+    const mergedDraft = savedDraftsBySid.get("s-with-draft");
+    expect(mergedDraft?.text).toBe("OLD SAVED\n\nEARLY");
+    expect(mergedDraft?.attachments.map((a) => `${a.name}:${a.mime}:${a.size}`)).toEqual([
+      "dup.txt:text/plain:9",
+      "extra.txt:text/plain:15",
+    ]);
+    expect(mergedDraft?.attachments[0]?.id).toBe("saved-dup-1");
 
     // #100: ui.select empty filter state
     const [selDlg, setSelDlg] = createSignal<any>({
@@ -9613,6 +9644,68 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       }
     } finally {
       (globalThis as any).ResizeObserver = OrigRO;
+    }
+  });
+
+  test("#67: changing search keyword automatically scrolls current match into view", async () => {
+    const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+    const OrigRO = globalThis.ResizeObserver;
+    const OrigScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrolledCalls: Array<{ text: string | null; opts: unknown }> = [];
+    (globalThis as any).ResizeObserver = class MockResizeObserver {
+      private rec: { cb: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: new Set() };
+        observers.push(this.rec);
+      }
+      observe(el: Element) {
+        this.rec.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.rec.targets.delete(el);
+      }
+      disconnect() {}
+    };
+    HTMLElement.prototype.scrollIntoView = function (opts?: boolean | ScrollIntoViewOptions) {
+      scrolledCalls.push({ text: this.textContent, opts });
+    };
+
+    try {
+      const entries: TimelineEntry[] = [
+        { kind: "user", id: "u-scroll-1", text: "First keyword alphaNeedle here", images: [] },
+        { kind: "user", id: "u-scroll-2", text: "Second keyword betaNeedle further down", images: [] },
+      ];
+      const root = mount(() => (
+        <Timeline searchOpen={true} workspaceCwd="/repo" entries={entries} />
+      ));
+      const scrollEl = root.querySelector(".timeline-scroll") as HTMLElement;
+      Object.defineProperty(scrollEl, "clientWidth", { value: 800, configurable: true });
+      Object.defineProperty(scrollEl, "clientHeight", { value: 600, configurable: true });
+      for (const obs of observers) {
+        if (obs.targets.has(scrollEl)) {
+          obs.cb([{ target: scrollEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+      await Bun.sleep(20);
+
+      const searchInput = root.querySelector('input[aria-label="Search transcript"]') as HTMLInputElement;
+      searchInput.value = "alphaNeedle";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(25);
+      expect(scrolledCalls.some((c) => c.text === "alphaNeedle")).toBe(true);
+      const alphaCall = scrolledCalls.find((c) => c.text === "alphaNeedle");
+      expect(alphaCall?.opts).toEqual({ block: "center", inline: "nearest" });
+
+      scrolledCalls.length = 0;
+      searchInput.value = "betaNeedle";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await Bun.sleep(25);
+      const betaCall = scrolledCalls.find((c) => c.text === "betaNeedle");
+      expect(betaCall).toBeTruthy();
+      expect(betaCall?.opts).toEqual({ block: "center", inline: "nearest" });
+    } finally {
+      (globalThis as any).ResizeObserver = OrigRO;
+      HTMLElement.prototype.scrollIntoView = OrigScrollIntoView;
     }
   });
 });

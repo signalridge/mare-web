@@ -125,6 +125,25 @@ function formatMentionInsertion(path: string): string {
   return isDir ? `@${path}` : `@${path} `;
 }
 
+function attachmentMetaKey(att: Pick<ComposerAttachment, "name" | "mime" | "size">): string {
+  return `${att.name}\0${att.mime}\0${att.size}`;
+}
+
+function mergeDraftAttachments(
+  saved: readonly ComposerAttachment[],
+  preTyped: readonly ComposerAttachment[],
+): ComposerAttachment[] {
+  const seen = new Set<string>();
+  const merged: ComposerAttachment[] = [];
+  for (const att of [...saved, ...preTyped]) {
+    const key = attachmentMetaKey(att);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(att);
+  }
+  return merged;
+}
+
 function isDuplicateAttachment(
   candidate: ComposerAttachment,
   existing: readonly ComposerAttachment[],
@@ -218,11 +237,12 @@ export function Composer(props: ComposerProps) {
       const preTypedText = !prevSessionId ? untrack(text) : "";
       const preTypedAtts = !prevSessionId ? untrack(attachments) : [];
       const hasPreTyped = preTypedText.length > 0 || preTypedAtts.length > 0;
+      const keptSavedText = saved?.text?.trimEnd() ?? "";
       const nextText =
-        saved?.text && preTypedText
-          ? `${saved.text}${preTypedText}`
+        keptSavedText && preTypedText
+          ? `${keptSavedText}\n\n${preTypedText}`
           : preTypedText || saved?.text || "";
-      const nextAtts = [...(saved?.attachments ?? []), ...preTypedAtts];
+      const nextAtts = mergeDraftAttachments(saved?.attachments ?? [], preTypedAtts);
       const nextHist = saved?.history ? [...saved.history] : [];
       if (hasPreTyped) {
         persistSessionDraft(nextSid, {

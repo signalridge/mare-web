@@ -1137,6 +1137,7 @@ export function Timeline(props: {
   const [stickBottom, setStickBottom] = createSignal(true);
   const [searchQuery, setSearchQuery] = createSignal("");
   const [matchCursor, setMatchCursor] = createSignal(0);
+  const [searchJumpSeq, setSearchJumpSeq] = createSignal(0);
 
   const workspaceLabel = createMemo(() => workspaceBasename(props.workspaceCwd));
   const firstCompletedIdx = createMemo(() => firstCompletedTurnIndex(props.entries));
@@ -1204,6 +1205,7 @@ export function Timeline(props: {
     if (hits.length === 0) return;
     const next = (matchCursor() + delta + hits.length) % hits.length;
     setMatchCursor(next);
+    setSearchJumpSeq((s) => s + 1);
     const entryIdx = hits[next]!.entryIdx;
     setStickBottom(false);
     virtualizer.scrollToIndex(entryIdx, { align: "center" });
@@ -1212,6 +1214,7 @@ export function Timeline(props: {
   createEffect(() => {
     const cur = activeMatch();
     const q = activeSearchQuery();
+    void searchJumpSeq();
     if (props.searchOpen && cur && q) {
       setStickBottom(false);
       virtualizer.scrollToIndex(cur.entryIdx, { align: "center" });
@@ -1221,7 +1224,10 @@ export function Timeline(props: {
   createEffect(() => {
     const cur = activeMatch();
     const q = activeSearchQuery();
+    void searchJumpSeq();
     void props.entries;
+    let hasScrolledToTarget = false;
+    let scrollRetryCount = 0;
     const applyCurrentMark = () => {
       if (!scrollRef) return;
       for (const prev of scrollRef.querySelectorAll("mark.search-highlight-current")) {
@@ -1229,7 +1235,13 @@ export function Timeline(props: {
       }
       if (!props.searchOpen || !cur || !q) return;
       const row = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`);
-      if (!row) return;
+      if (!row) {
+        if (scrollRetryCount < 4) {
+          scrollRetryCount += 1;
+          virtualizer.scrollToIndex(cur.entryIdx, { align: "center" });
+        }
+        return;
+      }
       const marks = Array.from(row.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"));
       if (marks.length === 0) return;
       const target = marks[Math.min(cur.occurrenceInEntry, marks.length - 1)] as HTMLElement | undefined;
@@ -1247,7 +1259,10 @@ export function Timeline(props: {
             }
           }
         }
-        target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        if (!hasScrolledToTarget) {
+          target.scrollIntoView?.({ block: "center", inline: "nearest" });
+          hasScrolledToTarget = true;
+        }
       }
     };
     queueMicrotask(applyCurrentMark);
@@ -1295,7 +1310,7 @@ export function Timeline(props: {
 
   createEffect(() => {
     void virtualizer.getTotalSize();
-    if (stickBottom() && scrollRef && props.entries.length > 0) {
+    if (stickBottom() && !activeSearchQuery() && scrollRef && props.entries.length > 0) {
       scrollRef.scrollTop = scrollRef.scrollHeight;
     }
   });
@@ -1331,7 +1346,7 @@ export function Timeline(props: {
       void last.tool.argumentsText.length;
       void last.tool.resultText?.length;
     }
-    if (stickBottom() && scrollRef && len > 0) {
+    if (stickBottom() && !activeSearchQuery() && scrollRef && len > 0) {
       const raf = requestAnimationFrame(() => {
         if (scrollRef) scrollRef.scrollTop = scrollRef.scrollHeight;
       });
