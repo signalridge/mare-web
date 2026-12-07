@@ -85,6 +85,10 @@ function extractWriteDiff(tool: ToolCallView): DiffViewProps | null {
   if (stored) return stored;
   const content = tool.arguments?.content;
   if (typeof content === "string") {
+    const details = parseToolDetailsRecord(tool);
+    if (details?.replaced === true && details?.diff === "") {
+      return { oldText: content, newText: content, path: getToolPath(tool) };
+    }
     return { oldText: "", newText: content, path: getToolPath(tool) };
   }
   return null;
@@ -409,13 +413,15 @@ function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribu
     const path = diff.path ?? argPath ?? "workspace patch";
     const resolvedDiff: DiffViewProps = { ...diff, path };
     const st = countDiffLines(resolvedDiff);
+    const isNoopReplacement =
+      tool.name === "write" && details?.replaced === true && details?.diff === "";
     const hasStoredPair =
       Boolean(details && (typeof details.old === "string" || typeof details.new === "string")) &&
       !(details && typeof details.diff === "string" && details.diff);
     const hasExactPair =
       resolvedDiff.oldText !== undefined &&
       resolvedDiff.newText !== undefined &&
-      (tool.name !== "write" || hasStoredPair);
+      (tool.name !== "write" || hasStoredPair || isNoopReplacement);
     const hasExplicitOldText = hasExactPair || typeof details?.old === "string";
     const isReplacementWrite =
       Boolean(details?.replaced) || Boolean(resolvedDiff.unified && !hasExplicitOldText);
@@ -702,7 +708,9 @@ function mergeContributionsInto(
         } else if (c.isReplacementWrite) {
           const beforeWrite = c.diff.unified
             ? reverseUnifiedPatch(c.newText, c.diff.unified)
-            : null;
+            : c.diff.oldText === c.newText
+              ? c.newText
+              : null;
           if (beforeWrite !== null) {
             acc.initialText = beforeWrite;
             acc.currentText = c.newText;
@@ -755,7 +763,9 @@ function mergeContributionsInto(
       if (c.isReplacementWrite) {
         const beforeWrite = c.diff.unified
           ? reverseUnifiedPatch(c.newText, c.diff.unified)
-          : null;
+          : c.diff.oldText === c.newText
+            ? c.newText
+            : null;
         const recovered =
           beforeWrite !== null && acc.fallbackDiffs.length === 0
             ? recoverSessionStartFromWriteBefore(beforeWrite, acc.pendingSnippets)

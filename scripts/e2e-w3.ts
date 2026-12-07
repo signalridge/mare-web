@@ -915,13 +915,15 @@ async function runRealMareW3Suite() {
     }
     await page.keyboard.press("Escape");
 
-    // #72: Assert .toast-stack / .toast-item never overlap #workbench-inspector controls or composer Send across viewports
-    const assertToastNoOverlap = async (label: string, expectInspectorOpen = true) => {
-      const prevVal = await textarea.inputValue();
-      await textarea.fill("trial-check");
-      const sendBtn = page.locator('button[aria-label="Send"]:not([disabled])');
-      await sendBtn.waitFor({ state: "visible", timeout: 3_000 });
-      const overlap = await page.evaluate((checkInsp) => {
+    // #72: Assert .toast-stack / .toast-item never overlap #workbench-inspector controls, Ctrl+F search bar, or composer Send across viewports
+    const assertToastNoOverlap = async (label: string, expectInspectorOpen = true, expectComposer = true) => {
+      let prevVal = "";
+      if (expectComposer) {
+        prevVal = await textarea.inputValue();
+        await textarea.fill("trial-check");
+        await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 3_000 });
+      }
+      const overlap = await page.evaluate(({ checkInsp, checkComp }) => {
         const rectsOverlap = (a: DOMRect, b: DOMRect) =>
           a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
           a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -930,9 +932,19 @@ async function runRealMareW3Suite() {
           ...Array.from(document.querySelectorAll(".toast-item")),
         ].filter((el): el is HTMLElement => Boolean(el));
         const targets: HTMLElement[] = [
-          document.querySelector(".composer-box"),
-          document.querySelector('button[aria-label="Send"]'),
+          document.querySelector(".topbar"),
+          document.querySelector(".timeline-search-bar"),
+          document.querySelector('button[aria-label="Next match"]'),
+          document.querySelector('button[aria-label="Close transcript search"]'),
         ].filter((el): el is HTMLElement => Boolean(el));
+        if (checkComp) {
+          for (const el of [
+            document.querySelector(".composer-box"),
+            document.querySelector('button[aria-label="Send"]'),
+          ]) {
+            if (el) targets.push(el as HTMLElement);
+          }
+        }
         if (checkInsp) {
           const insp = document.querySelector("#workbench-inspector") as HTMLElement | null;
           if (insp && !insp.classList.contains("collapsed")) {
@@ -949,18 +961,30 @@ async function runRealMareW3Suite() {
           for (const gEl of targets) {
             const gr = gEl.getBoundingClientRect();
             if (rectsOverlap(tr, gr)) {
-              hits.push({ toast: tEl.className, target: gEl.id || gEl.className || gEl.tagName });
+              hits.push({ toast: tEl.className, target: gEl.id || gEl.getAttribute("aria-label") || gEl.className || gEl.tagName });
             }
           }
         }
         return { toastCount: document.querySelectorAll(".toast-item").length, hits };
-      }, expectInspectorOpen);
+      }, { checkInsp: expectInspectorOpen, checkComp: expectComposer });
       assert(
         overlap.toastCount >= 1 && overlap.hits.length === 0,
         `#72 toast overlap in ${label}: ${JSON.stringify(overlap)}`,
       );
-      await sendBtn.click({ trial: true });
-      await textarea.fill(prevVal);
+      if (expectComposer) {
+        await page.locator('button[aria-label="Send"]:not([disabled])').click({ trial: true });
+        await textarea.fill(prevVal);
+      }
+      if (expectInspectorOpen) {
+        await page.locator("#workbench-inspector .inspector-close-btn").click({ trial: true });
+      }
+      if (await page.locator(".timeline-search-bar").isVisible()) {
+        await page.locator('button[aria-label="Close transcript search"]').click({ trial: true });
+        const nextBtn = page.locator('button[aria-label="Next match"]');
+        if (await nextBtn.isEnabled()) {
+          await nextBtn.click({ trial: true });
+        }
+      }
     };
 
     // #88 & #72: FIFO toast bursts (6 & 8 toasts) + /theme nonexistent_xyz single upgraded error toast
@@ -1124,6 +1148,32 @@ async function runRealMareW3Suite() {
       JSON.stringify(revealed8) === JSON.stringify(["fifo8 toast 6", "fifo8 toast 7", "fifo8 toast 8"]),
       `#88: burst8 FIFO dequeue order failed, got ${JSON.stringify(revealed8)}`,
     );
+    await clearAllToasts();
+
+    // #72: With fresh toasts + inspector open, verify Ctrl+F search bar and #/settings clear .toast-stack
+    await textarea.fill("/w3-burst6");
+    await page.locator('button[aria-label="Send"]:not([disabled])').click();
+    await page.waitForFunction(() => document.querySelectorAll(".toast-item").length === 5, null, { timeout: 5_000 });
+    if (await page.evaluate(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"))) {
+      await inspToggle.click();
+      await page.waitForFunction(() => !document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
+    }
+    await textarea.focus();
+    await page.keyboard.press("Control+f");
+    await searchInput.waitFor({ state: "visible", timeout: 3_000 });
+    await searchInput.fill("src/existing.ts");
+    await page.locator('button[aria-label="Next match"]:not([disabled])').waitFor({ state: "visible", timeout: 3_000 });
+    await assertToastNoOverlap("Part A 1440x900 with Ctrl+F search + inspector", true, true);
+    await searchInput.press("Escape");
+    await page.locator(".timeline-search-bar").waitFor({ state: "hidden", timeout: 3_000 });
+
+    await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
+    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await assertToastNoOverlap("Part A 1440x900 #/settings with inspector", true, false);
+    await page.locator('button[aria-label="Back to thread"]').click();
+    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator("#workbench-inspector .inspector-close-btn").click();
+    await page.waitForFunction(() => document.querySelector("#workbench-inspector")?.classList.contains("collapsed"), null, { timeout: 3_000 });
     await clearAllToasts();
 
     await textarea.fill("/theme nonexistent_xyz");
@@ -1460,7 +1510,38 @@ async function runRealMareW3Suite() {
     assert((await settingsFilter.inputValue()) === "", "#76: Escape in Settings filter must clear filter");
     assert(await page.locator('[data-component="settings-view"]').isVisible(), "#76: SettingsView stayed open after filter Escape");
 
+    // #76: Editing a Settings input, pressing Escape, and clicking "Keep editing" restores focus to that exact <input> in Chromium
+    const editedOptInput = page.locator('[data-component="settings-view"] input[aria-label^="Option "]:not([type="checkbox"])').first();
+    await editedOptInput.waitFor({ state: "visible", timeout: 5_000 });
+    const editedOptLabel = await editedOptInput.getAttribute("aria-label");
+    const origOptVal = await editedOptInput.inputValue();
+    await editedOptInput.focus();
+    await editedOptInput.fill(origOptVal === "42" ? "43" : "42");
+    await editedOptInput.press("Escape");
+    const unsavedDlg = page.locator('[data-component="unsaved-settings-dialog"]');
+    await unsavedDlg.waitFor({ state: "visible", timeout: 3_000 });
+    await unsavedDlg.getByRole("button", { name: "Keep editing" }).click();
+    await unsavedDlg.waitFor({ state: "hidden", timeout: 3_000 });
+    await page.waitForTimeout(50);
+    const activeAfterKeep = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      ariaLabel: document.activeElement?.getAttribute("aria-label"),
+    }));
+    assert(
+      activeAfterKeep.tag === "INPUT" && activeAfterKeep.ariaLabel === editedOptLabel,
+      `#76: Keep editing must restore focus to ${editedOptLabel}, got ${JSON.stringify(activeAfterKeep)}`,
+    );
+    await page.keyboard.press("Escape");
+    await unsavedDlg.waitFor({ state: "visible", timeout: 3_000 });
+    await unsavedDlg.getByRole("button", { name: "Discard changes" }).click();
+    await unsavedDlg.waitFor({ state: "hidden", timeout: 3_000 });
+    await page.locator("#main-timeline").waitFor({ state: "visible", timeout: 5_000 });
+
     // Browser Back pops #/settings -> #/plugins, then reload preserves #/plugins
+    await page.locator("#sessions-sidebar button", { hasText: "Plugins" }).click();
+    await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator("#sessions-sidebar button", { hasText: "Settings" }).click();
+    await page.locator('[data-component="settings-view"]').waitFor({ state: "visible", timeout: 5_000 });
     await page.goBack();
     await page.locator('[data-component="plugins-view"]').waitFor({ state: "visible", timeout: 5_000 });
     await page.reload({ waitUntil: "domcontentloaded" });

@@ -1324,9 +1324,7 @@ export function App(props: AppProps) {
         data-busy={store.busy() ? "true" : "false"}
         data-host-state={hostStateAttr()}
         data-flags={activeFlagsAttr()}
-        data-inspector-open={
-          inspectorOpen() && !narrowViewport() && activeView() === "thread" ? "true" : undefined
-        }
+        data-inspector-open={inspectorOpen() && !narrowViewport() ? "true" : undefined}
       >
         <a href="#main-timeline" class="skip-link">
           Skip to conversation
@@ -2109,7 +2107,6 @@ export function App(props: AppProps) {
                 const target = p?.restoreFocusEl ?? unsavedSettingsRestoreEl;
                 setPendingViewExit(null);
                 p?.cancel?.();
-                unsavedSettingsRestoreEl = null;
                 queueMicrotask(() => {
                   if (activeView() === "settings") {
                     if (!focusElementSafely(target)) focusComposerOrView();

@@ -2814,7 +2814,7 @@
 /* Toast Stack */
 .toast-stack {
   position: fixed;
-  top: 56px;
+  top: 102px;
   right: 16px;
   bottom: auto;
   z-index: 60;
@@ -4217,7 +4217,7 @@
     max-height: 90dvh;
   }
   .toast-stack {
-    top: 56px;
+    top: 102px;
     left: 10px;
     right: 10px;
     bottom: auto;

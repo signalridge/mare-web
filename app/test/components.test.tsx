@@ -9369,6 +9369,40 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(replaceThenEdit.length).toBe(1);
     expect(replaceThenEdit[0]!.adds).toBe(0);
     expect(replaceThenEdit[0]!.dels).toBe(0);
+
+    // 9. Single identical replacement write (details.replaced: true, diff: "") -> +0 / -0 (not synthetic +N / -0)
+    const makeNoopReplaceWriteEntry = (id: string, path: string, content: string): TimelineEntry => ({
+      kind: "tool_call",
+      id,
+      tool: {
+        type: "tool_call",
+        toolCallId: id,
+        name: "write",
+        status: "completed",
+        argumentsText: "",
+        arguments: { path, content },
+        details: { version: 2, path, diff: "", replaced: true },
+        output: "ok",
+        outputByteOffset: 0,
+      },
+    });
+    const singleNoopWrite = aggregateTimelineFileChanges([
+      makeNoopReplaceWriteEntry("nw1", "src/a.ts", "line1\nline2\nline3\n"),
+    ]);
+    expect(singleNoopWrite.length).toBe(1);
+    expect(singleNoopWrite[0]!.ops).toBe(1);
+    expect(singleNoopWrite[0]!.adds).toBe(0);
+    expect(singleNoopWrite[0]!.dels).toBe(0);
+
+    // 10. Pre-existing edit + identical replacement write -> preserves net diff from edit instead of inflating +N / -0
+    const editThenNoopWrite = aggregateTimelineFileChanges([
+      makeEditEntry("en1", "src/a.ts", "line2", "line2-edited"),
+      makeNoopReplaceWriteEntry("en2", "src/a.ts", "line1\nline2-edited\nline3\n"),
+    ]);
+    expect(editThenNoopWrite.length).toBe(1);
+    expect(editThenNoopWrite[0]!.ops).toBe(2);
+    expect(editThenNoopWrite[0]!.adds).toBe(1);
+    expect(editThenNoopWrite[0]!.dels).toBe(1);
   });
 
   test("#66 & #67: ToolCard preserves prefix & filename via .change-path-prefix/.change-path-file, .turn-file-chip suppresses uncounted marks, and async Shiki CodeBlock gets search-highlight-current", async () => {
