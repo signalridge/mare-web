@@ -27,7 +27,7 @@ import {
   type WireNode,
 } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import { focusElementSafely, formatErrorText, isComposingKeyEvent } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
 import {
@@ -73,6 +73,31 @@ function splitFileLabel(path: string): { basename: string; ext?: string } {
     return { basename, ext: basename.slice(dotIdx + 1).toUpperCase().slice(0, 6) };
   }
   return { basename };
+}
+
+function isMarkVisibleInScroller(scroller: HTMLElement, mark: HTMLElement): boolean {
+  const sr = scroller.getBoundingClientRect();
+  const mr = mark.getBoundingClientRect();
+  if (sr.height <= 0 || mr.height <= 0) return false;
+  return mr.top >= sr.top - 1 && mr.bottom <= sr.bottom + 1;
+}
+
+function scrollMarkIntoCenter(scroller: HTMLElement, mark: HTMLElement): void {
+  const sr = scroller.getBoundingClientRect();
+  const mr = mark.getBoundingClientRect();
+  if (sr.height > 0 && mr.height > 0) {
+    const targetOffset =
+      scroller.scrollTop + (mr.top - sr.top) - (sr.height - mr.height) / 2;
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    scroller.scrollTop = Math.max(0, Math.min(maxScroll, targetOffset));
+    const prevTop = scroller.scrollTop;
+    mark.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (Math.abs(scroller.scrollTop - prevTop) > 1) {
+      scroller.scrollTop = prevTop;
+    }
+  } else {
+    mark.scrollIntoView?.({ block: "center", inline: "nearest" });
+  }
 }
 
 export function ReasoningBlock(props: {
@@ -1137,7 +1162,11 @@ export function Timeline(props: {
   const [stickBottom, setStickBottom] = createSignal(true);
   const [searchQuery, setSearchQuery] = createSignal("");
   const [matchCursor, setMatchCursor] = createSignal(0);
-  const [searchJumpSeq, setSearchJumpSeq] = createSignal(0);
+  const [searchNavSeq, setSearchNavSeq] = createSignal(0);
+  let activeCancelSearchScroll: (() => void) | null = null;
+  const cancelPendingSearchScroll = () => {
+    activeCancelSearchScroll?.();
+  };
 
   const workspaceLabel = createMemo(() => workspaceBasename(props.workspaceCwd));
   const firstCompletedIdx = createMemo(() => firstCompletedTurnIndex(props.entries));
@@ -1205,43 +1234,29 @@ export function Timeline(props: {
     if (hits.length === 0) return;
     const next = (matchCursor() + delta + hits.length) % hits.length;
     setMatchCursor(next);
-    setSearchJumpSeq((s) => s + 1);
-    const entryIdx = hits[next]!.entryIdx;
-    setStickBottom(false);
-    virtualizer.scrollToIndex(entryIdx, { align: "center" });
+    setSearchNavSeq((s) => s + 1);
   };
 
   createEffect(() => {
-    const cur = activeMatch();
     const q = activeSearchQuery();
-    void searchJumpSeq();
-    if (props.searchOpen && cur && q) {
-      setStickBottom(false);
-      virtualizer.scrollToIndex(cur.entryIdx, { align: "center" });
+    if (q) {
+      setSearchNavSeq((s) => s + 1);
     }
   });
 
+  // Effect 1: highlight-only (updates .search-highlight-current; never mutates scrollTop or calls scrollToIndex)
   createEffect(() => {
     const cur = activeMatch();
     const q = activeSearchQuery();
-    void searchJumpSeq();
     void props.entries;
-    let hasScrolledToTarget = false;
-    let scrollRetryCount = 0;
-    const applyCurrentMark = () => {
+    const applyCurrentMarkHighlight = () => {
       if (!scrollRef) return;
       for (const prev of scrollRef.querySelectorAll("mark.search-highlight-current")) {
         prev.classList.remove("search-highlight-current");
       }
       if (!props.searchOpen || !cur || !q) return;
       const row = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`);
-      if (!row) {
-        if (scrollRetryCount < 4) {
-          scrollRetryCount += 1;
-          virtualizer.scrollToIndex(cur.entryIdx, { align: "center" });
-        }
-        return;
-      }
+      if (!row) return;
       const marks = Array.from(row.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"));
       if (marks.length === 0) return;
       const target = marks[Math.min(cur.occurrenceInEntry, marks.length - 1)] as HTMLElement | undefined;
@@ -1259,16 +1274,12 @@ export function Timeline(props: {
             }
           }
         }
-        if (!hasScrolledToTarget) {
-          target.scrollIntoView?.({ block: "center", inline: "nearest" });
-          hasScrolledToTarget = true;
-        }
       }
     };
-    queueMicrotask(applyCurrentMark);
+    queueMicrotask(applyCurrentMarkHighlight);
     const raf =
       typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(applyCurrentMark)
+        ? requestAnimationFrame(applyCurrentMarkHighlight)
         : undefined;
     let observerRaf: number | undefined;
     let observerMicrotask = false;
@@ -1285,13 +1296,13 @@ export function Timeline(props: {
           if (observerRaf !== undefined) return;
           observerRaf = requestAnimationFrame(() => {
             observerRaf = undefined;
-            applyCurrentMark();
+            applyCurrentMarkHighlight();
           });
         } else if (!observerMicrotask) {
           observerMicrotask = true;
           queueMicrotask(() => {
             observerMicrotask = false;
-            applyCurrentMark();
+            applyCurrentMarkHighlight();
           });
         }
       });
@@ -1308,6 +1319,143 @@ export function Timeline(props: {
     });
   });
 
+  // Effect 2: one-shot search navigation (runs only on query change / Next / Prev / search open)
+  createEffect(() => {
+    const navSeq = searchNavSeq();
+    const isOpen = Boolean(props.searchOpen);
+    const cur = untrack(activeMatch);
+    const q = untrack(activeSearchQuery);
+    if (!isOpen || !cur || !q || navSeq === 0 || !scrollRef) return;
+
+    setStickBottom(false);
+
+    let finished = false;
+    let rafId: number | undefined;
+    let settleRafId: number | undefined;
+    let navTimer: ReturnType<typeof setTimeout> | undefined;
+    let navObserver: MutationObserver | undefined;
+    let settleFramesLeft = 6;
+    let centeredOnce = false;
+    let lastMarkTop = Number.NaN;
+
+    const finish = (cancelVirtualScroll = false) => {
+      if (finished) return;
+      finished = true;
+      if (cancelVirtualScroll) {
+        (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+      }
+      if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      if (settleRafId !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(settleRafId);
+        settleRafId = undefined;
+      }
+      if (navTimer !== undefined) {
+        clearTimeout(navTimer);
+        navTimer = undefined;
+      }
+      navObserver?.disconnect();
+      navObserver = undefined;
+      if (activeCancelSearchScroll === cancel) {
+        activeCancelSearchScroll = null;
+      }
+    };
+
+    const cancel = () => finish(true);
+    activeCancelSearchScroll = cancel;
+
+    const scheduleSettleCheck = (target: HTMLElement) => {
+      if (finished || typeof requestAnimationFrame !== "function") {
+        finish(false);
+        return;
+      }
+      if (settleRafId !== undefined) return;
+      settleRafId = requestAnimationFrame(() => {
+        settleRafId = undefined;
+        if (finished || !scrollRef || !target.isConnected) {
+          finish(false);
+          return;
+        }
+        const sr = scrollRef.getBoundingClientRect();
+        const mr = target.getBoundingClientRect();
+        if (sr.height <= 0 || mr.height <= 0) {
+          finish(false);
+          return;
+        }
+        const visible = isMarkVisibleInScroller(scrollRef, target);
+        const drifted = !Number.isFinite(lastMarkTop) || Math.abs(mr.top - lastMarkTop) >= 2;
+        if (!visible || drifted) {
+          (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+          scrollMarkIntoCenter(scrollRef, target);
+          lastMarkTop = target.getBoundingClientRect().top;
+          settleFramesLeft -= 1;
+          if (settleFramesLeft > 0) {
+            scheduleSettleCheck(target);
+            return;
+          }
+        }
+        finish(false);
+      });
+    };
+
+    const tryCenterTarget = (fallbackToRow = false) => {
+      if (finished || !scrollRef) return;
+      const row = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`) as HTMLElement | null;
+      if (!row) return;
+      const marks = Array.from(row.querySelectorAll("mark.search-highlight:not(.search-highlight-cont)"));
+      const targetIdx =
+        cur.occurrenceInEntry < marks.length
+          ? cur.occurrenceInEntry
+          : fallbackToRow && marks.length > 0
+            ? marks.length - 1
+            : -1;
+      const target = targetIdx >= 0 ? (marks[targetIdx] as HTMLElement | undefined) : undefined;
+      if (!target) {
+        if (fallbackToRow && !centeredOnce) {
+          (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+          scrollMarkIntoCenter(scrollRef, row);
+          centeredOnce = true;
+          finish(false);
+        }
+        return;
+      }
+      (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+      scrollMarkIntoCenter(scrollRef, target);
+      centeredOnce = true;
+      lastMarkTop = target.getBoundingClientRect().top;
+      scheduleSettleCheck(target);
+    };
+
+    const existingRow = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`);
+    if (!existingRow) {
+      virtualizer.scrollToIndex(cur.entryIdx, { align: "center" });
+    } else {
+      (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
+    }
+
+    queueMicrotask(() => tryCenterTarget(false));
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(() => {
+        rafId = undefined;
+        tryCenterTarget(false);
+      });
+    }
+    if (typeof MutationObserver !== "undefined") {
+      navObserver = new MutationObserver(() => {
+        if (!centeredOnce) tryCenterTarget(false);
+      });
+      navObserver.observe(scrollRef, { childList: true, subtree: true });
+    }
+    navTimer = setTimeout(() => {
+      tryCenterTarget(true);
+      finish(false);
+    }, 500);
+
+    onCleanup(cancel);
+  });
+
   createEffect(() => {
     void virtualizer.getTotalSize();
     if (stickBottom() && !activeSearchQuery() && scrollRef && props.entries.length > 0) {
@@ -1322,10 +1470,40 @@ export function Timeline(props: {
   };
 
   const scrollToBottom = () => {
+    cancelPendingSearchScroll();
     if (!scrollRef) return;
     scrollRef.scrollTop = scrollRef.scrollHeight;
     setStickBottom(true);
   };
+
+  createEffect(() => {
+    const el = scrollRef;
+    if (!el) return;
+    const onUserScrollIntent = () => cancelPendingSearchScroll();
+    const onUserScrollKey = (e: KeyboardEvent) => {
+      if (
+        e.key === "End" ||
+        e.key === "Home" ||
+        e.key === "PageDown" ||
+        e.key === "PageUp" ||
+        e.key === "ArrowDown" ||
+        e.key === "ArrowUp" ||
+        e.key === " "
+      ) {
+        cancelPendingSearchScroll();
+      }
+    };
+    el.addEventListener("wheel", onUserScrollIntent, { passive: true });
+    el.addEventListener("touchstart", onUserScrollIntent, { passive: true });
+    el.addEventListener("pointerdown", onUserScrollIntent, { passive: true });
+    el.addEventListener("keydown", onUserScrollKey);
+    onCleanup(() => {
+      el.removeEventListener("wheel", onUserScrollIntent);
+      el.removeEventListener("touchstart", onUserScrollIntent);
+      el.removeEventListener("pointerdown", onUserScrollIntent);
+      el.removeEventListener("keydown", onUserScrollKey);
+    });
+  });
 
   createEffect(() => {
     const len = props.entries.length;

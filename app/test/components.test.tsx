@@ -8617,11 +8617,63 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(earlyTa.value).toBe("OLD SAVED\n\nEARLY");
     const mergedDraft = savedDraftsBySid.get("s-with-draft");
     expect(mergedDraft?.text).toBe("OLD SAVED\n\nEARLY");
-    expect(mergedDraft?.attachments.map((a) => `${a.name}:${a.mime}:${a.size}`)).toEqual([
-      "dup.txt:text/plain:9",
-      "extra.txt:text/plain:15",
+    // Same-name/mime/size file with different bytes ("new-bytes" vs "old-bytes") is kept (#100.4 uses isDuplicateAttachment),
+    // while an exact duplicate is removed.
+    expect(mergedDraft?.attachments.map((a) => `${a.name}:${a.textContent ?? ""}`)).toEqual([
+      "dup.txt:old-bytes",
+      "dup.txt:new-bytes",
+      "extra.txt:fresh-file-body",
     ]);
     expect(mergedDraft?.attachments[0]?.id).toBe("saved-dup-1");
+
+    const [dupSid, setDupSid] = createSignal<string | undefined>(undefined);
+    const exactDupDrafts = new Map<string, { text: string; attachments: any[]; history: string[] }>([
+      [
+        "s-exact-dup",
+        {
+          text: "",
+          attachments: [
+            {
+              id: "saved-exact-1",
+              kind: "file",
+              name: "same.txt",
+              mime: "text/plain",
+              size: 9,
+              textContent: "old-bytes",
+            },
+          ],
+          history: [],
+        },
+      ],
+    ]);
+    const exactDupRoot = mount(() => (
+      <Composer
+        sessionId={dupSid()}
+        disabled={false}
+        canSubmit={Boolean(dupSid())}
+        busy={false}
+        queue={[]}
+        getSessionDraft={(sid) => exactDupDrafts.get(sid) ?? null}
+        saveSessionDraft={(sid, draft) => exactDupDrafts.set(sid, draft)}
+        onSend={async () => {}}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+      />
+    ));
+    const exactFileInput = exactDupRoot.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(exactFileInput, "files", {
+      value: [new File(["old-bytes"], "same.txt", { type: "text/plain" })],
+      configurable: true,
+    });
+    exactFileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await Bun.sleep(25);
+    setDupSid("s-exact-dup");
+    await Bun.sleep(15);
+    const dedupedDraft = exactDupDrafts.get("s-exact-dup");
+    expect(dedupedDraft?.attachments.map((a) => `${a.name}:${a.textContent ?? ""}`)).toEqual([
+      "same.txt:old-bytes",
+    ]);
+    expect(dedupedDraft?.attachments[0]?.id).toBe("saved-exact-1");
 
     // #100: ui.select empty filter state
     const [selDlg, setSelDlg] = createSignal<any>({
@@ -9647,11 +9699,14 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     }
   });
 
-  test("#67: changing search keyword automatically scrolls current match into view", async () => {
+  test("#67: centers matched mark within viewport and never fights user scroll or streaming updates", async () => {
     const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
     const OrigRO = globalThis.ResizeObserver;
-    const OrigScrollIntoView = HTMLElement.prototype.scrollIntoView;
-    const scrolledCalls: Array<{ text: string | null; opts: unknown }> = [];
+    const OrigRAF = globalThis.requestAnimationFrame;
+    const OrigCAF = globalThis.cancelAnimationFrame;
+    const OrigGetRect = HTMLElement.prototype.getBoundingClientRect;
+    let currentScrollTop = 2200;
+
     (globalThis as any).ResizeObserver = class MockResizeObserver {
       private rec: { cb: ResizeObserverCallback; targets: Set<Element> };
       constructor(cb: ResizeObserverCallback) {
@@ -9666,46 +9721,146 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       }
       disconnect() {}
     };
-    HTMLElement.prototype.scrollIntoView = function (opts?: boolean | ScrollIntoViewOptions) {
-      scrolledCalls.push({ text: this.textContent, opts });
+    const rafTimers = new Map<number, ReturnType<typeof setTimeout>>();
+    let nextRafId = 1;
+    (globalThis as any).requestAnimationFrame = (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      const t = setTimeout(() => {
+        rafTimers.delete(id);
+        cb(performance.now());
+      }, 4);
+      rafTimers.set(id, t);
+      return id;
+    };
+    (globalThis as any).cancelAnimationFrame = (id: number) => {
+      const t = rafTimers.get(id);
+      if (t !== undefined) {
+        clearTimeout(t);
+        rafTimers.delete(id);
+      }
+    };
+
+    const SCROLLER_TOP = 100;
+    const SCROLLER_HEIGHT = 600;
+    const SCROLL_HEIGHT = 3600;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList?.contains("timeline-scroll")) {
+        return {
+          top: SCROLLER_TOP,
+          bottom: SCROLLER_TOP + SCROLLER_HEIGHT,
+          left: 0,
+          right: 1200,
+          width: 1200,
+          height: SCROLLER_HEIGHT,
+          x: 0,
+          y: SCROLLER_TOP,
+          toJSON() {},
+        } as DOMRect;
+      }
+      if (this.tagName === "MARK" && this.classList?.contains("search-highlight")) {
+        const txt = this.textContent ?? "";
+        const layoutY = txt === "alphaNeedle" ? 180 : txt === "betaNeedle" ? 1900 : 1200;
+        const top = SCROLLER_TOP + (layoutY - currentScrollTop);
+        return {
+          top,
+          bottom: top + 20,
+          left: 40,
+          right: 160,
+          width: 120,
+          height: 20,
+          x: 40,
+          y: top,
+          toJSON() {},
+        } as DOMRect;
+      }
+      return OrigGetRect.call(this);
     };
 
     try {
-      const entries: TimelineEntry[] = [
-        { kind: "user", id: "u-scroll-1", text: "First keyword alphaNeedle here", images: [] },
-        { kind: "user", id: "u-scroll-2", text: "Second keyword betaNeedle further down", images: [] },
-      ];
+      const [entriesSig, setEntriesSig] = createSignal<TimelineEntry[]>([
+        {
+          kind: "user",
+          id: "u-scroll-1",
+          text: `First keyword alphaNeedle here\n\n${"spacer line\n".repeat(40)}`,
+          images: [],
+        },
+        {
+          kind: "user",
+          id: "u-scroll-2",
+          text: `Second keyword betaNeedle further down\n\n${"trailing line\n".repeat(40)}`,
+          images: [],
+        },
+      ]);
       const root = mount(() => (
-        <Timeline searchOpen={true} workspaceCwd="/repo" entries={entries} />
+        <Timeline searchOpen={true} workspaceCwd="/repo" entries={entriesSig()} />
       ));
       const scrollEl = root.querySelector(".timeline-scroll") as HTMLElement;
-      Object.defineProperty(scrollEl, "clientWidth", { value: 800, configurable: true });
-      Object.defineProperty(scrollEl, "clientHeight", { value: 600, configurable: true });
+      Object.defineProperty(scrollEl, "clientWidth", { value: 1200, configurable: true });
+      Object.defineProperty(scrollEl, "clientHeight", { value: SCROLLER_HEIGHT, configurable: true });
+      Object.defineProperty(scrollEl, "scrollHeight", { value: SCROLL_HEIGHT, configurable: true });
+      Object.defineProperty(scrollEl, "scrollTop", {
+        get: () => currentScrollTop,
+        set: (v: number) => {
+          currentScrollTop = Math.max(0, Math.min(SCROLL_HEIGHT - SCROLLER_HEIGHT, Number(v)));
+        },
+        configurable: true,
+      });
       for (const obs of observers) {
         if (obs.targets.has(scrollEl)) {
           obs.cb([{ target: scrollEl } as unknown as ResizeObserverEntry], {} as ResizeObserver);
         }
       }
-      await Bun.sleep(20);
+      await Bun.sleep(25);
+
+      const assertActiveMarkInViewport = () => {
+        const sr = scrollEl.getBoundingClientRect();
+        const mark = root.querySelector("mark.search-highlight-current") as HTMLElement | null;
+        expect(mark).not.toBeNull();
+        const mr = mark!.getBoundingClientRect();
+        expect(mr.top).toBeGreaterThanOrEqual(sr.top - 1);
+        expect(mr.bottom).toBeLessThanOrEqual(sr.bottom + 1);
+      };
 
       const searchInput = root.querySelector('input[aria-label="Search transcript"]') as HTMLInputElement;
       searchInput.value = "alphaNeedle";
       searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-      await Bun.sleep(25);
-      expect(scrolledCalls.some((c) => c.text === "alphaNeedle")).toBe(true);
-      const alphaCall = scrolledCalls.find((c) => c.text === "alphaNeedle");
-      expect(alphaCall?.opts).toEqual({ block: "center", inline: "nearest" });
+      await Bun.sleep(60);
+      assertActiveMarkInViewport();
 
-      scrolledCalls.length = 0;
       searchInput.value = "betaNeedle";
       searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-      await Bun.sleep(25);
-      const betaCall = scrolledCalls.find((c) => c.text === "betaNeedle");
-      expect(betaCall).toBeTruthy();
-      expect(betaCall?.opts).toEqual({ block: "center", inline: "nearest" });
+      await Bun.sleep(60);
+      assertActiveMarkInViewport();
+      const afterBetaScrollTop = currentScrollTop;
+      expect(afterBetaScrollTop).toBeGreaterThan(1000);
+
+      // User scrolls via wheel / Jump to latest -> must NOT snap back to betaNeedle even when streaming appends entries
+      scrollEl.dispatchEvent(new WheelEvent("wheel", { deltaY: 300, bubbles: true }));
+      currentScrollTop = 2600;
+      scrollEl.dispatchEvent(new Event("scroll", { bubbles: true }));
+      const placeholderChild = document.createElement("div");
+      scrollEl.appendChild(placeholderChild);
+      await Bun.sleep(50);
+      expect(currentScrollTop).toBe(2600);
+
+      setEntriesSig((prev) => [
+        ...prev,
+        { kind: "user", id: "u-stream-3", text: "Incoming streamed chunk", images: [] },
+      ]);
+      await Bun.sleep(50);
+      expect(currentScrollTop).toBe(2600);
+
+      const jumpBtn = root.querySelector('button[aria-label="Jump to latest"]') as HTMLButtonElement | null;
+      expect(jumpBtn).not.toBeNull();
+      jumpBtn!.click();
+      await Bun.sleep(50);
+      expect(currentScrollTop).toBe(SCROLL_HEIGHT - SCROLLER_HEIGHT);
     } finally {
+      for (const t of rafTimers.values()) clearTimeout(t);
       (globalThis as any).ResizeObserver = OrigRO;
-      HTMLElement.prototype.scrollIntoView = OrigScrollIntoView;
+      (globalThis as any).requestAnimationFrame = OrigRAF;
+      (globalThis as any).cancelAnimationFrame = OrigCAF;
+      HTMLElement.prototype.getBoundingClientRect = OrigGetRect;
     }
   });
 });

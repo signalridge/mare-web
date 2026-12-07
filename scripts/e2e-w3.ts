@@ -1990,6 +1990,205 @@ async function runMockedW3Suite() {
   }
 }
 
+async function runSearchScrollRegressionSuite() {
+  console.log("[e2e:w3] Part C: Running #67 Chromium search geometry (1440/1920) & scroll-freedom checks...");
+  const distDir = resolve(import.meta.dir, "..", "plugins", "web-ui", "dist");
+  const MIME: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json",
+  };
+  const fillerLines = Array.from({ length: 55 }, (_, i) => `- Detail paragraph ${i + 1}: ensuring tall row layout across wide viewports.`).join("\n");
+  const twoTurnItems = [
+    { item_id: "u1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Turn 1 user prompt" }] } },
+    { item_id: "a1", type: "assistant_message", message: { role: "assistant", content: [{ type: "text", text: `Start with turn1TopNeedle right here.\n\n${fillerLines}` }] } },
+    { item_id: "u2", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Turn 2 user prompt" }] } },
+    { item_id: "a2", type: "assistant_message", message: { role: "assistant", content: [{ type: "text", text: `${fillerLines}\n\nEnd with turn2BottomNeedle.` }] } },
+  ];
+  const longItems = [
+    ...twoTurnItems,
+    ...Array.from({ length: 8 }, (_, i) => ([
+      { item_id: `u-extra-${i}`, type: "user_message", message: { role: "user", content: [{ type: "text", text: `Follow-up prompt ${i + 3}` }] } },
+      { item_id: `a-extra-${i}`, type: "assistant_message", message: { role: "assistant", content: [{ type: "text", text: `Answer ${i + 3}:\n\n${fillerLines}` }] } },
+    ])).flat(),
+  ];
+  let activeItems = twoTurnItems;
+
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, srv) {
+      const u = new URL(req.url);
+      if (u.pathname === "/rpc") {
+        if (srv.upgrade(req)) return undefined;
+        return new Response("upgrade failed", { status: 400 });
+      }
+      const rel = u.pathname === "/ui" || u.pathname === "/ui/" ? "index.html" : u.pathname.replace(/^\/ui\//, "");
+      const filePath = resolve(distDir, rel);
+      if (!filePath.startsWith(distDir) || !existsSync(filePath)) {
+        return new Response("Not found", { status: 404 });
+      }
+      return new Response(readFileSync(filePath), {
+        headers: { "content-type": MIME[extname(filePath)] ?? "application/octet-stream" },
+      });
+    },
+    websocket: {
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw));
+        if (!msg.method) return;
+        const reply = (result: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.2",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: ["session.list", "session.load", "session.list_items", "subagent.list", "ui.attach", "events.subscribe", "llm.list_models", "llm.get_model", "theme.get"],
+              callbacks: { callbacks: true, ui: true, approvals: true },
+            },
+            session: { session_id: "w3-search", session_epoch: "ep1", name: "Search Test", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", preference: "auto", revision: 1, styles: {} });
+        } else if (msg.method === "session.list") {
+          reply({ data: [{ session_id: "w3-search", name: "Search Test", cwd: "/repo", loaded: true }] });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: "w3-search", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "session.load") {
+          reply({ session_id: "w3-search", session_epoch: "ep1", name: "Search Test", cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.list_items") {
+          reply({ data: activeItems, next_cursor: null });
+        } else if (msg.method === "subagent.list" || msg.method === "llm.list_models") {
+          reply({ data: [] });
+        } else if (msg.method === "llm.get_model") {
+          reply({ model: null, effort: null });
+        } else {
+          reply({ data: [] });
+        }
+      },
+    },
+  });
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    // 1. Short 2-turn conversation at 1440x900 and 1920x1080: first search must keep <mark> visible inside viewport
+    activeItems = twoTurnItems;
+    for (const vp of [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }]) {
+      const ctx = await browser.newContext({ viewport: vp });
+      const page = await ctx.newPage();
+      await page.goto(`http://127.0.0.1:${server.port}/ui/?rpc=ws://127.0.0.1:${server.port}/rpc`, { waitUntil: "domcontentloaded" });
+      await waitForConnected(page);
+      await page.waitForFunction(() => document.body.innerText.includes("turn2BottomNeedle"), null, { timeout: 5_000 });
+      await page.waitForTimeout(150);
+
+      await page.locator("textarea#composer-input").focus();
+      await page.keyboard.press("Control+f");
+      const searchInput = page.locator('input[aria-label="Search transcript"]');
+      await searchInput.waitFor({ state: "visible", timeout: 3_000 });
+      await searchInput.fill("turn1TopNeedle");
+      await page.waitForTimeout(450);
+
+      const geom = await page.evaluate(() => {
+        const scroller = document.querySelector(".timeline-scroll");
+        const mark = document.querySelector("mark.search-highlight-current");
+        if (!scroller || !mark) return null;
+        const sr = scroller.getBoundingClientRect();
+        const mr = mark.getBoundingClientRect();
+        return {
+          scrollTop: Math.round(scroller.scrollTop),
+          scrollHeight: Math.round(scroller.scrollHeight),
+          clientHeight: Math.round(scroller.clientHeight),
+          srTop: Math.round(sr.top),
+          srBottom: Math.round(sr.bottom),
+          mrTop: Math.round(mr.top),
+          mrBottom: Math.round(mr.bottom),
+          visible: mr.top >= sr.top - 1 && mr.bottom <= sr.bottom + 1,
+        };
+      });
+      assert(
+        geom && geom.visible,
+        `#67 (${vp.width}x${vp.height}): turn1TopNeedle not visible inside .timeline-scroll: ${JSON.stringify(geom)}`,
+      );
+      await ctx.close();
+    }
+
+    // 2. Long conversation at 1440x900: wheel scroll, 1st End key press, and 1st Jump-to-latest click must NOT fight user
+    activeItems = longItems;
+    const ctxLong = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const pageLong = await ctxLong.newPage();
+    await pageLong.goto(`http://127.0.0.1:${server.port}/ui/?rpc=ws://127.0.0.1:${server.port}/rpc`, { waitUntil: "domcontentloaded" });
+    await waitForConnected(pageLong);
+    await pageLong.waitForFunction(() => document.body.innerText.includes("Follow-up prompt 10"), null, { timeout: 5_000 });
+    await pageLong.waitForTimeout(150);
+
+    await pageLong.locator("textarea#composer-input").focus();
+    await pageLong.keyboard.press("Control+f");
+    const searchLong = pageLong.locator('input[aria-label="Search transcript"]');
+    await searchLong.fill("turn1TopNeedle");
+    await pageLong.waitForTimeout(450);
+
+    const atMatchTop = await pageLong.evaluate(() => Math.round(document.querySelector(".timeline-scroll")!.scrollTop));
+    const scrollerBox = await pageLong.locator(".timeline-scroll").boundingBox();
+    assert(scrollerBox, "#67: missing .timeline-scroll boundingBox");
+    await pageLong.mouse.move(scrollerBox!.x + scrollerBox!.width / 2, scrollerBox!.y + scrollerBox!.height / 2);
+    await pageLong.mouse.wheel(0, 700);
+    await pageLong.waitForTimeout(400);
+    const afterWheel = await pageLong.evaluate(() => Math.round(document.querySelector(".timeline-scroll")!.scrollTop));
+    assert(
+      afterWheel >= atMatchTop + 200,
+      `#67: mouse wheel scroll was blocked or snapped back (before=${atMatchTop}, after=${afterWheel})`,
+    );
+
+    // Trigger match navigation again, then press End ONCE on .timeline-scroll -> must reach bottom on 1st try
+    await searchLong.fill("turn2BottomNeedle");
+    await pageLong.waitForTimeout(400);
+    await searchLong.fill("turn1TopNeedle");
+    await pageLong.waitForTimeout(450);
+    await pageLong.locator(".timeline-scroll").focus();
+    await pageLong.keyboard.press("End");
+    await pageLong.waitForTimeout(400);
+    const afterEnd = await pageLong.evaluate(() => {
+      const s = document.querySelector(".timeline-scroll")!;
+      return {
+        scrollTop: Math.round(s.scrollTop),
+        max: Math.round(s.scrollHeight - s.clientHeight),
+      };
+    });
+    assert(
+      Math.abs(afterEnd.max - afterEnd.scrollTop) <= 8,
+      `#67: End key did not reach bottom on first press: ${JSON.stringify(afterEnd)}`,
+    );
+
+    // Trigger match navigation again, then click Jump to latest ONCE -> must reach bottom on 1st click
+    await searchLong.fill("turn2BottomNeedle");
+    await pageLong.waitForTimeout(400);
+    await searchLong.fill("turn1TopNeedle");
+    await pageLong.waitForTimeout(450);
+    await pageLong.locator('button[aria-label="Jump to latest"]').click();
+    await pageLong.waitForTimeout(400);
+    const afterJump = await pageLong.evaluate(() => {
+      const s = document.querySelector(".timeline-scroll")!;
+      return {
+        scrollTop: Math.round(s.scrollTop),
+        max: Math.round(s.scrollHeight - s.clientHeight),
+      };
+    });
+    assert(
+      Math.abs(afterJump.max - afterJump.scrollTop) <= 8,
+      `#67: Jump to latest did not reach bottom on first click: ${JSON.stringify(afterJump)}`,
+    );
+    await ctxLong.close();
+
+    console.log("[e2e:w3] Part C #67 search scroll checks passed!");
+  } finally {
+    await browser.close();
+    server.stop(true);
+  }
+}
+
 await runRealMareW3Suite();
 await runMockedW3Suite();
+await runSearchScrollRegressionSuite();
 console.log("[e2e:w3] ALL 24 W3 issues verified live in Chromium!");
