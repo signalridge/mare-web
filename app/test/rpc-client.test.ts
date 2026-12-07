@@ -69,7 +69,7 @@ describe("MareRpcClient", () => {
 
     const initMsg = JSON.parse(ws.sent[0]!);
     expect(initMsg.method).toBe("initialize");
-    expect(initMsg.params.protocol_version).toBe("3.0");
+    expect(initMsg.params.protocol_version).toBe("3.2");
     expect(initMsg.params.capabilities).toEqual({
       callbacks: false,
       ui: true,
@@ -81,7 +81,7 @@ describe("MareRpcClient", () => {
       jsonrpc: "2.0",
       id: initMsg.id,
       result: {
-        protocol_version: "3.0",
+        protocol_version: "3.2",
         server: { name: "mare", version: "1.0.0" },
         capabilities: {
           methods: ["session.list"],
@@ -111,7 +111,7 @@ describe("MareRpcClient", () => {
     client.stop();
   });
 
-  test("answers supported callbacks, rejects unsupported callbacks, and respects both $/cancelRequest (3.0) and $/cancel_request (3.1)", async () => {
+  test("answers supported callbacks, rejects unsupported callbacks, and respects $/cancel_request", async () => {
     const sockets: MockWebSocket[] = [];
     const client = new MareRpcClient({
       url: "ws://localhost/rpc",
@@ -138,18 +138,19 @@ describe("MareRpcClient", () => {
     ws.emitOpen();
     await Bun.sleep(0);
     const initMsg = JSON.parse(ws.sent[0]!);
+    expect(initMsg.params.protocol_version).toBe("3.2");
     expect(client.getProtocolVersion()).toBeNull();
     ws.emitMessage({
       jsonrpc: "2.0",
       id: initMsg.id,
       result: {
-        protocol_version: "3.1",
+        protocol_version: "3.2",
         server: { name: "mare", version: "1.1.0" },
         capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
       },
     });
     await Bun.sleep(0);
-    expect(client.getProtocolVersion()).toBe("3.1");
+    expect(client.getProtocolVersion()).toBe("3.2");
 
     // Unsupported callback must reply -32601
     ws.emitMessage({ jsonrpc: "2.0", id: 99, method: "ui.unknown", params: {} });
@@ -158,18 +159,7 @@ describe("MareRpcClient", () => {
     expect(unsupportedReply.id).toBe(99);
     expect(unsupportedReply.error.code).toBe(-32601);
 
-    // Supported callback cancelled by $/cancelRequest (RPC 3.0) must abort without sending late reply
-    ws.emitMessage({
-      jsonrpc: "2.0",
-      id: 100,
-      method: "approval.request",
-      params: { kind: "tool", cwd: "/repo", tool: "bash" },
-    });
-    await Bun.sleep(0);
-    ws.emitMessage({ jsonrpc: "2.0", method: "$/cancelRequest", params: { id: 100 } });
-    await Bun.sleep(10);
-
-    // Supported callback cancelled by $/cancel_request (RPC 3.1) must also abort without sending late reply
+    // Supported callback cancelled by $/cancel_request must abort without sending late reply
     ws.emitMessage({
       jsonrpc: "2.0",
       id: 101,
@@ -180,7 +170,7 @@ describe("MareRpcClient", () => {
     ws.emitMessage({ jsonrpc: "2.0", method: "$/cancel_request", params: { id: 101 } });
     await Bun.sleep(10);
 
-    expect(cancelledIds).toEqual([100, 101]);
+    expect(cancelledIds).toEqual([101]);
     expect(ws.sent.length).toBe(2);
 
     client.stop();

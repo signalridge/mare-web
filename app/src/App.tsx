@@ -49,7 +49,6 @@ import { createMareStore, type MareStore, type ModelTargetScope } from "./state/
 import {
   focusElementSafely,
   isComposingKeyEvent,
-  isProtocolAtLeast,
   isUsableFocusElement,
   isWebAvailableCommand,
 } from "./lib/utils";
@@ -243,7 +242,6 @@ export function App(props: AppProps) {
     }
   };
 
-  const protoVer = () => store.protocolVersion() ?? store.lastKnownProtocolVersion();
   const visibleApproval = createMemo(() =>
     selectVisibleQueueItem(
       store.pendingApprovals(),
@@ -1572,27 +1570,8 @@ export function App(props: AppProps) {
                 <div class="auth-banner" role="alert">
                   <div>
                     <strong>Not authenticated.</strong>{" "}
-                    <Show
-                      when={isProtocolAtLeast(protoVer(), 3, 1)}
-                      fallback={
-                        <Show
-                          when={protoVer() === "3.0"}
-                          fallback={
-                            <>
-                              Run <code>mare --web</code> (or <code>mare web url</code>) in your
-                              terminal and open the UI URL with <code>?token=...</code> to
-                              establish a session cookie.
-                            </>
-                          }
-                        >
-                          Run <code>mare --web</code> in your terminal and open the UI URL with{" "}
-                          <code>?token=...</code> to establish a session cookie.
-                        </Show>
-                      }
-                    >
-                      Run <code>mare web url</code> in your terminal and open the printed{" "}
-                      <code>/?token=...</code> link to establish a session cookie.
-                    </Show>
+                    Run <code>mare web url</code> in your terminal and open the printed{" "}
+                    <code>/?token=...</code> link to establish a session cookie.
                   </div>
                   <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
                     Retry
@@ -1620,27 +1599,8 @@ export function App(props: AppProps) {
                 <div class="auth-banner" role="status">
                   <div>
                     Connection lost ({store.connectionDetail() || "retrying automatically"}).{" "}
-                    <Show
-                      when={isProtocolAtLeast(protoVer(), 3, 1)}
-                      fallback={
-                        <Show
-                          when={protoVer() === "3.0"}
-                          fallback={
-                            <>
-                              Make sure <code>mare --web</code> is running, and reopen with{" "}
-                              <code>?token=...</code> (or <code>mare web url</code> on 3.1+) if
-                              the token changed.
-                            </>
-                          }
-                        >
-                          Make sure <code>mare --web</code> is running, and reopen with{" "}
-                          <code>?token=...</code> if the token changed.
-                        </Show>
-                      }
-                    >
-                      Make sure <code>mare --web</code> is running, or run <code>mare web url</code>{" "}
-                      to reopen with <code>/?token=...</code> if the token changed.
-                    </Show>
+                    Make sure <code>mare --web</code> is running, or run <code>mare web url</code>{" "}
+                    to reopen with <code>/?token=...</code> if the token changed.
                   </div>
                   <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
                     Reconnect now

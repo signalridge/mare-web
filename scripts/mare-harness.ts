@@ -14,6 +14,14 @@ export const REPO_ROOT = resolve(import.meta.dir, "..");
 export const DIST_INDEX = join(REPO_ROOT, "plugins/web-ui/dist/index.html");
 export const MANIFEST_PATH = join(REPO_ROOT, "plugins/web-ui/web-build.json");
 
+const parsedTimeoutScale = Number(process.env.MARE_E2E_TIMEOUT_SCALE);
+export const E2E_TIMEOUT_SCALE =
+  Number.isFinite(parsedTimeoutScale) && parsedTimeoutScale > 0 ? parsedTimeoutScale : 1;
+
+export function scaleTimeout(ms: number): number {
+  return Math.ceil(ms * E2E_TIMEOUT_SCALE);
+}
+
 export interface MareTestHarness {
   workDir: string;
   wsDir: string;
@@ -161,6 +169,8 @@ export async function startMareWebHarness(opts?: {
     "model=faux/echo",
     "--set",
     'webserver.accept_partial=["fs_host_protect"]',
+    "--set",
+    'plugins.permissions.accept_partial=["fs_host_protect"]',
   ];
   if (opts?.preset) {
     args.push("--set", `plugins.permissions.preset=${opts.preset}`);
@@ -176,7 +186,7 @@ export async function startMareWebHarness(opts?: {
       stdin: "ignore",
     });
 
-    const readyDeadline = Date.now() + 10_000;
+    const readyDeadline = Date.now() + scaleTimeout(10_000);
     let ready = false;
     while (Date.now() < readyDeadline) {
       try {

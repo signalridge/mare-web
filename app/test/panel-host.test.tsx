@@ -78,7 +78,7 @@ function makePanel(overrides: Partial<PanelView> = {}): PanelView {
     scope: "session",
     requires_services: [{ service: "usage", methods: ["get"] }],
     order: 10,
-    mount_generation: "mg-1",
+    asset_epoch: "mg-1",
     asset_id: "asset-1",
     dist_digest: DIGEST_A,
     methods: ["usage.get"],
@@ -266,8 +266,8 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
     expect(mountEvents.some((e) => e.type === "dispose" && e.instanceId === "inst-1")).toBe(true);
     expect(mountEvents.some((e) => e.type === "mount" && e.sessionId === "s2")).toBe(true);
 
-    // 5. mount_generation bump triggers full DISPOSE -> remount
-    setPanel(makePanel({ mount_generation: "mg-2", dist_digest: DIGEST_B }));
+    // 5. asset_epoch / dist_digest bump triggers full DISPOSE -> remount
+    setPanel(makePanel({ asset_epoch: "mg-2", dist_digest: DIGEST_B }));
     await connectCurrentIframe();
     expect(mountEvents.some((e) => e.type === "dispose" && e.instanceId === client2.context.binding.instance_id)).toBe(true);
     expect(mountEvents.some((e) => e.type === "mount" && e.gen === "mg-2")).toBe(true);
@@ -275,7 +275,7 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
     // 6. ready: true -> false unmounts iframe completely and shows unavailable badge
     setPanel(
       makePanel({
-        mount_generation: "mg-3",
+        asset_epoch: "mg-3",
         ready: false,
         unavailable_reason: { code: "service_missing", service: "usage" },
       }),
@@ -341,7 +341,6 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
         panel={makePanel({
           scope: "host",
           entry_url: "/ui/index.html",
-          mount_generation: undefined,
           asset_epoch: "ep-shell-1",
           provenance: { status: "local_dev", local: true, dirty: true },
         })}
@@ -362,7 +361,6 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
     const [panel, setPanel] = createSignal<PanelView>(
       makePanel({
         scope: "host",
-        mount_generation: undefined,
         asset_epoch: "ep-cap-1",
         requires_services: [{ service: "usage", methods: ["get"] }],
         methods: ["usage.get"],
@@ -405,7 +403,6 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
     setPanel(
       makePanel({
         scope: "host",
-        mount_generation: undefined,
         asset_epoch: "ep-cap-1",
         requires_services: [{ service: "usage", methods: ["totals"] }],
         methods: ["usage.totals"],
@@ -437,6 +434,7 @@ describe("createMareStore panel & asset RPC integration", () => {
               server: { name: "mare", version: "1.1.0" },
               capabilities: {
                 methods: [
+                  "services.list",
                   "webserver.list_panels",
                   "webserver.list_assets",
                   "usage.get",
@@ -486,6 +484,26 @@ describe("createMareStore panel & asset RPC integration", () => {
             });
           } else if (msg.method === "session.list_items") {
             reply({ data: [] });
+          } else if (msg.method === "services.list") {
+            reply({
+              data: [
+                {
+                  name: "usage",
+                  methods: {
+                    get: {
+                      scope: "session",
+                      parameters: { type: "object", properties: { session_id: { type: "string" }, expected_epoch: { type: "string" } } },
+                    },
+                  },
+                },
+                {
+                  name: "webserver",
+                  methods: {
+                    get: { scope: "host", parameters: { type: "object", properties: {} } },
+                  },
+                },
+              ],
+            });
           } else if (msg.method === "webserver.list_assets") {
             reply({
               data: [
@@ -515,7 +533,6 @@ describe("createMareStore panel & asset RPC integration", () => {
               slot: "inspector",
               scope: "host",
               order: 20,
-              mount_generation: undefined,
               asset_epoch: hostEpoch,
               requires_services: [{ service: "webserver", methods: ["get"] }],
               methods: undefined,
@@ -535,7 +552,6 @@ describe("createMareStore panel & asset RPC integration", () => {
                     slot: "main",
                     scope: "session",
                     order: 10,
-                    mount_generation: undefined,
                     asset_epoch: epoch,
                     dist_digest: currentAssetDigest,
                     requires_services: [{ service: "usage", methods: ["get"] }],
@@ -697,14 +713,20 @@ describe("createMareStore panel & asset RPC integration", () => {
     ).rejects.toMatchObject({ code: "method_not_allowed" });
 
     // Fail-closed: empty methods list (`requires_services: [{ service: "usage" }]` or `methods: []`) must reject
+    const emptyPanel = makePanel({
+      asset_epoch: "s1-ep-2",
+      requires_services: [{ service: "usage" }],
+      methods: undefined,
+    });
+    const emptyOpened = await store.openPanel(emptyPanel);
     await expect(
       store.callPanelMethod(
-        "local-empty-1",
+        emptyOpened.instance_id,
         "usage.get",
         {},
         {
           signal: ac.signal,
-          instanceId: "local-empty-1",
+          instanceId: emptyOpened.instance_id,
           connectionGeneration: store.connectionGeneration(),
           viewGeneration: 0,
           mountGeneration: "s1-ep-2",
@@ -712,18 +734,13 @@ describe("createMareStore panel & asset RPC integration", () => {
             scope: "session",
             plugin: sessionPanel.plugin,
             panel_id: sessionPanel.panel_id,
-            instance_id: "local-empty-1",
+            instance_id: emptyOpened.instance_id,
             mount_generation: "s1-ep-2",
             session_id: "s1",
             session_epoch: "ep1",
           },
         },
-        makePanel({
-          asset_epoch: "s1-ep-2",
-          mount_generation: undefined,
-          requires_services: [{ service: "usage" }],
-          methods: undefined,
-        }),
+        emptyPanel,
       ),
     ).rejects.toMatchObject({ code: "method_not_allowed" });
 
@@ -783,7 +800,7 @@ describe("createMareStore panel & asset RPC integration", () => {
     store.stop();
   });
 
-  test("surfaces non-method_not_found list_panels errors and enforces openPanel narrowed methods", async () => {
+  test("surfaces non-method_not_found list_panels errors and fails closed when service metadata is missing", async () => {
     let ws!: MockSocket;
     const store = createMareStore({
       url: "ws://localhost/rpc",
@@ -792,10 +809,10 @@ describe("createMareStore panel & asset RPC integration", () => {
           const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
           if (msg.method === "initialize") {
             reply({
-              protocol_version: "3.1",
+              protocol_version: "3.2",
               server: { name: "mare", version: "1.1.0" },
               capabilities: {
-                methods: ["webserver.list_panels", "webserver.open_panel", "usage.get", "usage.reset"],
+                methods: ["webserver.list_panels", "usage.get"],
                 callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
               },
               session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
@@ -813,13 +830,6 @@ describe("createMareStore panel & asset RPC integration", () => {
               jsonrpc: "2.0",
               id: msg.id,
               error: { code: -32602, message: "unexpected parameter target", data: { code: "invalid_params" } },
-            });
-          } else if (msg.method === "webserver.open_panel") {
-            reply({
-              instance_id: "srv-narrow-1",
-              mount_generation: "ep-1",
-              entry_url: "/panels/ci-fixture.html",
-              methods: ["usage.get"],
             });
           } else {
             reply({});
@@ -839,17 +849,17 @@ describe("createMareStore panel & asset RPC integration", () => {
 
     const panel = makePanel({
       asset_epoch: "ep-1",
-      mount_generation: undefined,
-      methods: ["usage.get", "usage.reset"],
+      methods: ["usage.get"],
     });
     const opened = await store.openPanel(panel);
-    expect(opened.instance_id).toBe("srv-narrow-1");
+    expect(opened.methods).toEqual(["usage.get"]);
 
+    // Fail-closed: calling a session panel method without services.list metadata rejects instead of stripping session_id
     const ac = new AbortController();
     await expect(
       store.callPanelMethod(
         opened.instance_id,
-        "usage.reset",
+        "usage.get",
         {},
         {
           signal: ac.signal,
@@ -869,18 +879,19 @@ describe("createMareStore panel & asset RPC integration", () => {
         },
         panel,
       ),
-    ).rejects.toMatchObject({ code: "method_not_allowed" });
+    ).rejects.toMatchObject({ code: "service_metadata_unavailable" });
 
     store.stop();
   });
 
-  test("applies per-method session_id/expected_epoch scoping and restores active sessionPanels if deleteSession fails", async () => {
+  test("applies per-method session_id/expected_epoch scoping, surfaces server stale_session, and restores active sessionPanels if deleteSession fails", async () => {
     let ws!: MockSocket;
     let sessionDeletePendingResolve: (() => void) | null = null;
     const sentMethods: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
 
     let catalogMethods = ["mcp.list_servers", "options.get", "usage.get", "spill.read", "message.append"];
     let catalogRemoved = false;
+    let returnStaleEpoch = false;
     const store = createMareStore({
       url: "ws://localhost/rpc",
       socketFactory: () => {
@@ -888,10 +899,10 @@ describe("createMareStore panel & asset RPC integration", () => {
           const reply = (result: unknown) => emit({ jsonrpc: "2.0", id: msg.id, result });
           if (msg.method === "initialize") {
             reply({
-              protocol_version: "3.1",
+              protocol_version: "3.2",
               server: { name: "mare", version: "1.1.0" },
               capabilities: {
-                methods: ["webserver.list_panels", "mcp.list_servers", "options.get", "usage.get", "spill.read", "message.append"],
+                methods: ["services.list", "webserver.list_panels", "mcp.list_servers", "options.get", "usage.get", "spill.read", "message.append"],
                 callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
               },
               session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
@@ -906,6 +917,39 @@ describe("createMareStore panel & asset RPC integration", () => {
             });
           } else if (msg.method === "session.list_items") {
             reply({ data: [] });
+          } else if (msg.method === "services.list") {
+            reply({
+              data: [
+                {
+                  name: "mcp",
+                  methods: { list_servers: { scope: "host", parameters: { type: "object", properties: {} } } },
+                },
+                {
+                  name: "options",
+                  methods: {
+                    get: { scope: "host", parameters: { type: "object", properties: { session_id: { type: "string" } } } },
+                  },
+                },
+                {
+                  name: "usage",
+                  methods: {
+                    get: { scope: "session", parameters: { type: "object", properties: { session_id: { type: "string" }, expected_epoch: { type: "string" } } } },
+                  },
+                },
+                {
+                  name: "spill",
+                  methods: {
+                    read: { scope: "session", parameters: { type: "object", properties: { session_id: { type: "string" }, expected_epoch: { type: "string" } } } },
+                  },
+                },
+                {
+                  name: "message",
+                  methods: {
+                    append: { scope: "session", parameters: { type: "object", properties: { session_id: { type: "string" }, expected_epoch: { type: "string" } } } },
+                  },
+                },
+              ],
+            });
           } else if (msg.method === "webserver.list_panels") {
             reply({
               data: catalogRemoved
@@ -916,7 +960,6 @@ describe("createMareStore panel & asset RPC integration", () => {
                       panel_id: "main",
                       slot: "main",
                       scope: "session",
-                      mount_generation: undefined,
                       asset_epoch: "ep-mc-1",
                       methods: catalogMethods,
                     }),
@@ -940,6 +983,14 @@ describe("createMareStore panel & asset RPC integration", () => {
             msg.method === "message.append"
           ) {
             sentMethods.push({ method: msg.method, params: msg.params });
+            if (returnStaleEpoch && msg.method === "usage.get") {
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "stale session epoch", data: { code: "stale_session" } },
+              });
+              return;
+            }
             reply({ ok: true });
           } else {
             reply({});
@@ -998,7 +1049,14 @@ describe("createMareStore panel & asset RPC integration", () => {
       });
     }
 
-    // Live catalog narrowing must revoke expired grants even with old instance lease
+    // Server-enforced stale_session errors surface cleanly as PanelSdkError
+    returnStaleEpoch = true;
+    await expect(
+      store.callPanelMethod(opened.instance_id, "usage.get", {}, ctx, panel),
+    ).rejects.toMatchObject({ code: "stale_session" });
+    returnStaleEpoch = false;
+
+    // Live catalog narrowing followed by remounted instance rejects expired grants
     catalogMethods = ["usage.get"];
     ws.emit({
       jsonrpc: "2.0",
@@ -1006,8 +1064,20 @@ describe("createMareStore panel & asset RPC integration", () => {
       params: { revision: 2, session_id: "s1", reason: "grants_narrowed", asset_epoch: "ep-mc-1" },
     });
     await Bun.sleep(25);
+    const narrowedPanel = store.sessionPanels()[0]!;
+    const narrowedOpened = await store.openPanel(narrowedPanel);
     await expect(
-      store.callPanelMethod(opened.instance_id, "spill.read", {}, ctx, panel),
+      store.callPanelMethod(
+        narrowedOpened.instance_id,
+        "spill.read",
+        {},
+        {
+          ...ctx,
+          instanceId: narrowedOpened.instance_id,
+          binding: { ...ctx.binding, instance_id: narrowedOpened.instance_id },
+        },
+        narrowedPanel,
+      ),
     ).rejects.toMatchObject({ code: "method_not_allowed" });
 
     // Failed active deleteSession keeps activeSession non-null while in-flight and restores sessionPanels on error
@@ -1097,7 +1167,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         slot: "inspector",
         scope: "session",
         asset_id: undefined,
-        mount_generation: undefined,
         asset_epoch: "ep-rel-1",
         dist_digest: DIGEST_A,
         provenance: {
@@ -1117,7 +1186,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         title: "Pinned Tool",
         slot: "main",
         scope: "host",
-        mount_generation: undefined,
         asset_epoch: "ep-pin-1",
         ready: false,
         unavailable_reason: "missing active session kernel for required service 'metrics'",
@@ -1128,7 +1196,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         title: "Dev Admin",
         slot: "inspector",
         scope: "host",
-        mount_generation: undefined,
         asset_epoch: "ep-dev-1",
         dist_digest: DIGEST_B,
         ready: false,
@@ -1140,7 +1207,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         title: "Drifted Panel",
         slot: "inspector",
         scope: "host",
-        mount_generation: undefined,
         asset_epoch: "ep-bad-1",
         dist_digest: DIGEST_B,
         ready: false,
@@ -1318,7 +1384,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
                 title: "Stable Main Panel",
                 slot: "main",
                 scope: "session",
-                mount_generation: undefined,
                 asset_epoch: "ep-stable-1",
               }),
             ];
@@ -1330,7 +1395,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
                   title: "Sibling Panel",
                   slot: "inspector",
                   scope: "host",
-                  mount_generation: undefined,
                   asset_epoch: "ep-extra-1",
                 }),
               );
@@ -1406,7 +1470,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         slot: "inspector",
         scope: "host",
         asset_id: undefined,
-        mount_generation: undefined,
         asset_epoch: "ep-rel",
       }),
       makePanel({
@@ -1416,7 +1479,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         slot: "inspector",
         scope: "host",
         asset_id: undefined,
-        mount_generation: undefined,
         asset_epoch: "ep-old",
       }),
     ]);
@@ -1469,7 +1531,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         slot: "inspector",
         scope: "host",
         asset_id: undefined,
-        mount_generation: undefined,
         asset_epoch: "ep-rel",
       }),
       makePanel({
@@ -1479,7 +1540,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         slot: "inspector",
         scope: "host",
         asset_id: undefined,
-        mount_generation: undefined,
         asset_epoch: "ep-old",
       }),
     ]);
@@ -1859,7 +1919,6 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
                   panel_id: "hub",
                   slot: "main",
                   scope: "session",
-                  mount_generation: undefined,
                   asset_epoch: "ep-hub-1",
                   methods: [
                     "todo.snapshot",
@@ -2101,7 +2160,6 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
                   panel_id: "main",
                   slot: "main",
                   scope: "session",
-                  mount_generation: undefined,
                   asset_epoch: `ep-${sid}`,
                   methods: ["evolving.op"],
                 }),
@@ -2230,7 +2288,6 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
       panel_id: "main",
       slot: "main",
       scope: "session",
-      mount_generation: undefined,
       asset_epoch: "ep-s2-upgraded",
       methods: [],
     });
@@ -2438,7 +2495,6 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
                   panel_id: "main",
                   slot: "main",
                   scope: "session",
-                  mount_generation: undefined,
                   asset_epoch: `ep-${sid}`,
                   methods: ["schedule.toggle_durable"],
                 }),
@@ -2647,7 +2703,7 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
               protocol_version: "3.1",
               server: { name: "mare", version: "1.3.0" },
               capabilities: {
-                methods: ["webserver.list_panels", "webserver.list_assets", "webserver.open_panel"],
+                methods: ["webserver.list_panels", "webserver.list_assets"],
                 callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
               },
               session: { session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
@@ -2660,22 +2716,13 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
                 makePanel({
                   slot: "main",
                   scope: "host",
-                  mount_generation: "mg-theme",
+                  asset_epoch: "mg-theme",
                   dist_digest: DIGEST_A,
                 }),
               ],
             });
           } else if (msg.method === "webserver.list_assets") {
             reply({ data: [] });
-          } else if (msg.method === "webserver.open_panel") {
-            reply({
-              instance_id: "inst-theme",
-              panel: { plugin: "ci-fixture-panel", panel_id: "overview" },
-              entry_url: "/panels/ci-fixture.html",
-              dist_digest: DIGEST_A,
-              mount_generation: "mg-theme",
-              methods: [],
-            });
           } else if (msg.method === "ui.attach") {
             reply({ session_id: "s1", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
           } else if (msg.method === "events.subscribe") {

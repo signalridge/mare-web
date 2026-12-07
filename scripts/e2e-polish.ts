@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
-import { startMareWebHarness } from "./mare-harness";
+import { scaleTimeout, startMareWebHarness } from "./mare-harness";
 
 const screenshotDir = process.env.SCREENSHOT_DIR;
 if (screenshotDir) {
@@ -86,7 +86,7 @@ async function runResilienceTest(
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
         "connected" && document.body.innerText.includes("READ"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
 
   // Turn 1: Complete and persist a full turn with approval
@@ -94,27 +94,27 @@ async function runResilienceTest(
   await textarea.fill("Turn 1 prompt before server crash");
   await textarea.press("Enter");
   const approvalCard = page.locator('[data-component="approval-card"]');
-  await approvalCard.waitFor({ state: "visible", timeout: 10_000 });
+  await approvalCard.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   await approvalCard.getByRole("button", { name: "Allow once" }).click();
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Done! Turn 1 completed cleanly.") &&
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
 
   // Turn 2: Trigger mid-turn active state (paused on approval), then SIGKILL mare
   await textarea.fill("Turn 2 prompt interrupted mid-turn");
   await textarea.press("Enter");
-  await approvalCard.waitFor({ state: "visible", timeout: 10_000 });
+  await approvalCard.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
 
   expectingDisconnectErrors = true;
   harness.stopServer();
   await page.waitForFunction(
     () => document.body.innerText.includes("Connection lost"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "15-resilience-disconnected.png") });
@@ -129,7 +129,7 @@ async function runResilienceTest(
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
         "connected" || document.body.innerText.includes("Login required"),
     null,
-    { timeout: 15_000 },
+    { timeout: scaleTimeout(15_000) },
   );
   const needsReauth = await page.evaluate(() => document.body.innerText.includes("Login required"));
   if (needsReauth) {
@@ -146,7 +146,7 @@ async function runResilienceTest(
     },
     null,
     {
-      timeout: 15_000,
+      timeout: scaleTimeout(15_000),
     },
   );
   // On process restart, mare may open a fresh boot session while keeping Turn 1's session persisted on disk;
@@ -162,7 +162,7 @@ async function runResilienceTest(
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
         "connected" && document.body.innerText.includes("Done! Turn 1 completed cleanly."),
     null,
-    { timeout: 15_000 },
+    { timeout: scaleTimeout(15_000) },
   );
   expectingDisconnectErrors = false;
 
@@ -175,7 +175,7 @@ async function runResilienceTest(
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") !==
         "connected" && document.body.innerText.includes("Connection lost"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   if (!(await textarea.isDisabled())) {
     await textarea.fill("Offline write should never replay");
@@ -189,7 +189,7 @@ async function runResilienceTest(
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
         "connected" && document.body.innerText.includes("Done! Turn 1 completed cleanly."),
     null,
-    { timeout: 15_000 },
+    { timeout: scaleTimeout(15_000) },
   );
   expectingDisconnectErrors = false;
 
@@ -318,7 +318,7 @@ async function runResilienceTest(
         "connected" &&
       document.body.innerText.includes("First half before drop. Second half after reconnect."),
     null,
-    { timeout: 15_000 },
+    { timeout: scaleTimeout(15_000) },
   );
   expectingDisconnectErrors = false;
   const dedupCheck = await streamPage.evaluate(() => {
@@ -471,7 +471,7 @@ async function runPerformance1000TurnsBenchmark(
   await page.waitForFunction(
     () => document.body.innerText.includes("Turn 999") && document.querySelectorAll(".entry-row").length > 0,
     null,
-    { timeout: 20_000 },
+    { timeout: scaleTimeout(20_000) },
   );
   const replayElapsedMs = Math.round((performance.now() - replayStartMs) * 10) / 10;
 
@@ -540,7 +540,7 @@ async function runPerformance1000TurnsBenchmark(
   await page.waitForFunction(
     () => document.body.innerText.includes("[stream-chunk-199]"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   const delta200Ms = Math.round((performance.now() - streamStart) * 10) / 10;
 
@@ -630,7 +630,7 @@ async function runDesktopKeyboardAriaTest(
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
         "connected" && document.body.innerText.includes("READ"),
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
 
   // Check landmarks & ARIA attributes
@@ -654,7 +654,7 @@ async function runDesktopKeyboardAriaTest(
   }
   const reasoningTrigger = page.locator('[data-component="reasoning-block"] button.collapsible-trigger').first();
   const toolTrigger = page.locator('[data-component="tool-card"] button.collapsible-trigger').first();
-  await reasoningTrigger.waitFor({ state: "visible", timeout: 10_000 });
+  await reasoningTrigger.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   assert((await reasoningTrigger.getAttribute("aria-expanded")) === "false", "Reasoning starts collapsed");
   assert((await toolTrigger.getAttribute("aria-expanded")) === "false", "Tool card starts collapsed");
 
@@ -668,7 +668,7 @@ async function runDesktopKeyboardAriaTest(
         .querySelector('[data-component="tool-card"] button.collapsible-trigger')
         ?.getAttribute("aria-expanded") === "true",
     null,
-    { timeout: 5_000 },
+    { timeout: scaleTimeout(5_000) },
   );
   await page.keyboard.press("Control+o");
   await page.waitForFunction(
@@ -677,7 +677,7 @@ async function runDesktopKeyboardAriaTest(
         .querySelector('[data-component="reasoning-block"] button.collapsible-trigger')
         ?.getAttribute("aria-expanded") === "false",
     null,
-    { timeout: 5_000 },
+    { timeout: scaleTimeout(5_000) },
   );
 
   // #52: '?' on empty focused composer inserts literal '?' rather than hijacking focus to Command Palette;
@@ -691,29 +691,29 @@ async function runDesktopKeyboardAriaTest(
   await textarea.fill("");
   await page.locator('[data-component="mare-app"] header button').first().focus();
   await page.keyboard.press("?");
-  await palette.waitFor({ state: "visible", timeout: 5_000 });
+  await palette.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   await page.keyboard.press("Escape");
-  await palette.waitFor({ state: "hidden", timeout: 5_000 });
+  await palette.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
   await textarea.focus();
 
   // Ctrl+K opens Command Palette, filter "model", screenshot, press Enter -> Model picker opens
   await page.keyboard.press("Control+k");
-  await palette.waitFor({ state: "visible", timeout: 5_000 });
+  await palette.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   await page.keyboard.type("model");
   await page.waitForTimeout(100);
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "20-command-palette.png") });
   }
   await page.keyboard.press("Enter");
-  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   await page.keyboard.press("Escape");
-  await page.locator(".dialog-content").waitFor({ state: "hidden", timeout: 5_000 });
+  await page.locator(".dialog-content").waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
   // Alt+P TUI shortcut opens Model picker directly
   await page.keyboard.press("Alt+p");
-  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator(".dialog-content").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   await page.keyboard.press("Escape");
-  await page.locator(".dialog-content").waitFor({ state: "hidden", timeout: 5_000 });
+  await page.locator(".dialog-content").waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
   await context.close();
 }
@@ -742,7 +742,7 @@ async function runMobileTouchTest(
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false" &&
       document.querySelectorAll(".session-item").length >= 1,
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
 
   const sidebar = page.locator("#sessions-sidebar");
@@ -774,7 +774,7 @@ async function runMobileTouchTest(
 
   // Tap hamburger button to open drawer, check visible action buttons (>=44px row, no hover needed), and switch to persisted session
   await page.locator('button[aria-controls="sessions-sidebar"]').tap();
-  await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   assert((await sidebar.getAttribute("aria-hidden")) === "false", "Sidebar should be open after tap");
 
   const drawerMetrics = await page.evaluate(() => {
@@ -802,19 +802,19 @@ async function runMobileTouchTest(
   } else {
     await page.locator('[data-component="sidebar-backdrop"]').tap({ position: { x: 340, y: 400 } });
   }
-  await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: 5_000 });
+  await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
   assert((await sidebar.getAttribute("aria-hidden")) === "true", "Sidebar should close on selection/backdrop tap");
 
   // Re-open and verify backdrop tap specifically closes and restores focus to hamburger button
   await page.locator('button[aria-controls="sessions-sidebar"]').tap();
-  await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   await page.locator('[data-component="sidebar-backdrop"]').tap({ position: { x: 340, y: 400 } });
-  await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: 5_000 });
+  await page.locator('[data-component="sidebar-backdrop"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
   const focusedControls = await page.evaluate(() => document.activeElement?.getAttribute("aria-controls"));
   assert(focusedControls === "sessions-sidebar", `Expected focus restored to sidebar toggle, got ${focusedControls}`);
 
   await page.waitForFunction(() => document.body.innerText.includes("Turn 1"), null, {
-    timeout: 10_000,
+    timeout: scaleTimeout(10_000),
   });
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "19-mobile-chat.png") });

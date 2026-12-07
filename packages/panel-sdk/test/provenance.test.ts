@@ -78,66 +78,39 @@ describe("formatProvenanceDisplay", () => {
     expect(missing.summary).toBe("local dev · clean · assets_missing");
   });
 
-  test("unverified and mismatch refuse verified status and surface lock drift", () => {
-    // Missing tag cannot be promoted to release_verified even if provenance_status claims it
-    const forgedRelease = formatProvenanceDisplay({
+  test("renders server-reported mismatch and unverified directly without downgrading release_verified", () => {
+    const trustedRelease = formatProvenanceDisplay({
       provenance_status: "release_verified",
-      branch: "main",
-      manifest_version: "1.0.0",
+      release_tag: "v0.1.0",
       commit: COMMIT_A,
       dist_digest: DIGEST,
     });
-    expect(forgedRelease.status).toBe("unverified");
-    expect(forgedRelease.verified).toBe(false);
-    expect(forgedRelease.admissible).toBe(false);
+    expect(trustedRelease.status).toBe("release_verified");
+    expect(trustedRelease.verified).toBe(true);
+    expect(trustedRelease.admissible).toBe(true);
+    expect(trustedRelease.badge).toBe("v0.1.0");
 
-    // Lock drift between HEAD and locked_commit downgrades to mismatch and shows both OIDs
-    const drifted = formatProvenanceDisplay({
-      provenance_status: "release_verified",
-      release_tag: "v0.1.0",
-      source_commit: SOURCE_COMMIT,
+    const mismatchWithDrift = formatProvenanceDisplay({
+      provenance_status: "mismatch",
       commit: COMMIT_A,
       locked_commit: COMMIT_B,
-      dist_digest: DIGEST,
-    });
-    expect(drifted.status).toBe("mismatch");
-    expect(drifted.verified).toBe(false);
-    expect(drifted.admissible).toBe(false);
-    expect(drifted.lock_drift).toBe(true);
-    expect(drifted.summary).toContain("HEAD 1111111 != lock 2222222");
-
-    // Hash mismatch
-    const hashBad = formatProvenanceDisplay({
-      provenance_status: "mismatch",
       content_hash_status: "mismatch",
-      commit: COMMIT_A,
       dist_digest: DIGEST,
     });
-    expect(hashBad.status).toBe("mismatch");
-    expect(hashBad.verified).toBe(false);
-    expect(hashBad.admissible).toBe(false);
+    expect(mismatchWithDrift.status).toBe("mismatch");
+    expect(mismatchWithDrift.verified).toBe(false);
+    expect(mismatchWithDrift.admissible).toBe(false);
+    expect(mismatchWithDrift.lock_drift).toBe(true);
+    expect(mismatchWithDrift.summary).toContain("HEAD 1111111 != lock 2222222");
+    expect(mismatchWithDrift.summary).toContain("content_hash mismatch");
 
-    // release_verified requires source_commit explicitly (never falls back to release commit)
-    const missingSource = formatProvenanceDisplay({
-      provenance_status: "release_verified",
-      release_tag: "v0.1.0",
-      commit: COMMIT_A,
+    const unverified = formatProvenanceDisplay({
+      provenance_status: "unverified",
       dist_digest: DIGEST,
     });
-    expect(missingSource.status).toBe("unverified");
-    expect(missingSource.verified).toBe(false);
-    expect(missingSource.admissible).toBe(false);
-
-    // Control characters in release_tag must be rejected
-    const ctrlTag = formatProvenanceDisplay({
-      provenance_status: "release_verified",
-      release_tag: "v0.1.0\ninjected",
-      source_commit: SOURCE_COMMIT,
-      commit: COMMIT_A,
-      dist_digest: DIGEST,
-    });
-    expect(ctrlTag.status).toBe("unverified");
-    expect(ctrlTag.verified).toBe(false);
-    expect(ctrlTag.details.release_tag).toBeUndefined();
+    expect(unverified.status).toBe("unverified");
+    expect(unverified.verified).toBe(false);
+    expect(unverified.admissible).toBe(false);
+    expect(unverified.summary).toBe("unverified · dist aaaaaaaaaaaa");
   });
 });

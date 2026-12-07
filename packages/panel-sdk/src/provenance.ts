@@ -87,10 +87,9 @@ export function shortDigest(digest: string): string {
 }
 
 /**
- * Format asset/plugin provenance into a safe, unambiguous UI representation covering all 4
- * contract cases (`release_verified`, `commit_pin`, `local_dev`, `unverified` / `mismatch`).
- * Never falls back to manifest `version` or `branch` as a fake `release_tag`, and never
- * promotes missing or drifted metadata to `release_verified`.
+ * Format server-reported asset/plugin provenance for UI display.
+ * Trusts the server's `provenance_status` directly without client-side
+ * recomputation or downgrading.
  */
 export function formatProvenanceDisplay(input: AssetProvenanceInput): ProvenanceDisplay {
   const releaseTag = isValidReleaseTag(input.release_tag) ? input.release_tag.trim() : undefined;
@@ -102,10 +101,6 @@ export function formatProvenanceDisplay(input: AssetProvenanceInput): Provenance
     ? input.source_commit.toLowerCase()
     : undefined;
   const distDigest = isValidSha256Digest(input.dist_digest) ? input.dist_digest : undefined;
-
-  const lockDrift = Boolean(commit && lockedCommit && commit !== lockedCommit);
-  const hashMismatch =
-    input.provenance_status === "mismatch" || input.content_hash_status === "mismatch";
 
   const details: ProvenanceDisplayDetails = {
     ...(releaseTag ? { release_tag: releaseTag } : {}),
@@ -124,55 +119,21 @@ export function formatProvenanceDisplay(input: AssetProvenanceInput): Provenance
     ...(typeof input.dirty === "boolean" ? { dirty: input.dirty } : {}),
   };
 
-  let effectiveStatus: ProvenanceStatus;
-  if (hashMismatch || lockDrift) {
-    effectiveStatus = "mismatch";
-  } else if (input.provenance_status === "release_verified") {
-    const hasAllReleaseEvidence = Boolean(
-      releaseTag &&
-        distDigest &&
-        sourceCommit &&
-        input.dirty !== true &&
-        input.local !== true &&
-        !input.assets_missing,
-    );
-    if (hasAllReleaseEvidence) {
-      effectiveStatus = "release_verified";
-    } else if (input.local === true || input.dirty === true) {
-      effectiveStatus = "local_dev";
-    } else {
-      effectiveStatus = "unverified";
-    }
-  } else if (input.provenance_status === "commit_pin") {
-    const hasPinEvidence = Boolean(
-      (commit || lockedCommit) &&
-        distDigest &&
-        input.dirty !== true &&
-        input.local !== true &&
-        !input.assets_missing,
-    );
-    if (hasPinEvidence) {
-      effectiveStatus = "commit_pin";
-    } else if (input.local === true || input.dirty === true) {
-      effectiveStatus = "local_dev";
-    } else {
-      effectiveStatus = "unverified";
-    }
-  } else if (
-    input.provenance_status === "local_dev" ||
-    (!input.provenance_status && (input.local === true || input.dirty === true))
-  ) {
-    effectiveStatus = "local_dev";
-  } else {
-    effectiveStatus = "unverified";
-  }
+  const status: ProvenanceStatus =
+    input.provenance_status ??
+    (input.local === true || input.dirty === true ? "local_dev" : "unverified");
 
-  switch (effectiveStatus) {
+  switch (status) {
     case "release_verified": {
+      const parts = [
+        releaseTag ?? "release verified",
+        sourceCommit ? `source ${shortOid(sourceCommit)}` : commit ? `commit ${shortOid(commit)}` : null,
+        distDigest ? `dist ${shortDigest(distDigest)}` : null,
+      ].filter((p): p is string => Boolean(p));
       return {
         status: "release_verified",
-        summary: `${releaseTag!} · source ${shortOid(sourceCommit!)} · dist ${shortDigest(distDigest!)}`,
-        badge: releaseTag!,
+        summary: parts.join(" · "),
+        badge: releaseTag ?? "release verified",
         verified: true,
         admissible: true,
         lock_drift: false,
@@ -180,11 +141,16 @@ export function formatProvenanceDisplay(input: AssetProvenanceInput): Provenance
       };
     }
     case "commit_pin": {
-      const pinRef = (commit ?? lockedCommit)!;
+      const pinRef = commit ?? lockedCommit;
+      const parts = [
+        pinRef ? `commit ${shortOid(pinRef)}` : "commit pin",
+        "no verified tag",
+        distDigest ? `dist ${shortDigest(distDigest)}` : null,
+      ].filter((p): p is string => Boolean(p));
       return {
         status: "commit_pin",
-        summary: `commit ${shortOid(pinRef)} · no verified tag · dist ${shortDigest(distDigest!)}`,
-        badge: `commit ${shortOid(pinRef)}`,
+        summary: parts.join(" · "),
+        badge: pinRef ? `commit ${shortOid(pinRef)}` : "commit pin",
         verified: false,
         admissible: true,
         lock_drift: false,
@@ -209,6 +175,7 @@ export function formatProvenanceDisplay(input: AssetProvenanceInput): Provenance
       };
     }
     case "mismatch": {
+      const lockDrift = Boolean(commit && lockedCommit && commit !== lockedCommit);
       const parts = ["provenance mismatch"];
       if (lockDrift) {
         parts.push(`HEAD ${shortOid(commit!)} != lock ${shortOid(lockedCommit!)}`);

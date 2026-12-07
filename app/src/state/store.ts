@@ -206,11 +206,8 @@ const SESSION_LIST_ITEMS_PAGE_LIMIT = 200;
 const MAX_STALE_PAGINATION_RETRIES = 2;
 const TAB_SESSION_STORAGE_KEY = "mare:web:tab-session-id";
 const DISMISSED_OVERLAYS_STORAGE_KEY = "mare:web:dismissed-overlays";
-const ACTIVE_TABS_STORAGE_KEY = "mare:web:active-tabs";
 const SESSION_SYNC_CHANNEL_NAME = "mare:web:session-sync";
 const SESSION_SYNC_STORAGE_KEY = "mare:web:session-sync-event";
-const TAB_LEASE_TTL_MS = 45_000;
-const TAB_HEARTBEAT_MS = 15_000;
 const MAX_LOCAL_DISMISSED_OVERLAYS = 64;
 
 function nonEmptyStr(v: unknown): string | null {
@@ -281,10 +278,13 @@ function formatSessionInUseReason(reason?: string | null): string {
   }
 }
 
-function formatSessionDeleteError(err: unknown): string {
+function formatSessionMutationError(action: "delete" | "archive", err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
-  if (/session is already open/i.test(raw)) {
-    return "Cannot delete this thread while it is open in another tab or client.";
+  const rpcCode = err instanceof RpcCallError ? err.rpcCode : undefined;
+  if (/session is already open/i.test(raw) || rpcCode === "busy" || rpcCode === "in_use") {
+    return action === "delete"
+      ? "Cannot delete this thread while it is open in another tab or client."
+      : "Cannot archive this thread while it is open in another tab or client.";
   }
   return raw
     .replace(/\s*\((?:\/|[A-Za-z]:[\\/])[^)]*\)/g, "")
@@ -493,107 +493,6 @@ function safeStorageSet(kind: "session" | "local", key: string, value: string | 
   }
 }
 
-/**
- * Methods that run under `Scope::Session` (or host-routed `session.*` epoch guards)
- * and accept both `session_id` and `expected_epoch`.
- */
-const EPOCH_GUARDED_SESSION_METHODS = new Set([
-  "usage.get",
-  "agent.prompt",
-  "agent.steer",
-  "agent.cancel",
-  "agent.continue",
-  "agent.wait",
-  "agent.get",
-  "agent.list_queue",
-  "agent.update_queued",
-  "agent.delete_queued",
-  "agent.list_messages",
-  "subagent.start",
-  "subagent.register_type",
-  "subagent.list_types",
-  "subagent.drain",
-  "subagent.list",
-  "subagent.get",
-  "subagent.wait",
-  "subagent.steer",
-  "subagent.cancel",
-  "permissions.get",
-  "permissions.list",
-  "permissions.set",
-  "terminal.create",
-  "terminal.send",
-  "terminal.read",
-  "terminal.signal",
-  "terminal.resize",
-  "terminal.close",
-  "terminal.list",
-  "cells.start",
-  "cells.wait",
-  "cells.cancel",
-  "cells.list",
-  "cells.get",
-  "cells.reset",
-  "cells.list_tools",
-  "jobs.list",
-  "jobs.read",
-  "jobs.background",
-  "jobs.cancel",
-  "compact.run",
-  "llm.get_model",
-  "llm.set_model",
-  "llm.set_effort",
-  "session.list_items",
-  "session.add_record",
-  "session.list_records",
-  "session.update",
-  "session.label_item",
-  "session.fork",
-  "session.snapshot",
-  "session.close",
-  "session.rewind",
-  "ui.render_markdown",
-  "ui.get_markdown",
-  "ui.cancel_markdown",
-  "ui.delete_markdown",
-  "ui.invalidate",
-  "ui.invalidate_presentations",
-  "ui.get_keymap",
-  "ui.set_keymap",
-  "ui.delete_keymap",
-  "ui.call_keymap",
-  "ui.get_select_preview",
-  "ui.update_editor",
-  "ui.send_editor",
-  "ui.set_external_editor",
-  "spill.save",
-  "spill.read",
-  "spill.delete",
-  "message.append",
-]);
-
-/**
- * Methods that target a named `session_id` but reject `expected_epoch`
- * under strict contract/serde validation.
- */
-const SESSION_ID_ONLY_METHODS = new Set([
-  "options.get",
-  "options.set",
-  "session.get",
-  "session.archive",
-  "session.unarchive",
-  "session.delete",
-  "session.get_item",
-  "session.search_items",
-  "session.trace",
-  "session.trace_item",
-  "ui.attach",
-  "ui.detach",
-  "ui.close_overlay",
-  "commands.run",
-  "ui.artifact_image",
-]);
-
 export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const persistTabSession = clientOptions.persistTabSession ?? !clientOptions.socketFactory;
   const tabId =
@@ -777,8 +676,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     {
       methods: Set<string>;
       scope: PanelScope;
-      sessionId?: string;
-      sessionEpoch?: string;
       mountGeneration: string;
     }
   >();
@@ -798,9 +695,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   let overlayActivitySeq = 0;
   let inflightCreateSession: Promise<void> | null = null;
   let inflightSwitch: { sessionId: string; promise: Promise<void> } | null = null;
-  let tabLeaseTimer: ReturnType<typeof setInterval> | null = null;
   let sessionSyncChannel: BroadcastChannel | null = null;
-  let unloadListenerBound = false;
   let storageListenerBound = false;
   let focusListenerBound = false;
   const visitedSessionIds = new Set<string>();
@@ -881,58 +776,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   function persistTabSessionId(sid: string | null): void {
     if (!persistTabSession) return;
     safeStorageSet("session", TAB_SESSION_STORAGE_KEY, sid);
-  }
-
-  function readActiveTabsMap(): Record<string, { sessionId: string | null; updatedAt: number }> {
-    if (!persistTabSession) return {};
-    const raw = safeStorageGet("local", ACTIVE_TABS_STORAGE_KEY);
-    if (!raw) return {};
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-      const now = Date.now();
-      const cleaned: Record<string, { sessionId: string | null; updatedAt: number }> = {};
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (
-          v &&
-          typeof v === "object" &&
-          typeof (v as { updatedAt?: unknown }).updatedAt === "number" &&
-          now - (v as { updatedAt: number }).updatedAt < TAB_LEASE_TTL_MS
-        ) {
-          const sid = nonEmptyStr((v as { sessionId?: unknown }).sessionId);
-          cleaned[k] = { sessionId: sid, updatedAt: (v as { updatedAt: number }).updatedAt };
-        }
-      }
-      return cleaned;
-    } catch {
-      return {};
-    }
-  }
-
-  function syncTabLease(sessionId: string | null): void {
-    if (!persistTabSession) return;
-    const map = readActiveTabsMap();
-    map[tabId] = { sessionId: nonEmptyStr(sessionId), updatedAt: Date.now() };
-    safeStorageSet("local", ACTIVE_TABS_STORAGE_KEY, JSON.stringify(map));
-  }
-
-  function removeTabLease(): void {
-    if (!persistTabSession) return;
-    const map = readActiveTabsMap();
-    if (tabId in map) {
-      delete map[tabId];
-      const keys = Object.keys(map);
-      safeStorageSet("local", ACTIVE_TABS_STORAGE_KEY, keys.length > 0 ? JSON.stringify(map) : null);
-    }
-  }
-
-  function isSessionHeldByOtherTab(sessionId: string): boolean {
-    if (!persistTabSession) return false;
-    const map = readActiveTabsMap();
-    const now = Date.now();
-    return Object.entries(map).some(
-      ([id, entry]) => id !== tabId && entry.sessionId === sessionId && now - entry.updatedAt < TAB_LEASE_TTL_MS,
-    );
   }
 
   function getComposerDraft(sessionId: string): SessionComposerDraft | null {
@@ -1049,7 +892,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         }
         clearTransientSessionUi();
         setActiveSession(null);
-        syncTabLease(null);
         return;
       }
     }
@@ -1086,24 +928,14 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     safeStorageSet("local", SESSION_SYNC_STORAGE_KEY, JSON.stringify(payload));
   }
 
-  const handlePageUnload = () => {
-    removeTabLease();
-  };
-
-  const handleTabLeaseStorage = (ev: StorageEvent) => {
+  const handleSessionSyncStorage = (ev: StorageEvent) => {
     if (ev.key === SESSION_SYNC_STORAGE_KEY && ev.newValue) {
       try {
         applySessionSyncMessage(JSON.parse(ev.newValue) as SessionSyncMessage);
       } catch {
         // Ignore malformed cross-tab payload
       }
-      return;
     }
-    if (ev.key !== ACTIVE_TABS_STORAGE_KEY && ev.key !== null) return;
-    if (connectionState() !== "connected" || uiResponder()) return;
-    const sid = activeSession()?.session_id;
-    if (!sid || isSessionHeldByOtherTab(sid)) return;
-    void attachSessionUi(sid);
   };
 
   const handleWindowFocusOrVisible = () => {
@@ -1113,9 +945,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
   };
 
-  function startTabLeaseHeartbeat(): void {
+  function startSessionSync(): void {
     if (!persistTabSession || typeof window === "undefined") return;
-    syncTabLease(activeSession()?.session_id ?? null);
     if (!sessionSyncChannel && typeof BroadcastChannel !== "undefined") {
       try {
         sessionSyncChannel = new BroadcastChannel(SESSION_SYNC_CHANNEL_NAME);
@@ -1126,13 +957,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         sessionSyncChannel = null;
       }
     }
-    if (!unloadListenerBound) {
-      window.addEventListener("pagehide", handlePageUnload);
-      window.addEventListener("beforeunload", handlePageUnload);
-      unloadListenerBound = true;
-    }
     if (!storageListenerBound) {
-      window.addEventListener("storage", handleTabLeaseStorage);
+      window.addEventListener("storage", handleSessionSyncStorage);
       storageListenerBound = true;
     }
     if (!focusListenerBound) {
@@ -1140,18 +966,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       document.addEventListener("visibilitychange", handleWindowFocusOrVisible);
       focusListenerBound = true;
     }
-    if (!tabLeaseTimer) {
-      tabLeaseTimer = setInterval(() => {
-        syncTabLease(activeSession()?.session_id ?? null);
-      }, TAB_HEARTBEAT_MS);
-    }
   }
 
-  function stopTabLeaseHeartbeat(): void {
-    if (tabLeaseTimer) {
-      clearInterval(tabLeaseTimer);
-      tabLeaseTimer = null;
-    }
+  function stopSessionSync(): void {
     if (sessionSyncChannel) {
       try {
         sessionSyncChannel.close();
@@ -1160,13 +977,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       }
       sessionSyncChannel = null;
     }
-    if (unloadListenerBound && typeof window !== "undefined") {
-      window.removeEventListener("pagehide", handlePageUnload);
-      window.removeEventListener("beforeunload", handlePageUnload);
-      unloadListenerBound = false;
-    }
     if (storageListenerBound && typeof window !== "undefined") {
-      window.removeEventListener("storage", handleTabLeaseStorage);
+      window.removeEventListener("storage", handleSessionSyncStorage);
       storageListenerBound = false;
     }
     if (focusListenerBound && typeof window !== "undefined") {
@@ -1174,7 +986,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       document.removeEventListener("visibilitychange", handleWindowFocusOrVisible);
       focusListenerBound = false;
     }
-    removeTabLease();
   }
 
   function supportsSessionClose(): boolean {
@@ -1222,7 +1033,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     if (!sid || activeSession()?.session_id === sid) return;
     if (!supportsAtomicSessionClose()) return;
     if (wasBusy || hadPendingInteractive || hadRunningSubagents) return;
-    if (isSessionHeldByOtherTab(sid)) return;
     if (inflightSessionCloses.has(sid)) return;
     const params: SessionCloseParams = {
       session_id: sid,
@@ -3187,8 +2997,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   }
 
   function normalizeSessionSummary<T extends SessionSummary>(s: T): T {
-    const created = s.created_at_ms ?? s.created_at;
-    const updated = s.updated_at_ms ?? s.updated_at ?? created;
+    const created = s.created_at_ms;
+    const updated = s.updated_at_ms ?? created;
     return {
       ...s,
       name: s.name ?? undefined,
@@ -3250,7 +3060,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     setActiveSession(normalized);
     persistTabSessionId(normalized.session_id);
     visitedSessionIds.add(normalized.session_id);
-    syncTabLease(normalized.session_id);
     setSessions((prev) => mergeLiveSession(prev, normalized));
     if (resetCursor) {
       lastSeq = null;
@@ -3522,7 +3331,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
             }
             serviceCatalogs.set(target.key, nextCatalog);
           } catch {
-            // Non-fatal on restricted peers or legacy hosts; hardcoded sets remain fallback.
+            // Callers fail closed via resolveSessionMethodRouting when metadata is absent.
           }
         } while (
           entry.queued &&
@@ -3547,19 +3356,16 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   ): "session_and_epoch" | "session_id_only" | "strip_session" {
     const targetCatalog = catalogKey ? serviceCatalogs.get(catalogKey) : undefined;
     const meta = targetCatalog?.get(method);
-    if (meta) {
-      if (meta.acceptsSessionId && meta.acceptsExpectedEpoch) {
-        return "session_and_epoch";
-      }
-      if (meta.acceptsSessionId) {
-        return "session_id_only";
-      }
-      return "strip_session";
+    if (!meta) {
+      throw new PanelSdkError(
+        "service_metadata_unavailable",
+        `Service metadata unavailable for method '${method}'`,
+      );
     }
-    if (EPOCH_GUARDED_SESSION_METHODS.has(method)) {
+    if (meta.acceptsSessionId && meta.acceptsExpectedEpoch) {
       return "session_and_epoch";
     }
-    if (SESSION_ID_ONLY_METHODS.has(method)) {
+    if (meta.acceptsSessionId) {
       return "session_id_only";
     }
     return "strip_session";
@@ -3665,7 +3471,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
   }
 
-  async function openPanel(panel: PanelView, signal?: AbortSignal): Promise<OpenPanelResult> {
+  async function openPanel(panel: PanelView, _signal?: AbortSignal): Promise<OpenPanelResult> {
     if (!panel.ready) {
       throw new PanelSdkError("panel_unavailable", "Panel is not ready");
     }
@@ -3674,45 +3480,18 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       throw new PanelSdkError("session_unavailable", "No active session for session-scoped panel");
     }
     const expectedMountGen = resolveMountGeneration(panel);
-    const target =
-      panel.scope === "host"
-        ? ({ scope: "host" } as const)
-        : ({ scope: "session", session_id: s!.session_id, expected_epoch: s!.session_epoch } as const);
-
-    let opened: OpenPanelResult;
-    if (serverMethods().includes("webserver.open_panel")) {
-      try {
-        opened = await rpc.call<OpenPanelResult>(
-          "webserver.open_panel",
-          {
-            target,
-            key: { plugin: panel.plugin, panel_id: panel.panel_id },
-            mount_generation: expectedMountGen,
-          },
-          { signal },
-        );
-      } catch (err) {
-        if (err instanceof RpcCallError) {
-          throw new PanelSdkError(err.rpcCode ?? "open_failed", err.message, err.data);
-        }
-        throw err;
-      }
-    } else {
-      const methods = resolvePanelAllowedMethods(panel);
-      opened = {
-        instance_id: `${panel.plugin}:${panel.panel_id}:${nextPanelInstanceSeq++}`,
-        mount_generation: expectedMountGen,
-        entry_url: panel.entry_url ?? "",
-        dist_digest: panel.dist_digest,
-        methods,
-      };
-    }
+    const methods = resolvePanelAllowedMethods(panel);
+    const opened: OpenPanelResult = {
+      instance_id: `${panel.plugin}:${panel.panel_id}:${nextPanelInstanceSeq++}`,
+      mount_generation: expectedMountGen,
+      entry_url: panel.entry_url ?? "",
+      dist_digest: panel.dist_digest,
+      methods,
+    };
 
     activePanelInstances.set(opened.instance_id, {
       methods: new Set(opened.methods),
       scope: panel.scope,
-      sessionId: panel.scope === "session" ? s?.session_id : undefined,
-      sessionEpoch: panel.scope === "session" ? s?.session_epoch : undefined,
       mountGeneration: opened.mount_generation || expectedMountGen,
     });
     return opened;
@@ -3745,40 +3524,18 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     }
 
     const instanceRec = activePanelInstances.get(instanceId);
-    if (instanceRec) {
-      if (instanceRec.mountGeneration !== ctx.mountGeneration || instanceRec.scope !== ctx.binding.scope) {
-        throw new PanelSdkError("stale_mount", "Panel instance lease no longer matches");
-      }
-      if (
-        ctx.binding.scope === "session" &&
-        (instanceRec.sessionId !== ctx.binding.session_id ||
-          instanceRec.sessionEpoch !== ctx.binding.session_epoch)
-      ) {
-        throw new PanelSdkError("stale_session", "Panel session lease is no longer active");
-      }
+    if (
+      instanceRec &&
+      (instanceRec.mountGeneration !== ctx.mountGeneration || instanceRec.scope !== ctx.binding.scope)
+    ) {
+      throw new PanelSdkError("stale_mount", "Panel instance lease no longer matches");
     }
 
-    const passedAllowed = new Set(resolvePanelAllowedMethods(panel));
-    const catalogAllowed = new Set(resolvePanelAllowedMethods(activeCatalogPanel));
-    const intersectedCatalog = new Set(
-      [...passedAllowed].filter((m) => catalogAllowed.has(m)),
-    );
     const allowedSet = instanceRec
-      ? new Set([...instanceRec.methods].filter((m) => intersectedCatalog.has(m)))
-      : intersectedCatalog;
+      ? instanceRec.methods
+      : new Set(resolvePanelAllowedMethods(activeCatalogPanel));
     if (!allowedSet.has(method)) {
       throw new PanelSdkError("method_not_allowed", `Method '${method}' is not delegated to this panel`);
-    }
-
-    if (ctx.binding.scope === "session") {
-      const cur = activeSession();
-      if (
-        !cur ||
-        cur.session_id !== ctx.binding.session_id ||
-        cur.session_epoch !== ctx.binding.session_epoch
-      ) {
-        throw new PanelSdkError("stale_session", "Panel session binding is no longer active");
-      }
     }
 
     if (params !== undefined && !isPlainObject(params)) {
@@ -3787,29 +3544,12 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     const rawParams = isPlainObject(params) ? { ...params } : {};
     let scopedParams: Record<string, unknown>;
     if (ctx.binding.scope === "session") {
-      if (
-        (typeof rawParams.session_id === "string" && rawParams.session_id !== ctx.binding.session_id) ||
-        (typeof rawParams.session_epoch === "string" &&
-          rawParams.session_epoch !== ctx.binding.session_epoch) ||
-        (typeof rawParams.expected_epoch === "string" &&
-          rawParams.expected_epoch !== ctx.binding.session_epoch)
-      ) {
-        throw new PanelSdkError(
-          "cross_session_denied",
-          "Session panel cannot target a different session",
-        );
-      }
       const catalogKey = buildSessionCatalogKey(
         ctx.binding.session_id,
         ctx.binding.session_epoch,
       );
       const targetCatalog = serviceCatalogs.get(catalogKey);
-      if (
-        !targetCatalog?.has(method) &&
-        !EPOCH_GUARDED_SESSION_METHODS.has(method) &&
-        !SESSION_ID_ONLY_METHODS.has(method) &&
-        serverMethods().includes("services.list")
-      ) {
+      if (!targetCatalog?.has(method) && serverMethods().includes("services.list")) {
         await refreshServiceCatalog({
           scope: "session",
           sessionId: ctx.binding.session_id,
@@ -3866,14 +3606,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
 
   async function closePanel(instanceId: string, _reason?: string): Promise<void> {
     activePanelInstances.delete(instanceId);
-    if (!serverMethods().includes("webserver.close_panel") || connectionState() !== "connected") {
-      return;
-    }
-    try {
-      await rpc.call("webserver.close_panel", { instance_id: instanceId });
-    } catch {
-      // Idempotent close on disconnect/stale mount
-    }
   }
 
   function openPanelInSlot(panel: PanelView): void {
@@ -4142,8 +3874,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       const cur = activeSession();
       if (cur) {
         const fresh = list.find((s) => s.session_id === cur.session_id);
-        const curUpdated = cur.updated_at_ms ?? cur.updated_at;
-        const freshUpdated = fresh?.updated_at_ms ?? fresh?.updated_at;
+        const curUpdated = cur.updated_at_ms;
+        const freshUpdated = fresh?.updated_at_ms;
         if (
           fresh &&
           (fresh.name !== cur.name ||
@@ -4347,7 +4079,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   ): Promise<void> {
     const myQueueGen = queueSyncGen;
     try {
-      const qRes = await rpc.call<QueuedInput[] | { data?: QueuedInput[] }>(
+      const qRes = await rpc.call<{ data?: QueuedInput[] }>(
         "agent.list_queue",
         { session_id: sessionId },
       );
@@ -4358,7 +4090,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       ) {
         return;
       }
-      const list = Array.isArray(qRes) ? qRes : Array.isArray(qRes?.data) ? qRes.data : [];
+      const list = Array.isArray(qRes?.data) ? qRes.data : [];
       setQueue(mergeQueueWithLocal(list, { pruneMissing: true, mode: "authoritative" }));
     } catch {
       // Non-fatal; attachmentsKnown === false keeps replacement editing safely blocked.
@@ -4389,7 +4121,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
         if (res.queued > 0 && !hydratingSnapshot) {
           const listQueueGen = queueSyncGen;
           try {
-            const qRes = await rpc.call<QueuedInput[] | { data?: QueuedInput[] }>(
+            const qRes = await rpc.call<{ data?: QueuedInput[] }>(
               "agent.list_queue",
               { session_id: sessionId },
             );
@@ -4400,7 +4132,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
             ) {
               return;
             }
-            const list = Array.isArray(qRes) ? qRes : Array.isArray(qRes?.data) ? qRes.data : [];
+            const list = Array.isArray(qRes?.data) ? qRes.data : [];
             setQueue(mergeQueueWithLocal(list, { pruneMissing: true, mode: "authoritative" }));
           } catch {
             // Non-fatal if host doesn't expose list_queue
@@ -4892,8 +4624,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     if (
       !(atomicClose
         ? wasActive || Boolean(targetSummary?.loaded) || visitedSessionIds.has(sessionId)
-        : supportsSessionClose() &&
-          (wasActive || (visitedSessionIds.has(sessionId) && !isSessionHeldByOtherTab(sessionId))))
+        : supportsSessionClose() && (wasActive || visitedSessionIds.has(sessionId)))
     ) {
       return false;
     }
@@ -4972,12 +4703,10 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       if (myTransGen !== sessionTransitionGen) return;
       clearTransientSessionUi();
       setActiveSession(null);
-      syncTabLease(null);
     } else if (activeSession()?.session_id === sessionId) {
       ownedGen = beginSessionTransition();
       clearTransientSessionUi();
       setActiveSession(null);
-      syncTabLease(null);
     }
     await Promise.all([
       refreshSessions(),
@@ -5017,14 +4746,12 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     if (wasActive) {
       return (
         timeline().every((e) => e.kind !== "user" && e.kind !== "assistant") &&
-        !targetSummary?.leaf_entry_id &&
-        !targetSummary?.leaf_id
+        !targetSummary?.leaf_entry_id
       );
     }
     return Boolean(
       targetSummary &&
         !targetSummary.leaf_entry_id &&
-        !targetSummary.leaf_id &&
         (!targetSummary.path || targetSummary.ephemeral),
     );
   }
@@ -5032,10 +4759,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   async function deleteSession(sessionId: string): Promise<void> {
     if (isSessionTransitionInFlight()) {
       pushToast("Please wait for the current session transition to finish before deleting.", "warning");
-      return;
-    }
-    if (isSessionHeldByOtherTab(sessionId)) {
-      pushToast("Cannot delete this thread while it is open in another tab or client.", "error");
       return;
     }
     const prevActive = activeSession();
@@ -5083,7 +4806,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     } catch (err) {
       deletingPending = false;
       recoverFailedMutationTransition(wasActive, myTransGen, prevActive, closedBeforeDelete);
-      pushToast(formatSessionDeleteError(err), "error");
+      pushToast(formatSessionMutationError("delete", err), "error");
     } finally {
       if (wasActive && myTransGen === sessionTransitionGen) {
         switchingSession = false;
@@ -5098,10 +4821,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   async function archiveSession(sessionId: string): Promise<void> {
     if (isSessionTransitionInFlight()) {
       pushToast("Please wait for the current session transition to finish before archiving.", "warning");
-      return;
-    }
-    if (isSessionHeldByOtherTab(sessionId)) {
-      pushToast("Cannot archive this thread while it is open in another tab or client.", "error");
       return;
     }
     const prevActive = activeSession();
@@ -5136,7 +4855,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     } catch (err) {
       archivingPending = false;
       recoverFailedMutationTransition(wasActive, myTransGen, prevActive, closedBeforeArchive);
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      pushToast(formatSessionMutationError("archive", err), "error");
     } finally {
       if (wasActive && myTransGen === sessionTransitionGen) {
         switchingSession = false;
@@ -5347,7 +5066,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
           }
           const hasAnyTurn =
             timeline().some((e) => e.kind === "user" || e.kind === "assistant") ||
-            Boolean(s.leaf_entry_id || s.leaf_id);
+            Boolean(s.leaf_entry_id);
           if (!hasAnyTurn) {
             pushToast("Cannot clone an empty thread yet; send a message first.", "warning");
             return;
@@ -6059,11 +5778,11 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   }
 
   async function listMcpTools(server?: string): Promise<McpToolInfo[]> {
-    const res = await rpc.call<{ data?: McpToolInfo[] } | McpToolInfo[]>(
+    const res = await rpc.call<{ data?: McpToolInfo[] }>(
       "mcp.list_tools",
       server ? { server } : {},
     );
-    return Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async function listMcpResources(
@@ -6090,11 +5809,11 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   }
 
   async function listMcpPrompts(server?: string): Promise<McpPromptInfo[]> {
-    const res = await rpc.call<{ data?: McpPromptInfo[] } | McpPromptInfo[]>(
+    const res = await rpc.call<{ data?: McpPromptInfo[] }>(
       "mcp.list_prompts",
       server ? { server } : {},
     );
-    return Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async function getMcpPrompt(
@@ -6380,11 +6099,11 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     pauseToast,
     resumeToast,
     start: () => {
-      startTabLeaseHeartbeat();
+      startSessionSync();
       rpc.start();
     },
     stop: () => {
-      stopTabLeaseHeartbeat();
+      stopSessionSync();
       sessionTransitionGen += 1;
       subscribeGeneration += 1;
       attachGeneration += 1;

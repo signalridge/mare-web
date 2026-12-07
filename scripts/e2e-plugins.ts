@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
-import { REPO_ROOT, startMareWebHarness } from "./mare-harness";
+import { REPO_ROOT, scaleTimeout, startMareWebHarness } from "./mare-harness";
 
 const screenshotDir = process.env.SCREENSHOT_DIR;
 const pluginShotDir = screenshotDir ? join(screenshotDir, "plugins") : undefined;
@@ -113,8 +113,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
       },
     },
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="ask-user-question"]', { timeout: 8_000 });
-      await page.waitForSelector("text=Mermaid SVG diagrams", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="ask-user-question"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=Mermaid SVG diagrams", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -170,9 +170,9 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
       },
     ],
     verify: async (page) => {
-      await page.waitForSelector('[data-component="overlay-surface"]', { timeout: 8_000 });
-      await page.waitForSelector('[data-status-id="btw"]', { timeout: 8_000 });
-      await page.waitForSelector("text=42,800 tokens", { timeout: 8_000 });
+      await page.waitForSelector('[data-component="overlay-surface"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector('[data-status-id="btw"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=42,800 tokens", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -215,8 +215,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="codemode"]', { timeout: 8_000 });
-      await page.waitForSelector("text=Cell output", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="codemode"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=Cell output", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -275,8 +275,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="goal"]', { timeout: 8_000 });
-      await page.waitForSelector("text=Tokens: 18400 / 50000", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="goal"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=Tokens: 18400 / 50000", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -315,8 +315,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
       },
     },
     verify: async (page) => {
-      await page.waitForSelector("text=Running post_edit hook (typecheck)", { timeout: 8_000 });
-      await page.waitForSelector("text=Hooks manager (/hooks)", { timeout: 8_000 });
+      await page.waitForSelector("text=Running post_edit hook (typecheck)", { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=Hooks manager (/hooks)", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -365,7 +365,7 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
       await page.waitForFunction(
         () => document.querySelectorAll(".mermaid-svg-stage svg").length >= 2,
         null,
-        { timeout: 15_000 },
+        { timeout: scaleTimeout(15_000) },
       );
       const svgCount = await page.locator(".mermaid-svg-stage svg").count();
       assert(svgCount >= 2, `Expected >=2 rendered Mermaid SVGs, got ${svgCount}`);
@@ -414,8 +414,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="peers"]', { timeout: 8_000 });
-      await page.waitForSelector("text=renderer-worker", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="peers"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=renderer-worker", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -471,8 +471,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="plan"]', { timeout: 8_000 });
-      await page.waitForSelector("text=PLAN MODE", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="plan"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=PLAN MODE", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -516,8 +516,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
       },
     },
     verify: async (page) => {
-      await page.waitForSelector('[data-component="select-preview"]', { timeout: 8_000 });
-      await page.waitForSelector("text=workspace-write", { timeout: 8_000 });
+      await page.waitForSelector('[data-component="select-preview"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=workspace-write", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -565,8 +565,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="schedule"]', { timeout: 8_000 });
-      await page.waitForSelector("text=Nightly test sweep", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="schedule"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=Nightly test sweep", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -594,7 +594,7 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     },
     verify: async (page) => {
       const secretInput = page.locator('input[type="password"]');
-      await secretInput.waitFor({ state: "visible", timeout: 8_000 });
+      await secretInput.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
       await secretInput.fill("sk-demo-masked-1234");
     },
   },
@@ -641,8 +641,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="session-search"]', { timeout: 8_000 });
-      await page.waitForSelector("text=2 matches", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="session-search"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=2 matches", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -662,7 +662,7 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
       },
     ],
     verify: async (page) => {
-      await page.waitForSelector("text=OKLCH Glass Redesign & Plugins", { timeout: 8_000 });
+      await page.waitForSelector("text=OKLCH Glass Redesign & Plugins", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -707,8 +707,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="terminal"]', { timeout: 8_000 });
-      await page.waitForSelector("text=exit 0", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="terminal"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=exit 0", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -740,7 +740,7 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
       },
     ],
     verify: async (page) => {
-      await page.waitForSelector("text=Confirm injected time-context messages", { timeout: 8_000 });
+      await page.waitForSelector("text=Confirm injected time-context messages", { timeout: scaleTimeout(8_000) });
       const text = await page.evaluate(() => document.body.innerText);
       assert(!text.includes("<system-reminder>"), "context_disclosure text must stay hidden from timeline");
     },
@@ -803,8 +803,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="todo"]', { timeout: 8_000 });
-      await page.waitForSelector("text=Tasks · 2/3 completed (67%)", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="todo"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=Tasks · 2/3 completed (67%)", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -844,8 +844,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="tool-spill"]', { timeout: 8_000 });
-      await page.waitForSelector("text=spill-7782-log", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="tool-spill"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=spill-7782-log", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -891,8 +891,8 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="worktree"]', { timeout: 8_000 });
-      await page.waitForSelector("text=feat/plugin-views", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="worktree"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=feat/plugin-views", { timeout: scaleTimeout(8_000) });
     },
   },
   {
@@ -992,9 +992,9 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     ],
     expandAllTools: true,
     verify: async (page) => {
-      await page.waitForSelector('[data-rich-tool="subagent"]', { timeout: 8_000 });
-      await page.waitForSelector('[data-rich-tool="web"]', { timeout: 8_000 });
-      await page.waitForSelector("text=Context compacted", { timeout: 8_000 });
+      await page.waitForSelector('[data-rich-tool="subagent"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector('[data-rich-tool="web"]', { timeout: scaleTimeout(8_000) });
+      await page.waitForSelector("text=Context compacted", { timeout: scaleTimeout(8_000) });
     },
   },
 ];
@@ -1007,16 +1007,16 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
 
   await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
   const textarea = page.locator("textarea.composer-textarea:not([disabled])");
-  await textarea.waitFor({ state: "visible", timeout: 10_000 });
+  await textarea.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   await page.waitForFunction(
     () =>
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
         "connected" &&
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
-  await page.locator('[data-component="empty-hero"]').waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator('[data-component="empty-hero"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, "premium-after-empty-hero.png") });
   }
@@ -1024,14 +1024,14 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
   await textarea.fill("Please update demo.ts cleanly");
   await textarea.press("Enter");
   const approvalCard = page.locator('[data-component="approval-card"]');
-  await approvalCard.waitFor({ state: "visible", timeout: 10_000 });
+  await approvalCard.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   await approvalCard.getByRole("button", { name: "Allow once" }).click();
   await page.waitForFunction(
     () =>
       document.body.innerText.includes("Updated") &&
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   await page.locator('[data-component="tool-card"] button').first().click();
   await page.waitForTimeout(220);
@@ -1050,7 +1050,7 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
 
   await textarea.fill("/theme light");
   await textarea.press("Enter");
-  await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: 10_000 });
+  await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: scaleTimeout(10_000) });
   await page.waitForTimeout(220);
   const lightTokens = await page.evaluate(() => ({
     bodyBg: getComputedStyle(document.body).backgroundColor,
@@ -1074,7 +1074,7 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
       document.body.innerText.includes("Updated") &&
       document.documentElement.dataset.mareAppearance === "light",
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   await mobPage.waitForTimeout(220);
   const overflowLight = await mobPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
@@ -1084,10 +1084,10 @@ async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType
   }
 
   const mobTextarea = mobPage.locator("textarea.composer-textarea:not([disabled])");
-  await mobTextarea.waitFor({ state: "visible", timeout: 10_000 });
+  await mobTextarea.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
   await mobTextarea.fill("/theme dark");
   await mobTextarea.press("Enter");
-  await mobPage.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: 10_000 });
+  await mobPage.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: scaleTimeout(10_000) });
   await mobPage.waitForTimeout(220);
   const overflowDark = await mobPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   assert(!overflowDark, "Mobile dark layout exceeded 390px viewport width");
@@ -1302,7 +1302,7 @@ async function runPluginScenario(
       document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
       "connected",
     null,
-    { timeout: 10_000 },
+    { timeout: scaleTimeout(10_000) },
   );
   const deadline = Date.now() + 8_000;
   while (!attachCompleted && Date.now() < deadline) {
@@ -1311,7 +1311,7 @@ async function runPluginScenario(
 
   if (scenario.expandAllTools) {
     const triggers = page.locator('[data-component="tool-card"] button.collapsible-trigger');
-    await triggers.first().waitFor({ state: "visible", timeout: 10_000 });
+    await triggers.first().waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
     const count = await triggers.count();
     for (let i = 0; i < count; i++) {
       const expanded = await triggers.nth(i).getAttribute("aria-expanded");

@@ -188,8 +188,8 @@ describe("ApprovalCard", () => {
             name: "Worker Session",
             cwd: "/repo/worker",
             loaded: true,
-            created_at: 1,
-            updated_at: 2,
+            created_at_ms: 1,
+            updated_at_ms: 2,
           },
         ]}
         activeSessionId="sess-main"
@@ -304,7 +304,7 @@ describe("Composer", () => {
 });
 
 describe("App shell integration", () => {
-  test("displays mare --web and ?token= hint when auth_required", async () => {
+  test("displays mare web url and /?token= hint when auth_required", async () => {
     class ClosedAuthWs implements WebSocketLike {
       readyState = 0;
       private listeners: MockListenerMap = new Map();
@@ -335,9 +335,8 @@ describe("App shell integration", () => {
     ws.triggerAuthClose();
     await Bun.sleep(20);
 
-    expect(root.textContent).toContain("mare --web");
     expect(root.textContent).toContain("mare web url");
-    expect(root.textContent).toContain("?token=");
+    expect(root.textContent).toContain("/?token=");
     expect(root.textContent).toContain("Login required");
     store.stop();
   });
@@ -2779,8 +2778,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
             name: "Legacy Session",
             cwd: "/repo/a",
             loaded: false,
-            created_at: Date.now() - 120_000,
-            updated_at: Date.now() - 120_000,
+            created_at_ms: Date.now() - 120_000,
+            updated_at_ms: Date.now() - 120_000,
           },
         ]}
         hasMore={true}
@@ -2830,14 +2829,14 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(document.activeElement === selectBtn).toBe(true);
   });
 
-  test("ApprovalCard coexists above open AppDialog without dismissing it, restores OverlaySurface focus after approval, and App shows 3.0 vs 3.1 auth banner hints", async () => {
+  test("ApprovalCard coexists above open AppDialog without dismissing it, restores OverlaySurface focus after approval, and App shows mare web url auth banner hint", async () => {
     class MockDualWs {
       static OPEN = 1;
       readyState = 1;
       listeners = new Map<string, Set<(ev: any) => void>>();
       sent: any[] = [];
       proto: string;
-      constructor(proto = "3.0") {
+      constructor(proto = "3.2") {
         this.proto = proto;
       }
       addEventListener(type: string, fn: (ev: any) => void) {
@@ -2855,7 +2854,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         if (req.method === "initialize") {
           result = {
             protocol_version: this.proto,
-            server: { name: "mare", version: this.proto === "3.0" ? "1.0.2" : "1.1.0" },
+            server: { name: "mare", version: "1.1.0" },
             capabilities: { methods: [], callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true } },
             session: { session_id: "s1", session_epoch: "ep1", name: "Main", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 1 },
           };
@@ -2890,7 +2889,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     const store = createMareStore({
       url: "ws://localhost/rpc",
       probeAuth: async () => false,
-      socketFactory: () => (ws = new MockDualWs("3.0")),
+      socketFactory: () => (ws = new MockDualWs("3.2")),
     });
     const root = mount(() => <App store={store} />);
     await Bun.sleep(0);
@@ -2946,29 +2945,13 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     await Bun.sleep(25);
     expect(document.activeElement === ovPanel).toBe(true);
 
-    // Simulate 4001 auth expiry on 3.0 -> banner retains mare --web hint
+    // Simulate 4001 auth expiry -> banner shows mare web url hint
     ws.closeWith(4001, "auth");
     await Bun.sleep(20);
-    expect(root.querySelector('[role="alert"]')?.textContent).toContain("mare --web");
-    expect(root.querySelector('[role="alert"]')?.textContent).not.toContain("mare web url");
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain("mare web url");
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain("/?token=");
 
     store.stop();
-
-    // Simulate 4001 auth expiry on 3.1 -> banner shows mare web url hint
-    let ws31!: MockDualWs;
-    const store31 = createMareStore({
-      url: "ws://localhost/rpc",
-      probeAuth: async () => false,
-      socketFactory: () => (ws31 = new MockDualWs("3.1")),
-    });
-    const root31 = mount(() => <App store={store31} />);
-    await Bun.sleep(0);
-    ws31.open();
-    await Bun.sleep(40);
-    ws31.closeWith(4001, "auth");
-    await Bun.sleep(20);
-    expect(root31.querySelector('[role="alert"]')?.textContent).toContain("mare web url");
-    store31.stop();
   });
 
   test("InteractionDialog updates reactively on ui.select.update, handles back-to-back same-kind dialogs, ignores Enter on tabs, and TimelineEntryView reacts to compaction completion", async () => {
@@ -6116,7 +6099,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
             protocol_version: "3.1",
             server: { name: "mare", version: "1.3.0" },
             capabilities: {
-              methods: ["webserver.list_panels", "webserver.list_assets", "webserver.open_panel", "session.create", "llm.set_model", "llm.set_effort"],
+              methods: ["webserver.list_panels", "webserver.list_assets", "session.create", "llm.set_model", "llm.set_effort"],
               callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
             },
             session: { session_id: "s1", session_epoch: "ep1", name: "S1", cwd: "/repo", loaded: true },
@@ -6154,8 +6137,6 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
           });
         } else if (msg.method === "webserver.list_assets") {
           reply({ data: [] });
-        } else if (msg.method === "webserver.open_panel") {
-          reply({ instance_id: "inst-1", panel: { plugin: "p", panel_id: "sched" }, mount_generation: "ep-1", methods: [] });
         } else if (msg.method === "session.create") {
           createCount += 1;
           const sid = `s-new-${createCount}`;
@@ -8207,10 +8188,10 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         activeSessionId="s-third"
         forkedSessionIds={new Set()}
         sessions={[
-          { session_id: "s-parent", name: "ParentS1", cwd: "/repo", loaded: true, updated_at: 100 },
-          { session_id: "s-fork", parent_session_id: "s-parent", name: "ParentS1 (fork)", cwd: "/repo", loaded: false, updated_at: 90 },
-          { session_id: "s-third", name: "Third S3", cwd: "/repo", loaded: true, updated_at: 110 },
-          { session_id: "s-other", name: "OtherParent", cwd: "/repo", loaded: false, updated_at: 80 },
+          { session_id: "s-parent", name: "ParentS1", cwd: "/repo", loaded: true, updated_at_ms: 100 },
+          { session_id: "s-fork", parent_session_id: "s-parent", name: "ParentS1 (fork)", cwd: "/repo", loaded: false, updated_at_ms: 90 },
+          { session_id: "s-third", name: "Third S3", cwd: "/repo", loaded: true, updated_at_ms: 110 },
+          { session_id: "s-other", name: "OtherParent", cwd: "/repo", loaded: false, updated_at_ms: 80 },
         ]}
         subagents={[
           { subagent_id: "sa-other", parent_session_id: "s-other", name: "Other sub", status: "running", started_at_ms: 10 },
@@ -8316,11 +8297,11 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         open={true}
         activeSessionId="s-deep-fork2"
         sessions={[
-          { session_id: "s-deep-parent", name: "RootParent", cwd: "/repo", loaded: false, updated_at: 100 },
-          { session_id: "s-deep-fork1", parent_session_id: "s-deep-parent", name: "Fork Level 1", cwd: "/repo", loaded: false, updated_at: 95 },
-          { session_id: "s-deep-fork2", parent_session_id: "s-deep-fork1", name: "Fork Level 2", cwd: "/repo", loaded: true, updated_at: 90 },
-          { session_id: "s-cyc-a", parent_session_id: "s-cyc-b", name: "Cycle A", cwd: "/repo", loaded: false, updated_at: 80 },
-          { session_id: "s-cyc-b", parent_session_id: "s-cyc-a", name: "Cycle B", cwd: "/repo", loaded: false, updated_at: 79 },
+          { session_id: "s-deep-parent", name: "RootParent", cwd: "/repo", loaded: false, updated_at_ms: 100 },
+          { session_id: "s-deep-fork1", parent_session_id: "s-deep-parent", name: "Fork Level 1", cwd: "/repo", loaded: false, updated_at_ms: 95 },
+          { session_id: "s-deep-fork2", parent_session_id: "s-deep-fork1", name: "Fork Level 2", cwd: "/repo", loaded: true, updated_at_ms: 90 },
+          { session_id: "s-cyc-a", parent_session_id: "s-cyc-b", name: "Cycle A", cwd: "/repo", loaded: false, updated_at_ms: 80 },
+          { session_id: "s-cyc-b", parent_session_id: "s-cyc-a", name: "Cycle B", cwd: "/repo", loaded: false, updated_at_ms: 79 },
         ]}
         subagents={[
           { subagent_id: "sa-under-fork1", parent_session_id: "s-deep-fork1", name: "SubUnderFork1", status: "running", started_at_ms: 10 },

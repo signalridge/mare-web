@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright";
-import { startMareWebHarness } from "./mare-harness";
+import { scaleTimeout, startMareWebHarness } from "./mare-harness";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) {
@@ -98,7 +98,7 @@ async function waitForConnected(page: Page) {
       );
     },
     null,
-    { timeout: 15_000 },
+    { timeout: scaleTimeout(15_000) },
   );
 }
 
@@ -145,32 +145,32 @@ async function runRealMareW2Suite() {
     await page.waitForFunction(
       () => document.body.innerText.toLowerCase().includes("send a message first"),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
 
     // #70: /session forwards cleanly to commands.run instead of /resume (opens session info overlay on host)
     console.log("[e2e:w2] 4. Checking #70 /session forwarding...");
     await textarea.fill("/session");
     await textarea.press("Enter");
-    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: 8_000 });
+    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
     assert(
       await page.evaluate(() => !document.body.innerText.includes("Use the sidebar or Command Palette")),
       "#70: /session must not be hijacked by /resume handler",
     );
     await page.keyboard.press("Escape");
-    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('[data-component="overlay-surface"]').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     await textarea.focus();
 
     // Send first real turn on s1 -> creates prompt history (#80) + first-prompt preview (#93)
     console.log("[e2e:w2] 5. Sending Turn 1 + checking #80 history & #93 preview...");
     await textarea.fill("First alpha prompt for preview");
-    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await textarea.press("Enter");
     try {
       await page.waitForFunction(
         () => document.body.innerText.includes("Alpha turn 1 completed cleanly."),
         null,
-        { timeout: 10_000 },
+        { timeout: scaleTimeout(10_000) },
       );
     } catch {
       const diag = await page.evaluate(() => ({
@@ -189,7 +189,7 @@ async function runRealMareW2Suite() {
     await page.waitForFunction(
       () => document.body.innerText.includes("Command finished cleanly.") || document.body.innerText.includes("Need approval"),
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     const activeAfterSend = await page.evaluate(() => document.activeElement?.className ?? "");
     assert(activeAfterSend.includes("composer-textarea"), `#60: expected focus in composer after Send button, got ${activeAfterSend}`);
@@ -197,12 +197,12 @@ async function runRealMareW2Suite() {
     // #83: Background approval pending + open Settings -> Escape returns to thread view
     console.log("[e2e:w2] 6. Checking #83 Escape in Settings with background approval + #87 ApprovalCard deny Enter + #60 Allow-once...");
     const approvalCard = page.locator('[data-component="approval-card"]');
-    await approvalCard.waitFor({ state: "visible", timeout: 10_000 });
+    await approvalCard.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
     await page.getByRole("button", { name: "Settings" }).click();
-    await page.locator(".mgmt-scroll-wrap").waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator(".mgmt-scroll-wrap").waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.locator(".mgmt-scroll-wrap button").first().focus();
     await page.keyboard.press("Escape");
-    await page.locator(".mgmt-scroll-wrap").waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator(".mgmt-scroll-wrap").waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     assert(await approvalCard.isVisible(), "#83: expected thread & approval card back after Escape in Settings");
 
     // #60: Allow once -> focus recovers cleanly (not stuck on <body>)
@@ -210,7 +210,7 @@ async function runRealMareW2Suite() {
     await page.waitForFunction(
       () => document.body.innerText.includes("Command finished cleanly."),
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     const activeAfterAllow = await page.evaluate(() => document.activeElement?.tagName ?? "NONE");
     assert(activeAfterAllow !== "BODY", `#60: focus lost to BODY after Allow once`);
@@ -225,7 +225,7 @@ async function runRealMareW2Suite() {
         document.body.innerText.includes("Literal XML check noted cleanly.") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") !== "true",
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     const literalStillVisible = await page.evaluate(() => {
       const userMsgs = Array.from(document.querySelectorAll(".msg-user"));
@@ -238,7 +238,7 @@ async function runRealMareW2Suite() {
     await textarea.focus();
     await page.keyboard.type('Inspect @"my space');
     const spaceMention = page.locator('[data-component="mention-popup"] .slash-item', { hasText: "my space file.txt" });
-    await spaceMention.waitFor({ state: "visible", timeout: 8_000 });
+    await spaceMention.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
     await page.waitForTimeout(200);
     await spaceMention.click();
     const afterMentionVal = await textarea.inputValue();
@@ -250,7 +250,7 @@ async function runRealMareW2Suite() {
     await page.waitForFunction(
       () => document.body.innerText.includes("Mention check noted cleanly."),
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     const mentionPillVisible = await page.evaluate(() => {
       const userMsgs = Array.from(document.querySelectorAll(".msg-user"));
@@ -277,7 +277,7 @@ async function runRealMareW2Suite() {
     await page.waitForFunction(
       () => document.querySelector('button[title*="Click to rename"]')?.textContent?.includes("W2 Primary Session"),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
 
     // #57: Open second tab in same context -> sees renamed session immediately via BroadcastChannel / catalog
@@ -287,7 +287,7 @@ async function runRealMareW2Suite() {
     await tab2.waitForFunction(
       () => document.body.innerText.includes("W2 Primary Session"),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     // /name on tab 1 propagates live to tab 2
     await textarea.fill("/name Renamed From Tab1");
@@ -295,7 +295,7 @@ async function runRealMareW2Suite() {
     await tab2.waitForFunction(
       () => document.body.innerText.includes("Renamed From Tab1"),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     await tab2.close();
 
@@ -304,7 +304,7 @@ async function runRealMareW2Suite() {
     const fileInput = page.locator('input[type="file"]');
     const dupFile = { name: "plain.txt", mimeType: "text/plain", buffer: Buffer.from("Hello attachment bytes") };
     await fileInput.setInputFiles([dupFile]);
-    await page.locator(".composer-attachment-chip").first().waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator(".composer-attachment-chip").first().waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await fileInput.setInputFiles([dupFile]);
     await page.waitForTimeout(150);
     assert(
@@ -323,7 +323,7 @@ async function runRealMareW2Suite() {
         return !title.includes("Renamed From Tab1") && app?.getAttribute("data-sync-state") === "live";
       },
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     assert((await textarea.inputValue()) === "", `#50: new session must not inherit previous session's draft, got: ${await textarea.inputValue()}`);
     assert((await page.locator(".composer-attachment-chip").count()) === 0, "#50: new session must not inherit attachments");
@@ -334,7 +334,7 @@ async function runRealMareW2Suite() {
     await page.waitForFunction(
       () => document.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")?.value === "Unsent draft in W2 Primary",
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     assert((await page.locator(".composer-attachment-chip").count()) === 1, "#50: attachment should restore on switch back");
 
@@ -357,7 +357,7 @@ async function runRealMareW2Suite() {
     await textarea.fill("");
     const bigBuf = Buffer.alloc(600 * 1024, "a");
     await fileInput.setInputFiles([{ name: "big-600k.log", mimeType: "text/plain", buffer: bigBuf }]);
-    await page.locator(".composer-attachment-chip", { hasText: "big-600k.log" }).waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator(".composer-attachment-chip", { hasText: "big-600k.log" }).waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.reload();
     await waitForConnected(page);
     assert(
@@ -371,7 +371,7 @@ async function runRealMareW2Suite() {
     await page.waitForFunction(
       () => document.body.innerText.includes("big-600k.log"),
       null,
-      { timeout: 5_000 },
+      { timeout: scaleTimeout(5_000) },
     );
 
     // #80: ArrowUp recalls prompt history saved before reload
@@ -401,7 +401,7 @@ async function runRealMareW2Suite() {
           );
         },
         null,
-        { timeout: 8_000 },
+        { timeout: scaleTimeout(8_000) },
       );
     } catch {
       const diag = await page.evaluate(() => ({
@@ -425,7 +425,7 @@ async function runRealMareW2Suite() {
         document.querySelectorAll(".msg-assistant").length > minAsst &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
       beforeForkAsst,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     await page.getByRole("button", { name: "New thread" }).click();
     await page.waitForFunction(
@@ -433,23 +433,35 @@ async function runRealMareW2Suite() {
         document.querySelector(".sidebar-tree-child.active") === null &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
+    await page.waitForTimeout(250);
     await page.reload();
     await waitForConnected(page);
     const expandParentBtn = page.locator('button[aria-label^="Expand forked sessions for Renamed From Tab1"]').first();
-    await expandParentBtn.waitFor({ state: "visible", timeout: 8_000 });
+    await expandParentBtn.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
     await expandParentBtn.click();
     const openForkBtn = page.locator('button[aria-label^="Open forked session "]').first();
-    await openForkBtn.waitFor({ state: "visible", timeout: 5_000 });
-    await openForkBtn.click();
-    await page.waitForFunction(
-      () =>
-        document.body.innerText.includes("Persist forked child turn") &&
-        document.querySelector('[data-component="inspector-agent-detail"]') === null,
-      null,
-      { timeout: 8_000 },
-    );
+    await openForkBtn.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await openForkBtn.click();
+      try {
+        await page.waitForFunction(
+          () =>
+            document.body.innerText.includes("Persist forked child turn") &&
+            document.querySelector('[data-component="inspector-agent-detail"]') === null,
+          null,
+          { timeout: scaleTimeout(attempt === 4 ? 8_000 : 2_500) },
+        );
+        break;
+      } catch (err) {
+        const closingToast = await page.evaluate(() =>
+          document.body.innerText.toLowerCase().includes("session is closing"),
+        );
+        if (!closingToast || attempt === 4) throw err;
+        await page.waitForTimeout(400);
+      }
+    }
 
     // #53 & #57: Two tabs on same forked child session -> /archive on Tab 1 retires Tab 2 off closed session
     console.log("[e2e:w2] 11. Checking #53/#57 two-tab /archive sync & #95 graphical archive/unarchive...");
@@ -460,7 +472,7 @@ async function runRealMareW2Suite() {
     await syncTab2.waitForFunction(
       () => document.body.innerText.includes("Persist forked child turn"),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
 
     await textarea.fill("/archive");
@@ -478,7 +490,7 @@ async function runRealMareW2Suite() {
         );
       },
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     await syncTab2.waitForFunction(
       () => {
@@ -494,7 +506,7 @@ async function runRealMareW2Suite() {
         );
       },
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     ).catch(async () => {
       const diag = await syncTab2.evaluate(() => ({
         conn: document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state"),
@@ -518,7 +530,7 @@ async function runRealMareW2Suite() {
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false" &&
         !document.body.innerText.includes("is not open in this process"),
       beforeTab2Asst,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     await syncTab2.close();
     // Let archive transition's finally/microtasks flush cleanly
@@ -540,7 +552,7 @@ async function runRealMareW2Suite() {
           );
         },
         null,
-        { timeout: 8_000 },
+        { timeout: scaleTimeout(8_000) },
       );
     } catch {
       const diag = await page.evaluate(() => ({
@@ -553,7 +565,7 @@ async function runRealMareW2Suite() {
     await page.waitForFunction(
       () => document.body.innerText.includes("Renamed From Tab1"),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     const archivedRow = page.locator('[data-archived-session-id]:has-text("Renamed From Tab1")').first();
     await archivedRow.hover();
@@ -569,7 +581,7 @@ async function runRealMareW2Suite() {
           );
         },
         null,
-        { timeout: 8_000 },
+        { timeout: scaleTimeout(8_000) },
       );
     } catch {
       const diag = await page.evaluate(() => ({
@@ -588,7 +600,7 @@ async function runRealMareW2Suite() {
       () => document.querySelector(".session-item.active")?.textContent?.includes("Renamed From Tab1") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     await textarea.fill("/clone");
     await textarea.press("Enter");
@@ -597,10 +609,10 @@ async function runRealMareW2Suite() {
         Boolean(document.querySelector(".sidebar-tree-child.active")) &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     await textarea.fill("Persist Fork1 level turn");
-    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await textarea.press("Enter");
     await page.waitForFunction(
       () => {
@@ -613,7 +625,7 @@ async function runRealMareW2Suite() {
         );
       },
       null,
-      { timeout: 10_000 },
+      { timeout: scaleTimeout(10_000) },
     );
     await textarea.fill("/clone");
     await textarea.press("Enter");
@@ -622,10 +634,10 @@ async function runRealMareW2Suite() {
         document.querySelectorAll('.sidebar-tree-child[data-tree-depth="2"].active').length === 1 &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     await textarea.fill("Persist Fork2 deep turn");
-    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await textarea.press("Enter");
     try {
       await page.waitForFunction(
@@ -639,7 +651,7 @@ async function runRealMareW2Suite() {
           );
         },
         null,
-        { timeout: 10_000 },
+        { timeout: scaleTimeout(10_000) },
       );
     } catch {
       const diag = await page.evaluate(() => ({
@@ -660,14 +672,14 @@ async function runRealMareW2Suite() {
         !document.body.innerText.includes("Persist Fork2 deep turn") &&
         document.querySelector('[data-component="mare-app"]')?.getAttribute("data-sync-state") === "live",
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     await textarea.fill("/archive");
     await textarea.press("Enter");
     await page.waitForFunction(
       () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.includes("Nothing saved to archive")),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
     await page.waitForTimeout(250);
     const stayedUnsaved = await page.evaluate(() => ({
@@ -684,15 +696,15 @@ async function runRealMareW2Suite() {
     await page.reload();
     await waitForConnected(page);
     const expandAfterReload = page.locator('button[aria-label^="Expand forked sessions for Renamed From Tab1"]').first();
-    await expandAfterReload.waitFor({ state: "visible", timeout: 8_000 });
+    await expandAfterReload.waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
     await expandAfterReload.click();
     const deepChildBtn = page.locator('.sidebar-tree-child[data-tree-depth="2"]').first();
-    await deepChildBtn.waitFor({ state: "visible", timeout: 5_000 });
+    await deepChildBtn.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await deepChildBtn.click();
     await page.waitForFunction(
       () => document.body.innerText.includes("Persist Fork2 deep turn"),
       null,
-      { timeout: 8_000 },
+      { timeout: scaleTimeout(8_000) },
     );
 
     // #55, #60, #77, #87: Command Palette Alt+X toggle (from non-input -> closes while filter focused), backdrop focus, StatusBar picker focus, ui.confirm y/n, ui.editor Ctrl+Enter & dirty Escape
@@ -701,7 +713,7 @@ async function runRealMareW2Suite() {
     await headerBtn.focus();
     await page.keyboard.press("Alt+x");
     const palette = page.locator('[data-component="command-palette"][role="dialog"]');
-    await palette.waitFor({ state: "visible", timeout: 5_000 });
+    await palette.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     // #55: Ctrl+I / Ctrl+F ignored while modal open
     await page.keyboard.press("Control+f");
     await page.keyboard.press("Control+i");
@@ -709,7 +721,7 @@ async function runRealMareW2Suite() {
     assert((await page.locator(".inspector-pane:not(.collapsed)").count()) === 0, "#55: Ctrl+I ignored when modal open");
     // #77: Alt+X closes palette even when filter input is focused, and #60 restores focus
     await page.keyboard.press("Alt+x");
-    await palette.waitFor({ state: "hidden", timeout: 5_000 });
+    await palette.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     await page.waitForTimeout(80);
     const altXFocusDiag = await page.evaluate(() => ({
       tag: document.activeElement?.tagName,
@@ -720,10 +732,10 @@ async function runRealMareW2Suite() {
     // Backdrop click on Command Palette from composer restores composer focus (#60)
     await textarea.focus();
     await page.keyboard.press("Control+k");
-    await palette.waitFor({ state: "visible", timeout: 5_000 });
+    await palette.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.waitForTimeout(80);
     await page.mouse.click(10, 10);
-    await palette.waitFor({ state: "hidden", timeout: 5_000 });
+    await palette.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     await page.waitForTimeout(80);
     assert((await page.evaluate(() => document.activeElement?.className ?? "")).includes("composer-textarea"), "#60: palette backdrop click restores composer focus");
 
@@ -736,25 +748,25 @@ async function runRealMareW2Suite() {
     // #60: Search close focus + Toast dismiss focus
     await textarea.focus();
     await page.keyboard.press("Control+f");
-    await page.locator('input[aria-label="Search transcript"]').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('input[aria-label="Search transcript"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.locator('button[aria-label="Close transcript search"]').click();
     assert((await page.evaluate(() => document.activeElement?.className ?? "")).includes("composer-textarea"), "#60: close search restores composer focus");
 
     // #87: Live /w2-confirm responds to 'y'
     await textarea.fill("/w2-confirm");
     await textarea.press("Enter");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.waitForTimeout(50);
     await page.keyboard.press("y");
-    await page.waitForFunction(() => document.body.innerText.includes("w2-confirm-yes"), null, { timeout: 5_000 });
-    await page.locator('.dialog-content').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.waitForFunction(() => document.body.innerText.includes("w2-confirm-yes"), null, { timeout: scaleTimeout(5_000) });
+    await page.locator('.dialog-content').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // #87: Live /w2-editor dirty Escape asks confirmation, Ctrl+Enter submits
     await textarea.fill("/w2-editor");
     await textarea.press("Enter");
     const edTa = page.locator('.dialog-content:not([data-closed]) textarea');
     try {
-      await edTa.waitFor({ state: "visible", timeout: 5_000 });
+      await edTa.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     } catch {
       const edDiag = await page.evaluate(() => ({
         toasts: Array.from(document.querySelectorAll(".toast-item")).map((t) => t.textContent),
@@ -764,9 +776,9 @@ async function runRealMareW2Suite() {
     }
     await edTa.fill("edited live text");
     await edTa.press("Escape");
-    await page.waitForFunction(() => document.body.innerText.includes("Discard"), null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.body.innerText.includes("Discard"), null, { timeout: scaleTimeout(3_000) });
     await edTa.press("Control+Enter");
-    await page.waitForFunction(() => document.body.innerText.includes("w2-editor-saved:edited live text"), null, { timeout: 5_000 });
+    await page.waitForFunction(() => document.body.innerText.includes("w2-editor-saved:edited live text"), null, { timeout: scaleTimeout(5_000) });
 
     assert(errors.length === 0, `Unexpected browser errors in real mare suite: ${errors.join(" | ")}`);
     console.log("[e2e:w2] Real mare W2 suite passed!");
@@ -890,7 +902,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     await page.goto(`http://127.0.0.1:${server.port}/ui/`);
     await waitForConnected(page);
-    await page.locator('[data-component="subagent-run-card"]').waitFor({ state: "visible", timeout: 8_000 });
+    await page.locator('[data-component="subagent-run-card"]').waitFor({ state: "visible", timeout: scaleTimeout(8_000) });
     const wsClient = Array.from(sockets)[0];
 
     // #99: cancelled subagent omits 'cancelled: cancelled'
@@ -899,18 +911,18 @@ async function runMockedW2DialogsAndSubagentsSuite() {
     // #60 & #99: Steer focuses input, Escape closes steer form
     await page.locator('[data-component="subagent-run-card"] button:has-text("Steer")').click();
     const steerInput = page.locator('input[aria-label^="Steer prompt"]');
-    await steerInput.waitFor({ state: "visible", timeout: 3_000 });
+    await steerInput.waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     assert(await steerInput.evaluate((el) => document.activeElement === el), "#60: Steer click must focus steer input");
     await steerInput.press("Escape");
-    await steerInput.waitFor({ state: "hidden", timeout: 3_000 });
+    await steerInput.waitFor({ state: "hidden", timeout: scaleTimeout(3_000) });
 
     // #99: Cancel prompts alertdialog confirmation
     await page.locator('[data-component="subagent-run-card"] button:has-text("Cancel")').click();
     const cancelDlg = page.locator('[data-component="cancel-subagent-dialog"][role="alertdialog"]');
-    await cancelDlg.waitFor({ state: "visible", timeout: 3_000 });
+    await cancelDlg.waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     assert(!rpcLog.some((m) => m.method === "subagent.cancel"), "#99: subagent.cancel must not send before confirmation");
     await cancelDlg.getByRole("button", { name: "Cancel subagent" }).click();
-    await cancelDlg.waitFor({ state: "hidden", timeout: 3_000 });
+    await cancelDlg.waitFor({ state: "hidden", timeout: scaleTimeout(3_000) });
     assert(rpcLog.some((m) => m.method === "subagent.cancel"), "#99: subagent.cancel sends after confirmation");
 
     // #61, #62, #64: Plan review deduplication, scrollTop=0, parked hover protection, Home/End, Escape clears filter, tab ']', footer 'w'
@@ -939,7 +951,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const diag = await page.evaluate(() => ({
       scrollTop: document.querySelector<HTMLElement>(".dialog-body")?.scrollTop ?? -1,
       hasSelectBody: Boolean(document.querySelector(".select-body")),
@@ -971,7 +983,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
     assert((await page.locator('.dialog-content:not([data-closed]) [role="tab"][aria-selected="true"]').innerText()).includes("Raw"), "#61: ']' switches tab");
     await page.locator('.dialog-content:not([data-closed]) [role="option"]').first().focus();
     await page.keyboard.press("w");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // #61: Follow-up Playwright probes for Enter with plain action keys, allow_search=false, Tab roving focus, Escape filter exit, and multi-select Ctrl+Space
     // A) keys=[w, ctrl+d] -> ArrowDown x2 -> Enter submits index 2
@@ -990,7 +1002,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     await page.waitForTimeout(40);
@@ -999,7 +1011,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
       "#61: ArrowDown x2 must sync DOM focus to #select-opt-2",
     );
     await page.keyboard.press("Enter");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     assert(rpcResponses.get(9511)?.result?.index === 2, `#61: expected Enter to submit index 2, got ${JSON.stringify(rpcResponses.get(9511))}`);
 
     // B) allow_search=false -> ArrowDown x2 -> Enter submits index 2
@@ -1015,12 +1027,12 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     await page.waitForTimeout(40);
     await page.keyboard.press("Enter");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     assert(rpcResponses.get(9512)?.result?.index === 2, `#61: expected allow_search=false Enter to submit index 2, got ${JSON.stringify(rpcResponses.get(9512))}`);
 
     // C) '/' -> type 'i' -> ArrowDown to Third -> Tab keeps Third selected -> '/' -> 'Sec' -> Escape exits filter -> 'w' triggers index 1
@@ -1036,7 +1048,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.press("/");
     await page.keyboard.type("i");
     await page.keyboard.press("ArrowDown");
@@ -1054,7 +1066,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(30);
     await page.keyboard.press("w");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     assert(
       rpcResponses.get(9513)?.result?.index === 1 && rpcResponses.get(9513)?.result?.key === "w",
       `#61: expected Escape from filter + 'w' to return index 1 key 'w', got ${JSON.stringify(rpcResponses.get(9513))}`,
@@ -1073,11 +1085,11 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.type("Item 2");
     await page.keyboard.press("Control+ ");
     await page.keyboard.press("Enter");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     assert(
       JSON.stringify(rpcResponses.get(9514)?.result?.selected_indices) === "[1]",
       `#61: expected multi Ctrl+Space to select [1], got ${JSON.stringify(rpcResponses.get(9514))}`,
@@ -1100,7 +1112,7 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.press("ArrowDown");
     await page.waitForTimeout(30);
     assert((await page.evaluate(() => document.activeElement?.id)) === "select-opt-1", "#61: expected focus on #select-opt-1 before update");
@@ -1118,9 +1130,9 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.waitForFunction(() => document.activeElement?.id === "select-opt-2", null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.activeElement?.id === "select-opt-2", null, { timeout: scaleTimeout(3_000) });
     await page.keyboard.press("w");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     assert(
       rpcResponses.get(9515)?.result?.index === 2 && rpcResponses.get(9515)?.result?.key === "w",
       `#61: expected ui.select.update focus + 'w' to return index 2 key 'w', got ${JSON.stringify(rpcResponses.get(9515))}`,
@@ -1141,16 +1153,16 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.press("Tab");
     await page.waitForTimeout(30);
     assert((await page.evaluate(() => document.activeElement?.id)) === "select-opt-0", "#61: Tab must focus #select-opt-0");
     await page.keyboard.press("]");
-    await page.waitForFunction(() => document.activeElement?.id === "select-options-list", null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.activeElement?.id === "select-options-list", null, { timeout: scaleTimeout(3_000) });
     await page.keyboard.press("]");
-    await page.waitForFunction(() => document.activeElement?.id === "select-opt-0", null, { timeout: 3_000 });
+    await page.waitForFunction(() => document.activeElement?.id === "select-opt-0", null, { timeout: scaleTimeout(3_000) });
     await page.keyboard.press("Escape");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // G) Queued ui.select -> ui.confirm -> mcp.elicitation keeps focus inside .dialog-content (never BODY)
     wsClient.send(
@@ -1181,32 +1193,32 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     await page.keyboard.press("Enter");
     await page.waitForFunction(
       () => document.querySelector('.dialog-content:not([data-closed])')?.textContent?.includes("Queued Confirm?"),
       null,
-      { timeout: 5_000 },
+      { timeout: scaleTimeout(5_000) },
     );
     await page.waitForFunction(
       () => Boolean(document.activeElement && document.activeElement !== document.body && document.activeElement.closest('.dialog-content:not([data-closed])')),
       null,
-      { timeout: 3_000 },
+      { timeout: scaleTimeout(3_000) },
     );
     await page.keyboard.press("y");
     await page.waitForFunction(
       () => document.querySelector('.dialog-content:not([data-closed])')?.textContent?.includes("Queued Elicitation"),
       null,
-      { timeout: 5_000 },
+      { timeout: scaleTimeout(5_000) },
     );
     assert(rpcResponses.get(9522)?.result?.confirmed === true, `#60: expected queued confirm resolved by 'y', got ${JSON.stringify(rpcResponses.get(9522))}`);
     await page.waitForFunction(
       () => Boolean(document.activeElement && document.activeElement !== document.body && document.activeElement.closest('.dialog-content:not([data-closed])')),
       null,
-      { timeout: 3_000 },
+      { timeout: scaleTimeout(3_000) },
     );
     await page.keyboard.press("Escape");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
     assert(rpcResponses.get(9523)?.result?.action === "cancel", `#60: expected queued elicitation cancelled by Escape, got ${JSON.stringify(rpcResponses.get(9523))}`);
 
     // #63: ui.questions initial focus NOT on Skip & allow_skip=false blocks empty submit
@@ -1230,13 +1242,13 @@ async function runMockedW2DialogsAndSubagentsSuite() {
         },
       }),
     );
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const focusedText = await page.evaluate(() => document.activeElement?.textContent ?? "");
     assert(!focusedText.includes("Skip"), `#63: initial focus must not land on Skip, got: ${focusedText}`);
     await page.getByRole("button", { name: "Submit" }).click();
-    await page.locator('[data-component="questions-error"][role="alert"]').waitFor({ state: "visible", timeout: 3_000 });
+    await page.locator('[data-component="questions-error"][role="alert"]').waitFor({ state: "visible", timeout: scaleTimeout(3_000) });
     await page.keyboard.press("Escape");
-    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: 5_000 });
+    await page.locator('.dialog-content:not([data-closed])').waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     // #87: ApprovalCard deny reason input submits on Enter
     wsClient.send(
@@ -1248,11 +1260,11 @@ async function runMockedW2DialogsAndSubagentsSuite() {
       }),
     );
     const apCard = page.locator('[data-component="approval-card"]');
-    await apCard.waitFor({ state: "visible", timeout: 5_000 });
+    await apCard.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
     const denyReason = apCard.locator('input[aria-label="Optional reason for denial"]');
     await denyReason.fill("Blocked in E2E");
     await denyReason.press("Enter");
-    await apCard.waitFor({ state: "hidden", timeout: 5_000 });
+    await apCard.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
 
     console.log("[e2e:w2] Mocked dialogs/subagents W2 suite passed!");
   } finally {
