@@ -169,13 +169,13 @@ export function StatusBar(props: StatusBarProps) {
 
   const extraLeftSegments = createMemo(() =>
     (props.statusSegments ?? []).filter(
-      (s) => s.align === "left" && (s.id ?? s.status_id) !== "left" && !isEmptyNode(s.node),
+      (s) => s.align === "left" && s.status_id !== "left" && !isEmptyNode(s.node),
     ),
   );
   const extraRightSegments = createMemo(() =>
     (props.statusSegments ?? []).filter((s) => {
       if (s.align === "left" || isEmptyNode(s.node)) return false;
-      if (isIntegrated() && (s.id ?? s.status_id) === "right") return false;
+      if (isIntegrated() && s.status_id === "right") return false;
       return true;
     }),
   );
@@ -349,7 +349,7 @@ export function StatusBar(props: StatusBarProps) {
 
           <For each={extraLeftSegments()}>
             {(seg) => (
-              <span class="status-telemetry-item plugin-status-seg" data-status-id={seg.id ?? seg.status_id}>
+              <span class="status-telemetry-item plugin-status-seg" data-status-id={seg.status_id}>
                 <NodeView node={seg.node as WireNode} />
               </span>
             )}
@@ -369,7 +369,7 @@ export function StatusBar(props: StatusBarProps) {
         <div class={isIntegrated() ? "composer-toolbar-right" : "statusbar-group"}>
           <For each={extraRightSegments()}>
             {(seg) => (
-              <span class="status-telemetry-item plugin-status-seg" data-status-id={seg.id ?? seg.status_id}>
+              <span class="status-telemetry-item plugin-status-seg" data-status-id={seg.status_id}>
                 <NodeView node={seg.node as WireNode} />
               </span>
             )}

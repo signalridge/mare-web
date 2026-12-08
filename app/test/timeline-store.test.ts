@@ -479,8 +479,8 @@ describe("createMareStore baseline + callbacks", () => {
       await Bun.sleep(15);
 
       expect(store.widgets().length).toBe(2);
-      expect(store.widgets().map((w) => w.id)).toEqual(["todos", "plan"]);
-      expect(store.statusSegments().some((s) => s.id === "btw")).toBe(true);
+      expect(store.widgets().map((w) => w.widget_id)).toEqual(["todos", "plan"]);
+      expect(store.statusSegments().some((s) => s.status_id === "btw")).toBe(true);
       expect(store.permission().preset).toBe("full-access");
       expect(store.permission().partial).toBe(true);
       expect(store.overlay()?.title).toBe("Panel");
@@ -502,7 +502,7 @@ describe("createMareStore baseline + callbacks", () => {
         params: { session_id: "s1", title: "Panel", open: false, node: null },
       });
       await Bun.sleep(10);
-      expect(store.widgets().find((w) => w.id === "plan")?.node).toBe("Plan updated");
+      expect(store.widgets().find((w) => w.widget_id === "plan")?.node).toBe("Plan updated");
       expect(store.overlay()).toBeNull();
       expect(store.timeline().length).toBe(3);
       const assistant = store.timeline()[1]!;
@@ -672,8 +672,9 @@ describe("createMareStore baseline + callbacks", () => {
 
       expect(store.activeSession()?.session_id).toBe("s1");
       expect(store.timeline().length).toBe(1);
-      expect(store.timeline()[0]?.kind === "user" ? store.timeline()[0]!.text : "").toBe("restored history");
-      expect(store.widgets().some((w) => w.id === "attached-w")).toBe(true);
+      const restoredEntry = store.timeline()[0];
+      expect(restoredEntry?.kind === "user" ? restoredEntry.text : "").toBe("restored history");
+      expect(store.widgets().some((w) => w.widget_id === "attached-w")).toBe(true);
 
       // Verify first post-live-subscribe event at seq === subscribeResult.seq (5) is accepted
       ws.emit({
@@ -1236,8 +1237,8 @@ describe("createMareStore baseline + callbacks", () => {
       // Snapshot fields applied cleanly
       expect(store.protocolVersion()).toBe("3.0");
       expect(store.uiResponder()).toBe(true);
-      expect(store.widgets().map((w) => w.id)).toEqual(["w1", "w2"]);
-      expect(store.statusSegments().map((s) => s.id)).toEqual(["st1", "st2"]);
+      expect(store.widgets().map((w) => w.widget_id)).toEqual(["w1", "w2"]);
+      expect(store.statusSegments().map((s) => s.status_id)).toEqual(["st1", "st2"]);
       expect(store.workingLabel()).toBe("Indexing");
       expect(store.workingDetail()).toBe("42 files");
       expect(store.editorConfig()?.placeholder).toBe("Custom placeholder");
@@ -1335,9 +1336,10 @@ describe("createMareStore baseline + callbacks", () => {
       await Bun.sleep(10);
       expect(store.widgets().find((w) => w.widget_id === "w1")?.node).toBe("Widget 1 v3.1");
       expect(store.statusSegments().find((s) => s.status_id === "st2")?.node).toBe("R2 v3.1");
+      const dlg1 = store.pendingDialogs()[0];
       expect(
-        store.pendingDialogs()[0]?.kind === "select"
-          ? store.pendingDialogs()[0]!.params.items.map((i) => i.label)
+        dlg1?.kind === "select"
+          ? dlg1.params.items.map((i) => i.label)
           : [],
       ).toEqual(["New 3.1"]);
       // #26 C-19: wire-omitted empty array { select_id } clears stale items/tabs instead of keeping "New 3.1"
@@ -1347,9 +1349,10 @@ describe("createMareStore baseline + callbacks", () => {
         params: { select_id: "sel-31" },
       });
       await Bun.sleep(10);
+      const dlg2 = store.pendingDialogs()[0];
       expect(
-        store.pendingDialogs()[0]?.kind === "select"
-          ? store.pendingDialogs()[0]!.params.items
+        dlg2?.kind === "select"
+          ? dlg2.params.items
           : ["not-empty"],
       ).toEqual([]);
       // #26 C-01: preview routing prefers originating dialog's session_id
@@ -1634,7 +1637,7 @@ describe("createMareStore baseline + callbacks", () => {
     const entries = buildTimelineFromBaseline([], [
       {
         item_id: "m-base",
-        item: { type: "assistant_message", message: { role: "assistant" } },
+        item: { item_id: "m-base", type: "assistant_message", message: { role: "assistant", content: [] } },
         content: [
           { kind: "thinking", text: "Plan", byte_offset: 4 },
           { kind: "text", text: "Hello ", byte_offset: 6 },
@@ -1642,7 +1645,7 @@ describe("createMareStore baseline + callbacks", () => {
       },
       {
         item_id: "tc-base",
-        item: { type: "tool_call", call_id: "c-base", name: "bash" },
+        item: { item_id: "tc-base", type: "tool_call", call_id: "c-base", name: "bash" },
         content: [{ kind: "tool_output", text: "line1\n", byte_offset: 6 }],
       },
     ]);
@@ -2012,6 +2015,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -2180,7 +2184,8 @@ describe("createMareStore baseline + callbacks", () => {
 
       // Recovered all 27 snapshot-fallback items (>20 default!) with explicit limit: 200 and stale_session retry
       expect(store.timeline().length).toBe(27);
-      expect(store.timeline()[26]?.kind === "user" && store.timeline()[26].text).toBe("Snap item 26");
+      const snapLast = store.timeline()[26];
+      expect(snapLast?.kind === "user" && snapLast.text).toBe("Snap item 26");
       expect(ws.listItemsCalls[0]?.limit).toBe(200);
       expect(ws.listItemsCalls.some((c) => c.cursor === "page-2")).toBe(true);
       expect(store.toasts().some((t) => t.text === "Buffered snap notice")).toBe(true);
@@ -2189,7 +2194,8 @@ describe("createMareStore baseline + callbacks", () => {
       await store.switchSession("s-live");
       await Bun.sleep(40);
       expect(store.timeline().length).toBe(25);
-      expect(store.timeline()[24]?.kind === "user" && store.timeline()[24].text).toBe("Live item 24");
+      const liveLast = store.timeline()[24];
+      expect(liveLast?.kind === "user" && liveLast.text).toBe("Live item 24");
       expect(store.toasts().some((t) => t.text === "Buffered live notice")).toBe(true);
 
       store.stop();
@@ -2213,6 +2219,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -2380,7 +2387,8 @@ describe("createMareStore baseline + callbacks", () => {
       expect(store.sessionLoading()).toBe(false);
       expect(store.currentModel()?.ref).toBe("model-b");
       expect(store.timeline().length).toBe(1);
-      expect(store.timeline()[0]?.kind === "user" && store.timeline()[0].text).toBe("Session B text");
+      const raceEntry = store.timeline()[0];
+      expect(raceEntry?.kind === "user" && raceEntry.text).toBe("Session B text");
 
       store.stop();
       cleanup();
@@ -2578,6 +2586,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -2746,6 +2755,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -2845,6 +2855,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -2986,6 +2997,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -3169,6 +3181,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -3302,6 +3315,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -3470,7 +3484,7 @@ describe("createMareStore baseline + callbacks", () => {
   });
 
   test("createSession, forkSession, and deleteSession update pendingSwitchSessionId so new snapshots hydrate while stale snapshots are ignored", async () => {
-    let releaseCreate: (() => void) | null = null;
+    let releaseCreate = null as (() => void) | null;
     let releaseFork: (() => void) | null = null;
     let sessionListMode: "initial" | "after_create" | "after_fork" | "after_delete" = "initial";
 
@@ -3484,6 +3498,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -3689,6 +3704,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -3976,6 +3992,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -4176,7 +4193,7 @@ describe("createMareStore baseline + callbacks", () => {
         await store.requestMarkdownPresentation("doc-fail", src);
         expect(store.markdownPresentations()["doc-fail"]).toBeUndefined();
         await store.requestMarkdownPresentation("doc-fail", src);
-        expect(store.markdownPresentations()["doc-fail"]?.lines?.[0]).toBe("rendered:doc-fail");
+        expect((store.markdownPresentations()["doc-fail"] as { lines?: string[] } | undefined)?.lines?.[0]).toBe("rendered:doc-fail");
 
         // Fill up to 200 total entries (199 more + doc-fail = 200)
         for (let i = 1; i <= 199; i++) {
@@ -4189,7 +4206,7 @@ describe("createMareStore baseline + callbacks", () => {
 
         // Adding doc-200 evicts doc-1 (oldest), KEEPING doc-fail in BOTH dedup cache and markdownPresentations()
         await store.requestMarkdownPresentation("doc-200", src);
-        expect(store.markdownPresentations()["doc-fail"]?.lines?.[0]).toBe("rendered:doc-fail");
+        expect((store.markdownPresentations()["doc-fail"] as { lines?: string[] } | undefined)?.lines?.[0]).toBe("rendered:doc-fail");
         expect(store.markdownPresentations()["doc-1"]).toBeUndefined();
         // Re-requesting doc-fail takes 0 RPCs; re-requesting evicted doc-1 takes 1 RPC
         const afterEvictCount = sent.filter((m) => m.method === "ui.render_markdown").length;
@@ -4242,6 +4259,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -4616,6 +4634,7 @@ describe("createMareStore baseline + callbacks", () => {
       removeEventListener(type: string, fn: (ev: any) => void) {
         removeMockListener(this.listeners, type, fn);
       }
+      close() {}
       open() {
         this.listeners.get("open")?.forEach((fn) => fn({}));
       }
@@ -5052,7 +5071,7 @@ describe("createMareStore baseline + callbacks", () => {
     const entries = buildTimelineFromBaseline([], [
       {
         item_id: "m-int",
-        item: { type: "assistant_message", message: { role: "assistant" } },
+        item: { item_id: "m-int", type: "assistant_message", message: { role: "assistant", content: [] } },
         content: [
           { kind: "text", text: "A", offset: 1 },
           { kind: "tool_call", id: "tc-i", name: "bash" },
@@ -5061,7 +5080,7 @@ describe("createMareStore baseline + callbacks", () => {
       },
       {
         item_id: "tc-streamed",
-        item: { type: "tool_call", call_id: "c-stream", name: "read" },
+        item: { item_id: "tc-streamed", type: "tool_call", call_id: "c-stream", name: "read" },
         content: [{ kind: "tool_output", text: "full streamed tool output exceeding bound", offset: 39 }],
       },
     ]);
@@ -5219,7 +5238,7 @@ describe("createMareStore baseline + callbacks", () => {
         params: { type: "status/changed", seq: 4, session_id: "s-rec", data: { state: "busy", message: "Working", cwd: "/repo" } },
       });
       await Bun.sleep(5);
-      expect(store.hostStatus()?.state).toBe("busy");
+      expect(store.hostStatus()?.state as string).toBe("busy");
       expect(store.hostStatus()?.message).toBe("Working");
 
       // C-16 ui.markdown_changed (enhanced: true, pending: 0) arrives BEFORE in-flight ui.render_markdown reply (enhanced: false, pending: 1)
@@ -5674,7 +5693,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     });
 
     let failNextAttachFor: string | null = null;
-    let releaseAttachS2: (() => void) | null = null;
+    let releaseAttachS2 = null as (() => void) | null;
     ws.onSend = (msg, emit) => {
       if (!msg.method) return;
       const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
@@ -5760,7 +5779,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
 
   test("#39, #40, #41, #42: coalesces createSession, blocks in-flight prompt/rename bleed, handles /new & /clear, closes idle sessions, deletes unsaved & sanitizes lock errors, suppresses duplicate slash JSON toasts, and persists per-tab sessionStorage", async () => {
     const ws = new SessionMockWs();
-    let releaseCreate: (() => void) | null = null;
+    let releaseCreate = null as (() => void) | null;
     let createSeq = 0;
     let sessionDeleteMode: "ok" | "missing_unsaved" | "locked_path" = "ok";
     const store = createMareStore({
@@ -6289,7 +6308,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
   test("busy /new & /clear require observed turnId, verify agent.cancel ack, and abort on error/mismatch; fast switch-back awaits inflight session.close", async () => {
     const ws = new SessionMockWs();
     let cancelMode: "reject" | "empty" | "unmatched" | "cancelled_false" | "wrong_turn" | "ack" = "reject";
-    let releaseCloseS1: (() => void) | null = null;
+    let releaseCloseS1 = null as (() => void) | null;
     const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
     try {
       ws.onSend = (msg, emit) => {
@@ -6533,7 +6552,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
 
   test("busy /new rejects { cancelled: true } without turn_id and aborts if switchSession occurs while agent.cancel is awaiting", async () => {
     const ws = new SessionMockWs();
-    let releaseCancel: ((result: unknown) => void) | null = null;
+    let releaseCancel = null as ((result: unknown) => void) | null;
     let deferCancel = false;
     const store = createMareStore({ url: "ws://localhost/rpc", socketFactory: () => ws });
     try {
@@ -7764,7 +7783,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       [
         {
           item_id: "call-pending",
-          item: { type: "tool_call", tool_call_id: "call-pending", name: "write", arguments: { path: "b.txt" } },
+          item: { item_id: "call-pending", type: "tool_call", tool_call_id: "call-pending", name: "write", arguments: { path: "b.txt" } },
           content: [],
         },
       ],
@@ -7784,7 +7803,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       [
         {
           item_id: "call-pending",
-          item: { type: "tool_call", tool_call_id: "call-pending", name: "write" },
+          item: { item_id: "call-pending", type: "tool_call", tool_call_id: "call-pending", name: "write" },
           content: [{ kind: "tool_output", text: "working...", offset: 10 }],
         },
       ],
@@ -7887,7 +7906,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
 
   test("stale /resume pagination aborts when session changes during refresh and storage release reclaims uiResponder", async () => {
     const ws = new SessionMockWs();
-    let releaseSecondList: (() => void) | null = null;
+    let releaseSecondList = null as (() => void) | null;
     let listCount = 0;
     const store = createMareStore({
       url: "ws://localhost/rpc",
@@ -8526,7 +8545,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       s2: [],
       "s-empty": [],
     };
-    let slowSwitchRelease: (() => void) | null = null;
+    let slowSwitchRelease = null as (() => void) | null;
     let loadCallsForS2 = 0;
 
     ws.onSend = (msg, emit) => {
@@ -8867,7 +8886,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
 
     // #73: Web-available command filtering
     expect(isWebAvailableCommand({ availability: "tui" })).toBe(false);
-    expect(isWebAvailableCommand({ availability: "all" })).toBe(true);
+    expect(isWebAvailableCommand({ availability: "always" })).toBe(true);
     expect(isWebAvailableCommand({ local_only: true })).toBe(false);
 
     const ws = new SessionMockWs();

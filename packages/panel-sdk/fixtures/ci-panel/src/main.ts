@@ -142,7 +142,7 @@ export function renderFixturePanel(ctx: MarePanelContext, root: HTMLElement): ()
   };
 }
 
-if (typeof document !== "undefined" && typeof window !== "undefined" && window.location.hash.includes("mare_nonce")) {
+if (typeof document !== "undefined" && typeof window !== "undefined" && window.location.hash.includes("mare_origin")) {
   const root = document.getElementById("panel-root") ?? document.body;
   void mountMarePanel((ctx) => renderFixturePanel(ctx, root)).catch((err) => {
     root.dataset.panelError = err instanceof PanelSdkError ? err.code : "mount_failed";

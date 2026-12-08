@@ -23,7 +23,7 @@ export type { WebBuildFileEntry, WebBuildManifest };
 
 const DIST_DIGEST_PREFIX = Buffer.from("mare-dist-v1\0", "utf8");
 const SHA256_HEX_RE = /^sha256:([0-9a-f]{64})$/;
-const REPO_ROOT = resolve(import.meta.dir, "..");
+const REPO_ROOT = resolve(__dirname, "..");
 const DEFAULT_DIST_DIR = join(REPO_ROOT, "plugins/web-ui/dist");
 const DEFAULT_MANIFEST_PATH = join(REPO_ROOT, "plugins/web-ui/web-build.json");
 const DEFAULT_PLUGIN = "web-ui";
@@ -522,7 +522,7 @@ export function parseCliArgs(argv: string[]): {
   return { mode, distDir, manifestPath, plugin, sourceCommit, releaseTag };
 }
 
-if (import.meta.main) {
+if ((typeof require !== "undefined" && typeof module !== "undefined" && require.main === module) || (Boolean(process.argv[1]) && resolve(process.argv[1]) === __filename)) {
   try {
     const args = parseCliArgs(process.argv.slice(2));
     if (args.mode === "generate") {

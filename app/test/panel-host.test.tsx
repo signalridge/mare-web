@@ -74,12 +74,13 @@ function makePanel(overrides: Partial<PanelView> = {}): PanelView {
     title: "CI Fixture",
     icon: "chart",
     slot: "inspector",
+    entry: "panels/ci-fixture.html",
     entry_url: "/panels/ci-fixture.html",
     scope: "session",
     requires_services: [{ service: "usage", methods: ["get"] }],
+    requires_remote_admin: false,
     order: 10,
     asset_epoch: "mg-1",
-    asset_id: "asset-1",
     dist_digest: DIGEST_A,
     methods: ["usage.get"],
     ready: true,
@@ -175,7 +176,7 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
         triggerElement={trigger}
         openPanel={async (p) => ({
           instance_id: `inst-${mountEvents.length + 1}`,
-          mount_generation: p.mount_generation,
+          mount_generation: p.asset_epoch ?? "mg-1",
           entry_url: p.entry_url!,
           dist_digest: p.dist_digest,
           methods: p.methods ?? ["usage.get"],
@@ -257,7 +258,7 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
 
     setSessionId("s2");
     setSessionEpoch("ep2");
-    const errRes = await hangingCall;
+    const errRes = (await hangingCall) as { code?: string };
     expect(errRes.code).toBe("disposed");
     expect(callSignals[0]!.aborted).toBe(true);
     expect(closedInstances.some((c) => c.instanceId === "inst-1")).toBe(true);
@@ -285,7 +286,7 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
     expect(root.querySelector("[data-component='panel-unavailable']")?.textContent).toContain("service_missing");
   });
 
-  test("rejects opaque parent origin, unsafe entry URLs, and never mounts iframe when ready=false", async () => {
+  test("rejects opaque parent origin, missing entry_url, and never mounts iframe when ready=false", async () => {
     // Opaque parent origin ("null")
     const rootBadOrigin = mount(() => (
       <PanelHost
@@ -301,10 +302,10 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
       "invalid_origin",
     );
 
-    // Cross-origin / javascript: entry URL
+    // Missing / empty entry URL
     const rootBadUrl = mount(() => (
       <PanelHost
-        panel={makePanel({ scope: "host", entry_url: "javascript:alert(1)" })}
+        panel={makePanel({ scope: "host", entry_url: "" })}
         theme={null}
         connectionGeneration={1}
         exactParentOrigin={ORIGIN}
@@ -332,29 +333,6 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
     await Bun.sleep(10);
     expect(rootUnavailable.querySelector("iframe")).toBeNull();
     expect(rootUnavailable.textContent).toContain("remote_admin_required");
-  });
-
-  test("rejects reserved shell routes (/, /ui/, /rpc) without mounting an iframe", async () => {
-    const states: string[] = [];
-    const root = mount(() => (
-      <PanelHost
-        panel={makePanel({
-          scope: "host",
-          entry_url: "/ui/index.html",
-          asset_epoch: "ep-shell-1",
-          provenance: { status: "local_dev", local: true, dirty: true },
-        })}
-        theme={null}
-        connectionGeneration={1}
-        exactParentOrigin={ORIGIN}
-        onStatusChange={(s) => states.push(s)}
-      />
-    ));
-    await Bun.sleep(15);
-    expect(root.querySelector("iframe")).toBeNull();
-    expect(states).toContain("error");
-    expect(root.textContent).toContain("invalid_entry_url");
-    expect(root.querySelector("[data-component='panel-host']")?.getAttribute("data-mount-generation")).toBe("ep-shell-1");
   });
 
   test("capability signature change on dynamic panel triggers DISPOSE and remount even with same asset_epoch", async () => {
@@ -386,7 +364,9 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
             methods,
           };
         }}
-        closePanel={(id, reason) => closed.push(`${id}:${reason}`)}
+        closePanel={(id, reason) => {
+          closed.push(`${id}:${reason}`);
+        }}
       />
     ));
 
@@ -395,7 +375,6 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
     expect(iframe1).not.toBeNull();
     const client1 = await mountMarePanel(() => () => {}, {
       windowObj: createFakeChildWindow(iframe1),
-      documentObj: document,
     });
     expect(client1.context.binding.scope).toBe("host");
 
@@ -420,7 +399,7 @@ describe("createMareStore panel & asset RPC integration", () => {
     let hostEpoch = "h-1";
     let sessionS1Epoch = "s1-ep-1";
     let currentAssetDigest = DIGEST_A;
-    let holdSessionLoad: (() => void) | null = null;
+    let holdSessionLoad = null as (() => void) | null;
     const calledRpcs: Array<{ method: string; params: any }> = [];
 
     const store = createMareStore({
@@ -886,7 +865,7 @@ describe("createMareStore panel & asset RPC integration", () => {
 
   test("applies per-method session_id/expected_epoch scoping, surfaces server stale_session, and restores active sessionPanels if deleteSession fails", async () => {
     let ws!: MockSocket;
-    let sessionDeletePendingResolve: (() => void) | null = null;
+    let sessionDeletePendingResolve = null as (() => void) | null;
     const sentMethods: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
 
     let catalogMethods = ["mcp.list_servers", "options.get", "usage.get", "spill.read", "message.append"];
@@ -1127,6 +1106,9 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
   test("renders ready and unavailable panels with nested provenance, prose unavailable reasons, panelsError, persistent Open/Close button, and region focus return", async () => {
     const assets: WebAssetInfo[] = [
       {
+        asset_id: "asset-pin-1",
+        dir: "plugins/pin-plugin/dist",
+        content_hash_status: "matched",
         prefix: "/_mare/assets/v1/pin",
         plugin: "pin-plugin",
         asset_epoch: "ep-pin-1",
@@ -1138,6 +1120,9 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         local: false,
       },
       {
+        asset_id: "asset-dev-1",
+        dir: "plugins/dev-plugin/dist",
+        content_hash_status: "skipped",
         prefix: "/_mare/assets/v1/dev",
         plugin: "dev-plugin",
         asset_epoch: "ep-dev-1",
@@ -1148,13 +1133,15 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         dist_digest: DIGEST_B,
       },
       {
+        asset_id: "asset-bad-1",
+        dir: "plugins/bad-plugin/dist",
+        content_hash_status: "mismatch",
         prefix: "/_mare/assets/v1/bad",
         plugin: "bad-plugin",
         asset_epoch: "ep-bad-1",
         provenance_status: "mismatch",
         commit: COMMIT_A,
         locked_commit: COMMIT_B,
-        content_hash_status: "mismatch",
         dist_digest: DIGEST_B,
       },
     ];
@@ -1166,7 +1153,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         title: "Session Usage",
         slot: "inspector",
         scope: "session",
-        asset_id: undefined,
         asset_epoch: "ep-rel-1",
         dist_digest: DIGEST_A,
         provenance: {
@@ -1236,6 +1222,8 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
           session_epoch: "ep1",
           cwd: "/repo",
           loaded: true,
+          created_at_ms: 1,
+          updated_at_ms: 1,
         }}
         hostStatus={null}
         serverInfo={{ name: "mare", version: "1.1.0" }}
@@ -1442,6 +1430,9 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
   test("InspectorPane preserves launcher button across catalog refresh for releaseFocus, and resolvePanelProvenance prefers matching asset_epoch", async () => {
     const multiAssets: WebAssetInfo[] = [
       {
+        asset_id: "asset-old",
+        dir: "plugins/shared-plugin/dist",
+        content_hash_status: "skipped",
         prefix: "/panels/old",
         plugin: "shared-plugin",
         asset_epoch: "ep-old",
@@ -1450,6 +1441,9 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         dirty: true,
       },
       {
+        asset_id: "asset-rel",
+        dir: "plugins/shared-plugin/dist",
+        content_hash_status: "matched",
         prefix: "/panels/rel",
         plugin: "shared-plugin",
         asset_epoch: "ep-rel",
@@ -1469,7 +1463,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         title: "Multi Mount Panel",
         slot: "inspector",
         scope: "host",
-        asset_id: undefined,
         asset_epoch: "ep-rel",
       }),
       makePanel({
@@ -1478,7 +1471,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         title: "Second Inspector Panel",
         slot: "inspector",
         scope: "host",
-        asset_id: undefined,
         asset_epoch: "ep-old",
       }),
     ]);
@@ -1530,7 +1522,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         title: "Multi Mount Panel Refreshed",
         slot: "inspector",
         scope: "host",
-        asset_id: undefined,
         asset_epoch: "ep-rel",
       }),
       makePanel({
@@ -1539,7 +1530,6 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         title: "Second Inspector Panel",
         slot: "inspector",
         scope: "host",
-        asset_id: undefined,
         asset_epoch: "ep-old",
       }),
     ]);
@@ -1572,18 +1562,19 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
     const closed: Array<{ instanceId: string; reason: string }> = [];
     const closedFor = (id: string) => closed.filter((entry) => entry.instanceId === id);
 
-    // 1. validatePanelEntryUrl failure after openPanel resolves closes the opened instance once
+    // 1. Missing entry_url after openPanel resolves closes the opened instance once
     mount(() => (
       <PanelHost
         panel={makePanel({ entry_url: "/panels/ok.html" })}
         sessionId="s1"
         sessionEpoch="ep1"
+        theme={null}
         connectionGeneration={1}
         exactParentOrigin={ORIGIN}
         openPanel={async () => ({
           instance_id: "leak-url-1",
           mount_generation: "mg-1",
-          entry_url: "javascript:alert(1)",
+          entry_url: "",
           methods: ["usage.get"],
         })}
         closePanel={(instanceId, reason) => {
@@ -1599,9 +1590,10 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
     // 2. Mount generation mismatch after openPanel resolves closes the opened instance once
     mount(() => (
       <PanelHost
-        panel={makePanel({ mount_generation: "mg-expected" })}
+        panel={makePanel({ asset_epoch: "mg-expected" })}
         sessionId="s1"
         sessionEpoch="ep1"
+        theme={null}
         connectionGeneration={1}
         exactParentOrigin={ORIGIN}
         openPanel={async () => ({
@@ -1626,6 +1618,7 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         panel={makePanel()}
         sessionId="s1"
         sessionEpoch="ep1"
+        theme={null}
         connectionGeneration={1}
         exactParentOrigin={ORIGIN}
         openPanel={async () => ({
@@ -1662,6 +1655,7 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
             panel={makePanel()}
             sessionId="s1"
             sessionEpoch="ep1"
+            theme={null}
             connectionGeneration={1}
             exactParentOrigin={ORIGIN}
             openPanel={() =>
@@ -1940,13 +1934,14 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
               ],
             });
           } else if (
-            msg.method.startsWith("todo.") ||
-            msg.method.startsWith("workflows.") ||
-            msg.method.startsWith("terminals.") ||
-            msg.method.startsWith("team.") ||
-            msg.method.startsWith("schedule.") ||
-            msg.method.startsWith("custom.") ||
-            msg.method.startsWith("dynamic.")
+            typeof msg.method === "string" &&
+            (msg.method.startsWith("todo.") ||
+              msg.method.startsWith("workflows.") ||
+              msg.method.startsWith("terminals.") ||
+              msg.method.startsWith("team.") ||
+              msg.method.startsWith("schedule.") ||
+              msg.method.startsWith("custom.") ||
+              msg.method.startsWith("dynamic."))
           ) {
             calledRpcs.push({ method: msg.method, params: msg.params });
             reply({ ok: true });
@@ -2068,7 +2063,7 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
     let servicesCallCount = 0;
     let holdFirstServicesReply: (() => void) | null = null;
     let holdSecondServices = false;
-    let holdSessionLoad: (() => void) | null = null;
+    let holdSessionLoad = null as (() => void) | null;
     let postSwitchScope: "host" | "session" = "host";
     const calledRpcs: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
 
@@ -2619,7 +2614,7 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
                   panel_id: "dock",
                   slot: "main",
                   scope: "session",
-                  mount_generation: "mg-perm",
+                  asset_epoch: "mg-perm",
                   requires_services: [{ service: "tasks", methods: ["list"], optional_methods: ["cancel"] }],
                   methods: authorized,
                 }),
@@ -2657,7 +2652,14 @@ describe("Dynamic services.list panel RPC routing (#6)", () => {
               mountLog.push(`mount:${opts.methods.join(",")}`);
               return {
                 iframe: document.createElement("iframe"),
-                updateTheme: () => {},
+                contentWindow: null,
+                instanceId: opts.binding.instance_id,
+                mountGeneration: opts.binding.mount_generation,
+                connectionGeneration: opts.connectionGeneration,
+                viewGeneration: opts.viewGeneration,
+                state: "ready",
+                ready: Promise.resolve(),
+                updateTheme: () => false,
                 dispose: async () => {
                   mountLog.push(`dispose:${opts.methods.join(",")}`);
                 },

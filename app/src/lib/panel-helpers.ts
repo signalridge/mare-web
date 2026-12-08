@@ -1,6 +1,5 @@
 import {
   formatProvenanceDisplay,
-  validatePanelEntryUrl as sdkValidatePanelEntryUrl,
   type AssetProvenanceInput,
   type ProvenanceDisplay,
 } from "@mare-web/panel-sdk";
@@ -35,17 +34,6 @@ export function computePanelCapabilitySignature(panel: PanelView): string {
     : null;
   const requires = deriveAllowedMethodsFromRequires(panel.requires_services).sort();
   return JSON.stringify({ methods: direct, requires });
-}
-
-/**
- * Validate that a panel entry URL is a safe same-origin HTTP(S) path without fragments
- * and does not target reserved Workbench Shell or RPC routes.
- */
-export function validatePanelEntryUrl(
-  rawEntryUrl: string | undefined | null,
-  exactParentOrigin: string,
-): string {
-  return sdkValidatePanelEntryUrl(rawEntryUrl, exactParentOrigin);
 }
 
 export function deriveAllowedMethodsFromRequires(
@@ -100,10 +88,6 @@ export function findAssetForPanel(
   assets?: readonly WebAssetInfo[],
 ): WebAssetInfo | undefined {
   if (!assets || assets.length === 0) return undefined;
-  if (panel.asset_id) {
-    const byId = assets.find((a) => a.asset_id === panel.asset_id);
-    if (byId) return byId;
-  }
   if (panel.asset_epoch) {
     const byPluginEpoch = assets.find(
       (a) => a.plugin === panel.plugin && a.asset_epoch === panel.asset_epoch,
@@ -138,18 +122,17 @@ export function resolvePanelProvenance(
   const asset = findAssetForPanel(panel, assets);
   const nested = panel.provenance;
   const input: AssetProvenanceInput = {
-    provenance_status: nested?.status ?? panel.provenance_status ?? asset?.provenance_status,
+    provenance_status: (nested?.status as AssetProvenanceInput["provenance_status"]) ?? asset?.provenance_status,
     dist_digest: panel.dist_digest ?? asset?.dist_digest,
-    content_hash: panel.content_hash ?? asset?.content_hash,
-    content_hash_status: panel.content_hash_status ?? asset?.content_hash_status,
-    commit: nested?.commit ?? panel.commit ?? asset?.commit,
-    locked_commit: nested?.locked_commit ?? panel.locked_commit ?? asset?.locked_commit,
-    branch: nested?.branch ?? panel.branch ?? asset?.branch,
-    local: nested?.local ?? panel.local ?? asset?.local,
-    dirty: nested?.dirty ?? panel.dirty ?? asset?.dirty,
-    source_commit: nested?.source_commit ?? panel.source_commit ?? asset?.source_commit,
-    release_tag: nested?.release_tag ?? panel.release_tag ?? asset?.release_tag,
-    assets_missing: panel.assets_missing ?? asset?.assets_missing,
+    content_hash: asset?.content_hash,
+    content_hash_status: asset?.content_hash_status,
+    commit: nested?.commit ?? asset?.commit,
+    locked_commit: nested?.locked_commit ?? asset?.locked_commit,
+    branch: nested?.branch ?? asset?.branch,
+    local: nested?.local ?? asset?.local,
+    dirty: nested?.dirty ?? asset?.dirty,
+    source_commit: nested?.source_commit ?? asset?.source_commit,
+    release_tag: nested?.release_tag ?? asset?.release_tag,
   };
   return formatProvenanceDisplay(input);
 }

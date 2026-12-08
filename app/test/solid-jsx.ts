@@ -1,5 +1,6 @@
 import { plugin } from "bun";
 import ts from "typescript";
+// @ts-expect-error @babel/core has no bundled types
 import { transformSync } from "@babel/core";
 // @ts-expect-error babel-preset-solid has no bundled types
 import solidPreset from "babel-preset-solid";

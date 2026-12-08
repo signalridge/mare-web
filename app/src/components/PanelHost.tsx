@@ -18,7 +18,6 @@ import {
   formatUnavailableReason,
   resolveMountGeneration,
   resolvePanelAllowedMethods,
-  validatePanelEntryUrl,
 } from "./panel-helpers";
 
 export interface PanelHostProps {
@@ -50,8 +49,8 @@ let fallbackInstanceSeq = 0;
 
 /**
  * Sandboxed `<iframe>` host for `mare.panel/1` plugin panels.
- * Enforces single-use nonce handshake, `sandbox="allow-scripts"`, single-session scoping,
- * live `ThemeSnapshot` updates, `focus_release` restoration, and full `DISPOSE` teardown
+ * Enforces `sandbox="allow-scripts"`, `event.source` + `MessageChannel` isolation, single-session
+ * scoping, live `ThemeSnapshot` updates, `focus_release` restoration, and full `DISPOSE` teardown
  * on session switch, `mount_generation`/`dist_digest` bump, or `ready: true -> false`.
  */
 export function PanelHost(props: PanelHostProps) {
@@ -192,7 +191,10 @@ export function PanelHost(props: PanelHostProps) {
           );
         }
 
-        const safeEntryUrl = validatePanelEntryUrl(opened.entry_url, exactOrigin);
+        if (typeof opened.entry_url !== "string" || !opened.entry_url.trim()) {
+          throw new PanelSdkError("invalid_entry_url", "Panel entry URL is missing");
+        }
+        const safeEntryUrl = opened.entry_url.trim();
         if (!frameHostRef || cleanedUp || mountAc.signal.aborted) {
           closeOpenedInstance("aborted_before_mount");
           return;

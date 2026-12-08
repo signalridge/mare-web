@@ -1,16 +1,21 @@
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
-import { REPO_ROOT, scaleTimeout, startMareWebHarness } from "./mare-harness";
+import type { Browser, Page } from "@playwright/test";
+import {
+  REPO_ROOT,
+  attachBrowserErrorCollector,
+  expect,
+  scaleTimeout,
+  startMareWebHarness,
+  test,
+} from "./fixtures";
+
+type Harness = Awaited<ReturnType<typeof startMareWebHarness>>;
 
 const screenshotDir = process.env.SCREENSHOT_DIR;
 const pluginShotDir = screenshotDir ? join(screenshotDir, "plugins") : undefined;
 if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
 if (pluginShotDir) mkdirSync(pluginShotDir, { recursive: true });
-
-function assert(cond: unknown, msg: string): asserts cond {
-  if (!cond) throw new Error(`Assertion failed: ${msg}`);
-}
 
 const DARK_THEME = {
   appearance: "dark",
@@ -368,7 +373,7 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
         { timeout: scaleTimeout(15_000) },
       );
       const svgCount = await page.locator(".mermaid-svg-stage svg").count();
-      assert(svgCount >= 2, `Expected >=2 rendered Mermaid SVGs, got ${svgCount}`);
+      expect(svgCount).toBeGreaterThanOrEqual(2);
     },
   },
   {
@@ -742,7 +747,7 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
     verify: async (page) => {
       await page.waitForSelector("text=Confirm injected time-context messages", { timeout: scaleTimeout(8_000) });
       const text = await page.evaluate(() => document.body.innerText);
-      assert(!text.includes("<system-reminder>"), "context_disclosure text must stay hidden from timeline");
+      expect(text).not.toContain("<system-reminder>");
     },
   },
   {
@@ -999,119 +1004,20 @@ const PLUGIN_SCENARIOS: PluginScenario[] = [
   },
 ];
 
-async function runBeforeAfterCheck(browser: Browser, harness: Awaited<ReturnType<typeof startMareWebHarness>>, pageErrors: string[]) {
-  console.log("[e2e:plugins] A. capturing premium-after-{dark,light}-{desktop,mobile}.png...");
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
-  const page = await ctx.newPage();
-  page.on("pageerror", (e) => pageErrors.push(e.message));
-
-  await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
-  const textarea = page.locator("textarea.composer-textarea:not([disabled])");
-  await textarea.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
-        "connected" &&
-      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
-    null,
-    { timeout: scaleTimeout(10_000) },
-  );
-  await page.locator('[data-component="empty-hero"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
-  if (screenshotDir) {
-    await page.screenshot({ path: join(screenshotDir, "premium-after-empty-hero.png") });
-  }
-
-  await textarea.fill("Please update demo.ts cleanly");
-  await textarea.press("Enter");
-  const approvalCard = page.locator('[data-component="approval-card"]');
-  await approvalCard.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
-  await approvalCard.getByRole("button", { name: "Allow once" }).click();
-  await page.waitForFunction(
-    () =>
-      document.body.innerText.includes("Updated") &&
-      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
-    null,
-    { timeout: scaleTimeout(10_000) },
-  );
-  await page.locator('[data-component="tool-card"] button').first().click();
-  await page.waitForTimeout(220);
-
-  const darkTokens = await page.evaluate(() => ({
-    shellTheme: document.documentElement.dataset.mareShellTheme,
-    bodyBg: getComputedStyle(document.body).backgroundColor,
-    accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
-  }));
-  assert(darkTokens.shellTheme === "studio", `Expected studio shell theme by default, got: ${darkTokens.shellTheme}`);
-  assert(darkTokens.bodyBg === "rgb(11, 11, 13)", `Expected rgb(11, 11, 13) dark body bg, got: ${darkTokens.bodyBg}`);
-  assert(darkTokens.accent === "#3b82f6", `Expected #3b82f6 dark --accent, got: ${darkTokens.accent}`);
-  if (screenshotDir) {
-    await page.screenshot({ path: join(screenshotDir, "premium-after-dark-desktop.png") });
-  }
-
-  await textarea.fill("/theme light");
-  await textarea.press("Enter");
-  await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, { timeout: scaleTimeout(10_000) });
-  await page.waitForTimeout(220);
-  const lightTokens = await page.evaluate(() => ({
-    bodyBg: getComputedStyle(document.body).backgroundColor,
-    accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
-  }));
-  assert(lightTokens.bodyBg === "rgb(255, 255, 255)", `Expected rgb(255, 255, 255) light body bg, got: ${lightTokens.bodyBg}`);
-  assert(lightTokens.accent === "#2563eb", `Expected #2563eb light --accent, got: ${lightTokens.accent}`);
-  if (screenshotDir) {
-    await page.screenshot({ path: join(screenshotDir, "premium-after-light-desktop.png") });
-  }
-  await ctx.close();
-
-  const mob = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-  const mobPage = await mob.newPage();
-  mobPage.on("pageerror", (e) => pageErrors.push(e.message));
-  await mobPage.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
-  await mobPage.waitForFunction(
-    () =>
-      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
-        "connected" &&
-      document.body.innerText.includes("Updated") &&
-      document.documentElement.dataset.mareAppearance === "light",
-    null,
-    { timeout: scaleTimeout(10_000) },
-  );
-  await mobPage.waitForTimeout(220);
-  const overflowLight = await mobPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-  assert(!overflowLight, "Mobile light layout exceeded 390px viewport width");
-  if (screenshotDir) {
-    await mobPage.screenshot({ path: join(screenshotDir, "premium-after-light-mobile.png") });
-  }
-
-  const mobTextarea = mobPage.locator("textarea.composer-textarea:not([disabled])");
-  await mobTextarea.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
-  await mobTextarea.fill("/theme dark");
-  await mobTextarea.press("Enter");
-  await mobPage.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, { timeout: scaleTimeout(10_000) });
-  await mobPage.waitForTimeout(220);
-  const overflowDark = await mobPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-  assert(!overflowDark, "Mobile dark layout exceeded 390px viewport width");
-  if (screenshotDir) {
-    await mobPage.screenshot({ path: join(screenshotDir, "premium-after-dark-mobile.png") });
-  }
-  await mob.close();
-}
-
 async function runPluginScenario(
   browser: Browser,
   baseUrl: string,
   token: string,
   scenario: PluginScenario,
-  pageErrors: string[],
 ) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
   const page = await ctx.newPage();
-  page.on("pageerror", (e) => pageErrors.push(`[${scenario.plugin}] ${e.message}`));
+  const browserErrors = attachBrowserErrorCollector(page);
 
   const sid = `sess-${scenario.plugin}`;
   const now = Date.now();
   let currentTitle = scenario.title;
-  let triggerPostDialog: (() => void) | null = null;
+  let triggerPostDialog = null as (() => void) | null;
   let attachCompleted = false;
 
   await page.routeWebSocket("**/rpc", (ws) => {
@@ -1296,80 +1202,192 @@ async function runPluginScenario(
     });
   });
 
-  await page.goto(`${baseUrl}/ui/?token=${encodeURIComponent(token)}`);
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
-      "connected",
-    null,
-    { timeout: scaleTimeout(10_000) },
-  );
-  const deadline = Date.now() + 8_000;
-  while (!attachCompleted && Date.now() < deadline) {
-    await page.waitForTimeout(25);
-  }
-
-  if (scenario.expandAllTools) {
-    const triggers = page.locator('[data-component="tool-card"] button.collapsible-trigger');
-    await triggers.first().waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
-    const count = await triggers.count();
-    for (let i = 0; i < count; i++) {
-      const expanded = await triggers.nth(i).getAttribute("aria-expanded");
-      if (expanded !== "true") {
-        await triggers.nth(i).click();
-      }
+  try {
+    await page.goto(`${baseUrl}/ui/?token=${encodeURIComponent(token)}`);
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+        "connected",
+      null,
+      { timeout: scaleTimeout(10_000) },
+    );
+    const deadline = Date.now() + 8_000;
+    while (!attachCompleted && Date.now() < deadline) {
+      await page.waitForTimeout(25);
     }
-    triggerPostDialog?.();
-  }
 
-  await scenario.verify(page);
-  await page.waitForTimeout(180);
+    if (scenario.expandAllTools) {
+      const triggers = page.locator('[data-component="tool-card"] button.collapsible-trigger');
+      await triggers.first().waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
+      const count = await triggers.count();
+      for (let i = 0; i < count; i++) {
+        const expanded = await triggers.nth(i).getAttribute("aria-expanded");
+        if (expanded !== "true") {
+          await triggers.nth(i).click();
+        }
+      }
+      triggerPostDialog?.();
+    }
 
-  if (pluginShotDir) {
-    await page.screenshot({ path: join(pluginShotDir, scenario.filename) });
+    await scenario.verify(page);
+    await page.waitForTimeout(180);
+
+    if (pluginShotDir) {
+      await page.screenshot({ path: join(pluginShotDir, scenario.filename) });
+    }
+    browserErrors.assertNone();
+  } finally {
+    await ctx.close();
   }
-  await ctx.close();
 }
 
-const localPluginsDir = resolve(REPO_ROOT, "..", "mare-plugins", "plugins");
-if (existsSync(localPluginsDir)) {
-  const onDisk = readdirSync(localPluginsDir, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name);
-  const covered = new Set(PLUGIN_SCENARIOS.map((s) => s.plugin));
-  for (const name of onDisk) {
-    assert(covered.has(name), `Missing plugin coverage in e2e-plugins.ts for '${name}'`);
-  }
-  console.log(`[e2e:plugins] verified coverage for all ${onDisk.length} external plugins + built-in showcase.`);
-}
+test.describe.serial("plugin showcase & theme responsive suite", () => {
+  let harness: Harness;
 
-const harness = await startMareWebHarness({
-  preset: "auto",
-  fauxScript: [
-    {
-      reasoning: "Analyzing files and preparing a clean edit.",
-      text: "Inspecting `demo.ts` and preparing update.",
-      tool_calls: [{ name: "write", arguments: { path: "demo.ts", content: "export const ok = true;\n" } }],
-    },
-    {
-      text: "Updated `demo.ts`.\n\n```typescript\nexport function greet(name: string): string {\n  return `hello ${name}`;\n}\n```",
-    },
-  ],
+  test.beforeAll(async () => {
+    harness = await startMareWebHarness({
+      preset: "auto",
+      fauxScript: [
+        {
+          reasoning: "Analyzing files and preparing a clean edit.",
+          text: "Inspecting `demo.ts` and preparing update.",
+          tool_calls: [{ name: "write", arguments: { path: "demo.ts", content: "export const ok = true;\n" } }],
+        },
+        {
+          text: "Updated `demo.ts`.\n\n```typescript\nexport function greet(name: string): string {\n  return `hello ${name}`;\n}\n```",
+        },
+      ],
+    });
+  });
+
+  test.afterAll(() => {
+    harness?.cleanup();
+  });
+
+  test("covers all external plugins on disk when present", () => {
+    const localPluginsDir = resolve(REPO_ROOT, "..", "mare-plugins", "plugins");
+    if (!existsSync(localPluginsDir)) return;
+    const onDisk = readdirSync(localPluginsDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+    const covered = new Set(PLUGIN_SCENARIOS.map((s) => s.plugin));
+    for (const name of onDisk) {
+      expect(covered.has(name), `Missing plugin coverage in plugins.spec.ts for '${name}'`).toBe(true);
+    }
+  });
+
+  test("verifies studio dark/light tokens and mobile responsive viewports", async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+    const page = await ctx.newPage();
+    const browserErrors = attachBrowserErrorCollector(page);
+
+    try {
+      await page.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
+      const textarea = page.locator("textarea.composer-textarea:not([disabled])");
+      await textarea.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+            "connected" &&
+          document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
+        null,
+        { timeout: scaleTimeout(10_000) },
+      );
+      await page.locator('[data-component="empty-hero"]').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
+      if (screenshotDir) {
+        await page.screenshot({ path: join(screenshotDir, "premium-after-empty-hero.png") });
+      }
+
+      await textarea.fill("Please update demo.ts cleanly");
+      await textarea.press("Enter");
+      const approvalCard = page.locator('[data-component="approval-card"]');
+      await approvalCard.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
+      await approvalCard.getByRole("button", { name: "Allow once" }).click();
+      await page.waitForFunction(
+        () =>
+          document.body.innerText.includes("Updated") &&
+          document.querySelector('[data-component="mare-app"]')?.getAttribute("data-busy") === "false",
+        null,
+        { timeout: scaleTimeout(10_000) },
+      );
+      await page.locator('[data-component="tool-card"] button').first().click();
+      await page.waitForTimeout(220);
+
+      const darkTokens = await page.evaluate(() => ({
+        shellTheme: document.documentElement.dataset.mareShellTheme,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
+      }));
+      expect(darkTokens.shellTheme).toBe("studio");
+      expect(darkTokens.bodyBg).toBe("rgb(11, 11, 13)");
+      expect(darkTokens.accent).toBe("#3b82f6");
+      if (screenshotDir) {
+        await page.screenshot({ path: join(screenshotDir, "premium-after-dark-desktop.png") });
+      }
+
+      await textarea.fill("/theme light");
+      await textarea.press("Enter");
+      await page.waitForFunction(() => document.documentElement.dataset.mareAppearance === "light", null, {
+        timeout: scaleTimeout(10_000),
+      });
+      await page.waitForTimeout(220);
+      const lightTokens = await page.evaluate(() => ({
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
+      }));
+      expect(lightTokens.bodyBg).toBe("rgb(255, 255, 255)");
+      expect(lightTokens.accent).toBe("#2563eb");
+      if (screenshotDir) {
+        await page.screenshot({ path: join(screenshotDir, "premium-after-light-desktop.png") });
+      }
+      browserErrors.assertNone();
+    } finally {
+      await ctx.close();
+    }
+
+    const mob = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const mobPage = await mob.newPage();
+    const mobErrors = attachBrowserErrorCollector(mobPage);
+    try {
+      await mobPage.goto(`${harness.baseUrl}/ui/?token=${encodeURIComponent(harness.token)}`);
+      await mobPage.waitForFunction(
+        () =>
+          document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") ===
+            "connected" &&
+          document.body.innerText.includes("Updated") &&
+          document.documentElement.dataset.mareAppearance === "light",
+        null,
+        { timeout: scaleTimeout(10_000) },
+      );
+      await mobPage.waitForTimeout(220);
+      const overflowLight = await mobPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      expect(overflowLight).toBe(false);
+      if (screenshotDir) {
+        await mobPage.screenshot({ path: join(screenshotDir, "premium-after-light-mobile.png") });
+      }
+
+      const mobTextarea = mobPage.locator("textarea.composer-textarea:not([disabled])");
+      await mobTextarea.waitFor({ state: "visible", timeout: scaleTimeout(10_000) });
+      await mobTextarea.fill("/theme dark");
+      await mobTextarea.press("Enter");
+      await mobPage.waitForFunction(() => document.documentElement.dataset.mareAppearance === "dark", null, {
+        timeout: scaleTimeout(10_000),
+      });
+      await mobPage.waitForTimeout(220);
+      const overflowDark = await mobPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      expect(overflowDark).toBe(false);
+      if (screenshotDir) {
+        await mobPage.screenshot({ path: join(screenshotDir, "premium-after-dark-mobile.png") });
+      }
+      mobErrors.assertNone();
+    } finally {
+      await mob.close();
+    }
+  });
+
+  for (const scenario of PLUGIN_SCENARIOS) {
+    test(`plugin scenario: ${scenario.plugin}`, async ({ browser }) => {
+      await runPluginScenario(browser, harness.baseUrl, harness.token, scenario);
+    });
+  }
 });
-
-const browser = await chromium.launch({ headless: true });
-const pageErrors: string[] = [];
-
-try {
-  await runBeforeAfterCheck(browser, harness, pageErrors);
-  for (let i = 0; i < PLUGIN_SCENARIOS.length; i++) {
-    const sc = PLUGIN_SCENARIOS[i]!;
-    console.log(`[e2e:plugins] (${i + 1}/${PLUGIN_SCENARIOS.length}) verifying ${sc.plugin}...`);
-    await runPluginScenario(browser, harness.baseUrl, harness.token, sc, pageErrors);
-  }
-  assert(pageErrors.length === 0, `Unexpected page errors: ${pageErrors.join("; ")}`);
-  console.log(`[e2e:plugins] PASSED all ${PLUGIN_SCENARIOS.length} plugin scenarios + before/after checks!`);
-} finally {
-  await browser.close();
-  harness.cleanup();
-}

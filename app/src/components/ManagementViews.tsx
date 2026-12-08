@@ -1188,7 +1188,7 @@ export function SettingsView(props: {
               const draft = () => draftEdits()[row.key];
               const effectiveVal = () =>
                 row.key in draftEdits() ? draft()!.value : row.current;
-              const typeInfo = () => parseOptionTypeInfo(row.desc.type, row.current);
+              const typeInfo = () => parseOptionTypeInfo(row.desc.type ?? undefined, row.current);
               const activeKind = () => draft()?.variant ?? typeInfo().kind;
               const updateDraft = (next: DraftOptionState) => {
                 if (row.isSecret) return;

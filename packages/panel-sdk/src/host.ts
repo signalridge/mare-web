@@ -1,20 +1,14 @@
 import {
   DEFAULT_DISPOSE_ACK_TIMEOUT_MS,
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
-  DEFAULT_MAX_CONCURRENT_CALLS,
-  DEFAULT_MAX_MESSAGE_BYTES,
   MARE_PANEL_PROTOCOL,
   MARE_PANEL_VERSION,
   PanelSdkError,
   buildPanelEntryUrl,
-  constantTimeEqual,
-  estimateMessageBytes,
-  generatePanelNonce,
   isPanelProtocolEnvelope,
   isPlainObject,
   sanitizePanelBinding,
   validateExactParentOrigin,
-  validatePanelEntryUrl,
   type FocusReleaseDirection,
   type PanelBinding,
   type PanelInitMessage,
@@ -40,11 +34,9 @@ export type HandshakeRejectionReason =
   | "wrong_source"
   | "wrong_origin"
   | "wrong_protocol"
-  | "wrong_nonce"
   | "replayed_hello"
   | "invalid_ports"
-  | "not_handshaking"
-  | "oversized_message";
+  | "not_handshaking";
 
 export interface PanelCallContext {
   signal: AbortSignal;
@@ -55,9 +47,12 @@ export interface PanelCallContext {
   binding: PanelBinding;
 }
 
-const DEFAULT_REQUEST_SEQ_WINDOW = 1024;
-const DEFAULT_MAX_OPAQUE_REQUEST_IDS = 1024;
-const CANONICAL_SEQ_RE = /^(?:0|[1-9]\d*)$/;
+/**
+ * Temporary URL-fragment compat placeholder for pre-v2 `mare-plugins` bundles whose
+ * embedded client checks `mare_nonce` (>=32 chars) during mount. The v2 host bridge
+ * neither generates nor checks nonces; remove once `mare-plugins#135` rebuilds panels.
+ */
+const LEGACY_PANEL_COMPAT_NONCE = "mare_panel_v1_compat_bootstrap_0000";
 
 export interface PanelHostBridgeOptions {
   container?: HTMLElement | null;
@@ -74,10 +69,6 @@ export interface PanelHostBridgeOptions {
   slotContainer?: HTMLElement | null;
   handshakeTimeoutMs?: number;
   disposeAckTimeoutMs?: number;
-  maxConcurrentCalls?: number;
-  maxMessageBytes?: number;
-  requestSeqWindowSize?: number;
-  maxTrackedRequestIds?: number;
   windowObj?: Window;
   documentObj?: Document;
   onCall: (method: string, params: unknown, ctx: PanelCallContext) => Promise<unknown> | unknown;
@@ -135,29 +126,20 @@ function isFocusableAttached(el: HTMLElement | null | undefined, doc: Document):
 
 /**
  * Create a sandboxed iframe host bridge for the `mare.panel/1` isolation protocol.
- * Guarantees single-use 128-bit CSPRNG nonce consumption, strict `event.source` + opaque `"null"`
- * origin verification, bounded handshake/dispose timeouts, and synchronous one-way `dispose()`.
+ * Guarantees opaque-origin `sandbox="allow-scripts"`, strict `event.source` + `"null"`
+ * origin verification, `MessageChannel` port transfer, bounded handshake/dispose timeouts,
+ * and synchronous one-way `dispose()`.
  */
 export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHostBridge {
   const win = options.windowObj ?? window;
   const doc = options.documentObj ?? win.document;
   const exactParentOrigin = validateExactParentOrigin(options.exactParentOrigin);
-  const safeEntryUrl = validatePanelEntryUrl(options.entryUrl, exactParentOrigin);
+  const v2EntryUrl = buildPanelEntryUrl(options.entryUrl, exactParentOrigin);
   const binding = sanitizePanelBinding(options.binding);
   const allowedMethods = new Set(options.methods.filter((m) => typeof m === "string" && m.length > 0));
 
   const handshakeTimeoutMs = Math.max(1, options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS);
   const disposeAckTimeoutMs = Math.max(1, options.disposeAckTimeoutMs ?? DEFAULT_DISPOSE_ACK_TIMEOUT_MS);
-  const maxConcurrentCalls = Math.max(1, options.maxConcurrentCalls ?? DEFAULT_MAX_CONCURRENT_CALLS);
-  const maxMessageBytes = Math.max(256, options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES);
-  const rawSeqWindow = options.requestSeqWindowSize ?? DEFAULT_REQUEST_SEQ_WINDOW;
-  const requestSeqWindowSize = Number.isFinite(rawSeqWindow)
-    ? Math.max(1, Math.floor(rawSeqWindow))
-    : DEFAULT_REQUEST_SEQ_WINDOW;
-  const rawMaxOpaque = options.maxTrackedRequestIds ?? DEFAULT_MAX_OPAQUE_REQUEST_IDS;
-  const maxOpaqueRequestIds = Number.isFinite(rawMaxOpaque)
-    ? Math.max(1, Math.floor(rawMaxOpaque))
-    : DEFAULT_MAX_OPAQUE_REQUEST_IDS;
 
   const iframe = options.iframe ?? doc.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");
@@ -172,7 +154,6 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   }
 
   let state: PanelHostState = "handshaking";
-  let nonce: string | null = generatePanelNonce(win.crypto);
   let helloAccepted = false;
   let port: MessagePort | null = null;
   let expectedContentWindow: Window | null = null;
@@ -181,49 +162,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   let currentTheme = sanitizeThemeSnapshot(options.theme ?? null);
   let lastThemeRevision = currentTheme ? currentTheme.revision : -Infinity;
 
-  const instanceSeqPrefix = `${binding.instance_id}:`;
-  let seqWatermark = -1;
-  let maxInstanceSeq = -1;
-  const recentInstanceSeqs = new Set<number>();
-  const usedOpaqueRequestIds = new Set<string>();
   const pendingCalls = new Map<string, AbortController>();
-
-  const parseInstanceSeq = (id: string): number | null => {
-    if (!id.startsWith(instanceSeqPrefix)) return null;
-    const rawSeq = id.slice(instanceSeqPrefix.length);
-    if (!CANONICAL_SEQ_RE.test(rawSeq)) return null;
-    const n = Number(rawSeq);
-    return Number.isSafeInteger(n) ? n : null;
-  };
-
-  const isRequestIdSeen = (id: string): boolean => {
-    const seq = parseInstanceSeq(id);
-    if (seq !== null) {
-      return seq <= seqWatermark || recentInstanceSeqs.has(seq);
-    }
-    return usedOpaqueRequestIds.has(id);
-  };
-
-  const recordAcceptedRequestId = (id: string): void => {
-    const seq = parseInstanceSeq(id);
-    if (seq !== null) {
-      recentInstanceSeqs.add(seq);
-      if (seq > maxInstanceSeq) {
-        maxInstanceSeq = seq;
-      }
-      const targetWatermark = maxInstanceSeq - requestSeqWindowSize;
-      if (targetWatermark > seqWatermark) {
-        seqWatermark = targetWatermark;
-        for (const seen of recentInstanceSeqs) {
-          if (seen <= seqWatermark) {
-            recentInstanceSeqs.delete(seen);
-          }
-        }
-      }
-      return;
-    }
-    usedOpaqueRequestIds.add(id);
-  };
 
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let disposeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -250,54 +189,35 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   ready.catch(() => {});
 
   const postToPort = (msg: PanelInitMessage | PanelResultMessage | PanelPortErrorMessage | PanelThemeMessage): void => {
-    if (!port) return;
-    if (estimateMessageBytes(msg) > maxMessageBytes) {
-      throw new PanelSdkError("message_too_large", "Outbound panel message exceeds byte limit");
-    }
-    port.postMessage(msg);
+    port?.postMessage(msg);
   };
 
-  const postBoundedError = (id: string, err: unknown): void => {
-    const rawError = toPanelErrorPayload(err);
-    const fullPayload: PanelPortErrorMessage = {
+  const postError = (id: string, err: unknown): void => {
+    if (!port) return;
+    const payload: PanelPortErrorMessage = {
       protocol: MARE_PANEL_PROTOCOL,
       v: MARE_PANEL_VERSION,
       type: "ERROR",
       id,
-      error: rawError,
+      error: toPanelErrorPayload(err),
     };
     try {
-      if (estimateMessageBytes(fullPayload) <= maxMessageBytes) {
-        postToPort(fullPayload);
-        return;
-      }
+      postToPort(payload);
     } catch {
-      // Unserializable error payload (e.g. cyclic `data` or BigInt); fall back below.
-    }
-    try {
-      const compact: PanelPortErrorMessage = {
-        protocol: MARE_PANEL_PROTOCOL,
-        v: MARE_PANEL_VERSION,
-        type: "ERROR",
-        id,
-        error: {
-          code: "error_too_large",
-          message: "RPC error exceeds panel message size limit",
-        },
-      };
-      if (estimateMessageBytes(compact) <= maxMessageBytes) {
-        postToPort(compact);
-      } else {
-        port?.postMessage({
+      try {
+        postToPort({
           protocol: MARE_PANEL_PROTOCOL,
           v: MARE_PANEL_VERSION,
           type: "ERROR",
           id,
-          error: { code: "error_too_large", message: "too_large" },
+          error: {
+            code: "call_failed",
+            message: err instanceof Error ? err.message : "Panel call failed",
+          },
         });
+      } catch {
+        // Port may already be closing or detached.
       }
-    } catch {
-      // Port may already be closing or detached.
     }
   };
 
@@ -321,64 +241,14 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
     if (typeof id !== "string" || id.length === 0) {
       return;
     }
-    const instanceSeq = parseInstanceSeq(id);
-    if (isRequestIdSeen(id)) {
-      try {
-        postToPort({
-          protocol: MARE_PANEL_PROTOCOL,
-          v: MARE_PANEL_VERSION,
-          type: "ERROR",
-          id,
-          error: { code: "duplicate_request_id", message: "Request id must be unique within panel instance" },
-        });
-      } catch {
-        // Port may already be closing.
-      }
-      return;
-    }
 
     if (typeof method !== "string" || !allowedMethods.has(method)) {
-      postBoundedError(
+      postError(
         id,
         new PanelSdkError("method_not_allowed", `Method '${String(method)}' is not delegated to this panel`),
       );
       return;
     }
-
-    if (pendingCalls.size >= maxConcurrentCalls) {
-      try {
-        postToPort({
-          protocol: MARE_PANEL_PROTOCOL,
-          v: MARE_PANEL_VERSION,
-          type: "ERROR",
-          id,
-          error: { code: "too_many_requests", message: "Maximum concurrent panel calls exceeded" },
-        });
-      } catch {
-        // Port may already be closing.
-      }
-      return;
-    }
-
-    if (instanceSeq === null && usedOpaqueRequestIds.size >= maxOpaqueRequestIds) {
-      try {
-        postToPort({
-          protocol: MARE_PANEL_PROTOCOL,
-          v: MARE_PANEL_VERSION,
-          type: "ERROR",
-          id,
-          error: {
-            code: "invalid_request_id",
-            message: "Custom request id limit reached; use monotonic instance sequence ids",
-          },
-        });
-      } catch {
-        // Port may already be closing.
-      }
-      return;
-    }
-
-    recordAcceptedRequestId(id);
 
     const callController = new AbortController();
     pendingCalls.set(id, callController);
@@ -400,26 +270,15 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
           }
           pendingCalls.delete(id);
           try {
-            const payload: PanelResultMessage = {
+            postToPort({
               protocol: MARE_PANEL_PROTOCOL,
               v: MARE_PANEL_VERSION,
               type: "RESULT",
               id,
               result: result === undefined ? null : result,
-            };
-            if (estimateMessageBytes(payload) > maxMessageBytes) {
-              postToPort({
-                protocol: MARE_PANEL_PROTOCOL,
-                v: MARE_PANEL_VERSION,
-                type: "ERROR",
-                id,
-                error: { code: "response_too_large", message: "RPC response exceeds panel message size limit" },
-              });
-              return;
-            }
-            postToPort(payload);
+            });
           } catch (err) {
-            postBoundedError(id, err);
+            postError(id, err);
           }
         },
         (err) => {
@@ -427,7 +286,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
             return;
           }
           pendingCalls.delete(id);
-          postBoundedError(id, err);
+          postError(id, err);
         },
       );
   };
@@ -469,27 +328,6 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
     }
 
     if (state === "disposed" || state === "error") {
-      return;
-    }
-
-    try {
-      if (estimateMessageBytes(data) > maxMessageBytes) {
-        if (data.type === "CALL") {
-          const safeId =
-            typeof data.id === "string" && data.id.length > 0 && data.id.length <= 128
-              ? data.id
-              : undefined;
-          postToPort({
-            protocol: MARE_PANEL_PROTOCOL,
-            v: MARE_PANEL_VERSION,
-            type: "ERROR",
-            ...(safeId ? { id: safeId } : {}),
-            error: { code: "request_too_large", message: "RPC request exceeds panel message size limit" },
-          });
-        }
-        return;
-      }
-    } catch {
       return;
     }
 
@@ -572,7 +410,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       return;
     }
 
-    if (helloAccepted || state !== "handshaking" || nonce === null) {
+    if (helloAccepted || state !== "handshaking") {
       if (looksLikePanelHello) {
         options.onHandshakeRejected?.(helloAccepted ? "replayed_hello" : "not_handshaking");
       }
@@ -592,29 +430,12 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       return;
     }
 
-    try {
-      if (estimateMessageBytes(event.data) > maxMessageBytes) {
-        options.onHandshakeRejected?.("oversized_message");
-        return;
-      }
-    } catch {
-      options.onHandshakeRejected?.("wrong_protocol");
-      return;
-    }
-
-    if (typeof event.data.nonce !== "string" || !constantTimeEqual(event.data.nonce, nonce)) {
-      options.onHandshakeRejected?.("wrong_nonce");
-      return;
-    }
-
     const ports = event.ports;
     if (!ports || ports.length !== 1 || !ports[0]) {
       options.onHandshakeRejected?.("invalid_ports");
       return;
     }
 
-    // Consume the single-use nonce and transition before touching the port.
-    nonce = null;
     helloAccepted = true;
     expectedContentWindow = liveWin;
     state = "init_sent";
@@ -684,7 +505,6 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
 
     // Synchronous one-way transition: revoke all delegation and cancel pending calls immediately.
     state = "disposing";
-    nonce = null;
     if (handshakeTimer !== undefined) {
       clearTimeout(handshakeTimer);
       handshakeTimer = undefined;
@@ -693,8 +513,6 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       ctrl.abort();
     }
     pendingCalls.clear();
-    recentInstanceSeqs.clear();
-    usedOpaqueRequestIds.clear();
     rejectReady(new PanelSdkError("disposed", `Panel bridge disposed (${reason})`));
 
     if (!instanceCloseNotified) {
@@ -746,7 +564,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   };
 
   win.addEventListener("message", onWindowMessage);
-  iframe.src = buildPanelEntryUrl(safeEntryUrl, nonce, exactParentOrigin);
+  iframe.src = `${v2EntryUrl}&mare_nonce=${LEGACY_PANEL_COMPAT_NONCE}`;
   iframe.addEventListener("load", onIframeLoad);
 
   if (options.container && !iframe.isConnected) {

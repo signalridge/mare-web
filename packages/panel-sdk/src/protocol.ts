@@ -5,9 +5,6 @@ export const MARE_PANEL_VERSION = 1 as const;
 
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const DEFAULT_DISPOSE_ACK_TIMEOUT_MS = 500;
-export const DEFAULT_MAX_CONCURRENT_CALLS = 32;
-export const DEFAULT_MAX_MESSAGE_BYTES = 1024 * 1024;
-export const PANEL_NONCE_BYTES = 16;
 
 export type PanelScope = "session" | "host";
 export type FocusReleaseDirection = "next" | "prev" | "escape";
@@ -42,7 +39,7 @@ export interface PanelHelloMessage {
   protocol: typeof MARE_PANEL_PROTOCOL;
   v: typeof MARE_PANEL_VERSION;
   type: "HELLO";
-  nonce: string;
+  nonce?: string;
 }
 
 export interface PanelInitMessage {
@@ -168,30 +165,6 @@ export function isPanelProtocolEnvelope(
   );
 }
 
-export function generatePanelNonce(cryptoObj: Crypto | undefined = globalThis.crypto): string {
-  if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
-    throw new PanelSdkError("crypto_unavailable", "CSPRNG crypto.getRandomValues is unavailable");
-  }
-  const bytes = new Uint8Array(PANEL_NONCE_BYTES);
-  cryptoObj.getRandomValues(bytes);
-  let hex = "";
-  for (const byte of bytes) {
-    hex += byte.toString(16).padStart(2, "0");
-  }
-  return hex;
-}
-
-export function constantTimeEqual(a: string, b: string): boolean {
-  const maxLen = Math.max(a.length, b.length);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < maxLen; i++) {
-    const ca = i < a.length ? a.charCodeAt(i) : 0;
-    const cb = i < b.length ? b.charCodeAt(i) : 0;
-    diff |= ca ^ cb;
-  }
-  return diff === 0;
-}
-
 export function validateExactParentOrigin(origin: string): string {
   if (typeof origin !== "string" || origin.length === 0 || origin === "*" || origin === "null") {
     throw new PanelSdkError("invalid_origin", "Parent origin must be a concrete http(s) origin");
@@ -245,107 +218,31 @@ export function sanitizePanelBinding(binding: PanelBinding): PanelBinding {
   throw new PanelSdkError("invalid_binding", "Panel binding scope must be 'session' or 'host'");
 }
 
-const FRAGMENT_NONCE_KEY = "mare_nonce";
 const FRAGMENT_ORIGIN_KEY = "mare_origin";
-const NONCE_RE = /^[A-Za-z0-9_-]{32,}$/;
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f\u0080-\u009f]/;
-
-export function isValidPanelNonce(nonce: unknown): nonce is string {
-  return typeof nonce === "string" && NONCE_RE.test(nonce);
-}
-
-function isReservedControlPath(pathname: string): boolean {
-  const norm = pathname.length > 1 ? pathname.replace(/\/+$/, "") || "/" : pathname;
-  return (
-    norm === "/" ||
-    norm === "/ui" ||
-    norm.startsWith("/ui/") ||
-    norm === "/rpc" ||
-    norm.startsWith("/rpc/") ||
-    norm === "/readyz" ||
-    norm === "/healthz"
-  );
-}
-
-/**
- * Validate that a panel entry URL is a safe relative or same-origin HTTP(S) path without fragments,
- * control characters, backslashes, `data:`, `javascript:`, protocol-relative `//` URLs, or reserved
- * host control routes (`/`, `/ui`, `/rpc`, `/readyz`, `/healthz`).
- */
-export function validatePanelEntryUrl(
-  rawEntryUrl: string | undefined | null,
-  exactParentOrigin: string,
-): string {
-  const origin = validateExactParentOrigin(exactParentOrigin);
-  if (typeof rawEntryUrl !== "string") {
-    throw new PanelSdkError("invalid_entry_url", "Panel entry URL is missing");
-  }
-  const trimmed = rawEntryUrl.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || trimmed.includes("\\") || trimmed.startsWith("//")) {
-    throw new PanelSdkError(
-      "invalid_entry_url",
-      "Panel entry URL must be a relative or same-origin HTTP(S) URL",
-    );
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed, origin);
-  } catch {
-    throw new PanelSdkError("invalid_entry_url", "Panel entry URL is malformed");
-  }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin !== origin) {
-    throw new PanelSdkError("invalid_entry_url", "Panel entry URL must match the host origin");
-  }
-  if (isReservedControlPath(parsed.pathname)) {
-    throw new PanelSdkError(
-      "invalid_entry_url",
-      "Panel entry URL cannot target Workbench Shell or RPC endpoints",
-    );
-  }
-  return `${parsed.pathname}${parsed.search}`;
-}
 
 export function buildPanelEntryUrl(
   entryUrl: string,
-  nonce: string,
   exactParentOrigin?: string,
 ): string {
-  if (!isValidPanelNonce(nonce)) {
-    throw new PanelSdkError(
-      "invalid_nonce",
-      "Panel nonce must be at least 128 bits of URL-safe non-whitespace characters",
-    );
+  if (typeof entryUrl !== "string" || !entryUrl.trim()) {
+    throw new PanelSdkError("invalid_entry_url", "Panel entry URL is missing");
+  }
+  const base = entryUrl.trim().split("#")[0]!;
+  if (!base) {
+    throw new PanelSdkError("invalid_entry_url", "Panel entry URL is missing");
+  }
+  if (exactParentOrigin === undefined) {
+    return base;
   }
   const params = new URLSearchParams();
-  params.set(FRAGMENT_NONCE_KEY, nonce);
-  let base: string;
-  if (exactParentOrigin !== undefined) {
-    const validatedOrigin = validateExactParentOrigin(exactParentOrigin);
-    base = validatePanelEntryUrl(entryUrl, validatedOrigin);
-    params.set(FRAGMENT_ORIGIN_KEY, validatedOrigin);
-  } else {
-    if (
-      typeof entryUrl !== "string" ||
-      !entryUrl.trim() ||
-      CONTROL_CHAR_RE.test(entryUrl) ||
-      entryUrl.includes("\\") ||
-      entryUrl.trim().startsWith("//")
-    ) {
-      throw new PanelSdkError("invalid_entry_url", "Panel entry URL is invalid");
-    }
-    const trimmed = entryUrl.trim();
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^https?:/i.test(trimmed)) {
-      throw new PanelSdkError("invalid_entry_url", "Panel entry URL must use http(s) or relative path");
-    }
-    base = trimmed.split("#")[0]!;
-  }
+  params.set(FRAGMENT_ORIGIN_KEY, validateExactParentOrigin(exactParentOrigin));
   return `${base}#${params.toString()}`;
 }
 
 export function extractAndClearPanelBootstrap(win?: {
   location: Pick<Location, "hash" | "pathname" | "search">;
   history?: Pick<History, "replaceState">;
-}): { nonce: string; parentOrigin?: string } {
+}): { parentOrigin?: string } {
   const target = win ?? (typeof window !== "undefined" ? window : undefined);
   if (!target?.location) {
     throw new PanelSdkError("missing_location", "Window location is unavailable");
@@ -353,7 +250,7 @@ export function extractAndClearPanelBootstrap(win?: {
 
   const rawHash = target.location.hash || "";
 
-  // Immediately strip the hash before parsing/validating so the nonce never lingers on error paths.
+  // Immediately strip the hash so bootstrap parameters never linger on error paths.
   try {
     target.history?.replaceState(null, "", `${target.location.pathname}${target.location.search}`);
   } catch {
@@ -368,39 +265,15 @@ export function extractAndClearPanelBootstrap(win?: {
   }
 
   const trimmed = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
-  let nonce = "";
-  let rawOrigin: string | null = null;
+  let parentOrigin: string | undefined;
 
   if (trimmed.includes("=")) {
     const params = new URLSearchParams(trimmed);
-    nonce = params.get(FRAGMENT_NONCE_KEY) ?? "";
-    rawOrigin = params.get(FRAGMENT_ORIGIN_KEY);
-  } else {
-    nonce = trimmed;
+    const rawOrigin = params.get(FRAGMENT_ORIGIN_KEY);
+    if (rawOrigin !== null && rawOrigin.length > 0) {
+      parentOrigin = validateExactParentOrigin(rawOrigin);
+    }
   }
 
-  if (!isValidPanelNonce(nonce)) {
-    throw new PanelSdkError(
-      "missing_nonce",
-      "Missing or invalid handshake nonce in URL fragment",
-    );
-  }
-
-  let parentOrigin: string | undefined;
-  if (rawOrigin !== null && rawOrigin.length > 0) {
-    parentOrigin = validateExactParentOrigin(rawOrigin);
-  }
-
-  return {
-    nonce,
-    ...(parentOrigin ? { parentOrigin } : {}),
-  };
-}
-
-const utf8Encoder = new TextEncoder();
-
-export function estimateMessageBytes(value: unknown): number {
-  const serialized = JSON.stringify(value);
-  if (serialized === undefined) return 4;
-  return utf8Encoder.encode(serialized).byteLength;
+  return parentOrigin ? { parentOrigin } : {};
 }

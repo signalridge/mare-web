@@ -1670,7 +1670,7 @@ export function App(props: AppProps) {
                         loading={store.sessionLoading()}
                         busy={store.busy()}
                         workspaceCwd={store.activeSession()?.cwd}
-                        widthCols={store.viewport().width}
+                        widthCols={store.viewport().width ?? undefined}
                         presentations={store.markdownPresentations()}
                         onRequestPresentation={(docId, source) => void store.requestMarkdownPresentation(docId, source)}
                         onForkEntry={(itemId) => {
@@ -1790,7 +1790,7 @@ export function App(props: AppProps) {
                   <WidgetArea
                     slot="above-editor"
                     widgets={store.widgets()}
-                    widthCols={store.viewport().width}
+                    widthCols={store.viewport().width ?? undefined}
                   />
                   <Composer
                     sessionId={store.activeSession()?.session_id}
@@ -1852,7 +1852,7 @@ export function App(props: AppProps) {
                   <WidgetArea
                     slot="below-editor"
                     widgets={store.widgets()}
-                    widthCols={store.viewport().width}
+                    widthCols={store.viewport().width ?? undefined}
                   />
                 </footer>
               </Show>
@@ -1921,7 +1921,7 @@ export function App(props: AppProps) {
         <OverlaySurface
           overlay={store.overlay()}
           activeSessionId={store.activeSession()?.session_id}
-          widthCols={store.viewport().width}
+          widthCols={store.viewport().width ?? undefined}
           uiResponder={store.uiResponder()}
           keymapRevision={store.keymapRevision()}
           hasPendingApproval={Boolean(visibleApproval())}
