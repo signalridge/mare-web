@@ -7,8 +7,8 @@
     "build": "vite build",
     "check": "tsc --noEmit",
     "test": "bun test --conditions=browser --preload ./test/solid-jsx.ts --preload ./test/happydom.ts ./src ./test",
-    "smoke": "bun run ../scripts/smoke.ts",
-    "e2e": "bun run ../scripts/e2e.ts"
+    "smoke": "bun run --cwd .. smoke",
+    "e2e": "bun run --cwd .. e2e"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

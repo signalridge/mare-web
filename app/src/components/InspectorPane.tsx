@@ -1379,9 +1379,9 @@ export function InspectorPane(props: InspectorPaneProps) {
                       const secondaryPct = () =>
                         rl.secondary ? Math.min(100, Math.max(0, Math.round(rl.secondary.used_percent))) : null;
                       const primaryReset = () =>
-                        formatResetCountdown(rl.primary?.reset_at ?? rl.primary?.reset_at_ms);
+                        formatResetCountdown(rl.primary?.reset_at_ms);
                       const secondaryReset = () =>
-                        formatResetCountdown(rl.secondary?.reset_at ?? rl.secondary?.reset_at_ms);
+                        formatResetCountdown(rl.secondary?.reset_at_ms);
                       return (
                         <div class="inspector-row">
                           <div class="flex items-center justify-between gap-2">
@@ -1507,7 +1507,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                       <Show when={srv().dist_digest}>
                         <div class="inspector-kv-row">
                           <span class="inspector-kv-key">Asset digest</span>
-                          <span class="inspector-kv-val" title={srv().dist_digest}>
+                          <span class="inspector-kv-val" title={srv().dist_digest ?? undefined}>
                             {srv().dist_digest!.slice(0, 14)}
                           </span>
                         </div>

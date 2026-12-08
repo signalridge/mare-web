@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["bun"]
+  },
+  "include": [
+    "playwright.config.ts",
+    "e2e/**/*.ts",
+    "scripts/mare-harness.ts",
+    "scripts/gen-rpc-types.ts",
+    "scripts/gen-web-build-manifest.ts"
+  ]
+}

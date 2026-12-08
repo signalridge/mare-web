@@ -375,12 +375,41 @@ function formatSubagentElapsed(startedMs?: number, endedMs?: number): string | n
   return `${mins}m${rem > 0 ? ` ${rem}s` : ""}`;
 }
 
-function normalizeSubagentToolStatus(raw: unknown, fallbackToolStatus: ToolCallView["status"]): string {
-  if (typeof raw === "string" && raw) return raw;
+function normalizeSubagentToolStatus(
+  raw: unknown,
+  fallbackToolStatus: ToolCallView["status"],
+): SubagentSummary["status"] {
+  if (
+    raw === "running" ||
+    raw === "completed" ||
+    raw === "failed" ||
+    raw === "cancelled" ||
+    raw === "interrupted"
+  ) {
+    return raw;
+  }
   if (fallbackToolStatus === "error") return "failed";
   if (fallbackToolStatus === "completed") return "completed";
   if (fallbackToolStatus === "denied") return "cancelled";
   return "running";
+}
+
+function toSubagentError(raw: unknown): SubagentSummary["error"] {
+  if (!raw) return undefined;
+  if (typeof raw === "string") {
+    return { code: "error", message: raw };
+  }
+  if (typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    const message = typeof rec.message === "string" ? rec.message : formatErrorText(raw) ?? "error";
+    const code = typeof rec.code === "string" && rec.code ? rec.code : "error";
+    return {
+      code,
+      message,
+      ...(rec.data !== undefined ? { data: rec.data } : {}),
+    };
+  }
+  return { code: "error", message: String(raw) };
 }
 
 function collectTurnSubagents(
@@ -427,7 +456,7 @@ function collectTurnSubagents(
             live?.started_at_ms ?? (typeof item.started_at_ms === "number" ? item.started_at_ms : 0),
           ended_at_ms:
             live?.ended_at_ms ?? (typeof item.ended_at_ms === "number" ? item.ended_at_ms : undefined),
-          error: live?.error ?? formatErrorText(item.error),
+          error: live?.error ?? toSubagentError(item.error),
         });
       }
       continue;
@@ -474,10 +503,10 @@ function collectTurnSubagents(
           live?.ended_at_ms ??
           existing?.ended_at_ms ??
           (typeof rec?.ended_at_ms === "number" ? rec.ended_at_ms : undefined),
-        error:
+          error:
           live?.error ??
           existing?.error ??
-          formatErrorText(rec?.error),
+          toSubagentError(rec?.error),
       });
       continue;
     }

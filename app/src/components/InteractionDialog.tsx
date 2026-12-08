@@ -120,14 +120,12 @@ function getArrayItemChoices(prop: Record<string, unknown>): ArrayChoiceOption[]
 }
 
 function questionKey(q: UiQuestionItem, idx: number): string {
-  return q.question_id || q.id || String(idx);
+  return q.question_id || String(idx);
 }
 
 function resolveSelectItemId(item: UiSelectItem | undefined): string | undefined {
   if (!item) return undefined;
   if (typeof item.item_id === "string" && item.item_id.length > 0) return item.item_id;
-  if (typeof item.id === "string" && item.id.length > 0) return item.id;
-  if (typeof item.value === "string" && item.value.length > 0) return item.value;
   return undefined;
 }
 
@@ -138,7 +136,6 @@ function isSelectableSelectItem(item: UiSelectItem | undefined): boolean {
 function resolveSelectWireId(item: UiSelectItem | undefined): string | undefined {
   if (!item) return undefined;
   if (typeof item.item_id === "string" && item.item_id.length > 0) return item.item_id;
-  if (typeof item.id === "string" && item.id.length > 0) return item.id;
   return undefined;
 }
 
@@ -157,8 +154,7 @@ function findRemappedSelectIndex(
   const idx = nextItems.findIndex(
     (item) =>
       resolveSelectWireId(item) === undefined &&
-      item.label === prevItem.label &&
-      deepEqual(item.value, prevItem.value),
+      item.label === prevItem.label,
   );
   return idx >= 0 && isSelectableSelectItem(nextItems[idx]) ? idx : -1;
 }
@@ -444,13 +440,10 @@ export function InteractionDialog(props: InteractionDialogProps) {
         }
         return;
       }
-      const selectedTabIdx = tabs.findIndex((t) => t.selected === true);
       const initTab =
-        selectedTabIdx >= 0
-          ? selectedTabIdx
-          : typeof d.params.tab === "number" && d.params.tab >= 0 && d.params.tab < tabs.length
-            ? d.params.tab
-            : 0;
+        typeof d.params.tab === "number" && d.params.tab >= 0 && d.params.tab < tabs.length
+          ? d.params.tab
+          : 0;
       setFilterText(d.params.filter ?? "");
       setActiveTab(initTab);
       const usingTabs = tabs.length > 0 && (!d.params.items || d.params.items.length === 0);
@@ -481,7 +474,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
       const init: Record<string, QuestionDraft> = {};
       for (const [k, q] of d.params.questions.entries()) {
         const key = questionKey(q, k);
-        if (q.multi_select ?? q.multiple) {
+        if (q.multi_select) {
           init[key] = { selected: [], custom: "", skipped: false };
         } else {
           const first = q.options?.[0]?.label;
@@ -762,7 +755,6 @@ export function InteractionDialog(props: InteractionDialogProps) {
       ...(s.params.multi ? { selected_indices: validChecked } : {}),
       ...(actionKey !== undefined ? { key: actionKey } : {}),
       ...(itemId !== undefined ? { item_id: itemId } : {}),
-      ...(item?.value !== undefined ? { value: item.value } : {}),
       filter: filterText(),
       ...(s.params.tabs?.length ? { tab: activeTab() } : {}),
     });
@@ -1685,8 +1677,8 @@ export function InteractionDialog(props: InteractionDialogProps) {
                     {(q, idx) => {
                       const key = questionKey(q, idx());
                       const qTitleId = `question-label-${idx()}`;
-                      const isMulti = Boolean(q.multi_select ?? q.multiple);
-                      const allowCustom = (q.allow_custom ?? q.allow_other) !== false;
+                      const isMulti = Boolean(q.multi_select);
+                      const allowCustom = q.allow_custom !== false;
                       const allowSkip = q.allow_skip !== false;
                       const draft = () =>
                         questionAnswers()[key] ?? { selected: [], custom: "", skipped: false };
@@ -1816,7 +1808,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                   primaryFieldRef = el;
                                 }
                               }}
-                              type={q.secret ? "password" : "text"}
+                              type="text"
                               class="sidebar-search"
                               aria-label={stripBidiControls(
                                 q.options?.length ? `${q.question} (custom answer)` : q.question,

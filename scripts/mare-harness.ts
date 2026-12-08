@@ -1,3 +1,4 @@
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -7,10 +8,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
-export const REPO_ROOT = resolve(import.meta.dir, "..");
+export const REPO_ROOT = resolve(__dirname, "..");
 export const DIST_INDEX = join(REPO_ROOT, "plugins/web-ui/dist/index.html");
 export const MANIFEST_PATH = join(REPO_ROOT, "plugins/web-ui/web-build.json");
 
@@ -35,13 +38,34 @@ export interface MareTestHarness {
   cleanup: () => void;
 }
 
+function getFreePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const srv = createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") {
+        srv.close(() => reject(new Error("Failed to resolve ephemeral port")));
+        return;
+      }
+      const { port } = addr;
+      srv.close((err) => {
+        if (err) reject(err);
+        else resolvePort(port);
+      });
+    });
+  });
+}
+
 export function runGit(cwd: string, args: string[], env: Record<string, string | undefined>) {
-  const res = Bun.spawnSync(
-    ["env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_INDEX_FILE", "git", ...args],
-    { cwd, env, stdout: "pipe", stderr: "pipe" },
+  const res = spawnSync(
+    "env",
+    ["-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_INDEX_FILE", "git", ...args],
+    { cwd, env: env as NodeJS.ProcessEnv, encoding: "utf8" },
   );
-  if (res.exitCode !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${res.stderr.toString()}`);
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
   }
 }
 
@@ -144,23 +168,21 @@ export async function startMareWebHarness(opts?: {
 
   writeFileSync(join(cfgDir, "init.lua"), `mare.plugins.add {\n${pluginSpecs.join("\n")}\n}\n`);
 
-  const syncRes = Bun.spawnSync([mareBin, "plugin", "sync"], {
+  const syncRes = spawnSync(mareBin, ["plugin", "sync"], {
     cwd: wsDir,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
+    env: env as NodeJS.ProcessEnv,
+    encoding: "utf8",
   });
-  if (syncRes.exitCode !== 0) {
+  if (syncRes.status !== 0) {
     rmSync(workDir, { recursive: true, force: true });
     throw new Error(
-      `mare plugin sync failed:\n${syncRes.stdout.toString()}\n${syncRes.stderr.toString()}`,
+      `mare plugin sync failed:\n${syncRes.stdout}\n${syncRes.stderr}`,
     );
   }
 
-  const port = 17500 + Math.floor(Math.random() * 400);
+  const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const args = [
-    mareBin,
     "--web-listen",
     `127.0.0.1:${port}`,
     "-C",
@@ -176,15 +198,18 @@ export async function startMareWebHarness(opts?: {
     args.push("--set", `plugins.permissions.preset=${opts.preset}`);
   }
 
-  let mareProc: ReturnType<typeof Bun.spawn> | null = null;
+  let mareProc: ChildProcess | null = null;
   const startServer = async () => {
-    mareProc = Bun.spawn(args, {
+    const stderrChunks: Buffer[] = [];
+    const child = spawn(mareBin, args, {
       cwd: wsDir,
-      env,
-      stdout: "pipe",
-      stderr: "pipe",
-      stdin: "ignore",
+      env: env as NodeJS.ProcessEnv,
+      stdio: ["ignore", "ignore", "pipe"],
     });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+    });
+    mareProc = child;
 
     const readyDeadline = Date.now() + scaleTimeout(10_000);
     let ready = false;
@@ -198,11 +223,11 @@ export async function startMareWebHarness(opts?: {
       } catch {
         // Wait for listener bind
       }
-      await Bun.sleep(50);
+      await delay(50);
     }
     if (!ready) {
-      const errText = mareProc ? await new Response(mareProc.stderr as ReadableStream).text() : "";
-      mareProc?.kill();
+      const errText = Buffer.concat(stderrChunks).toString("utf8");
+      child.kill("SIGKILL");
       throw new Error(`mare --web-listen timed out: ${errText}`);
     }
   };
@@ -215,13 +240,12 @@ export async function startMareWebHarness(opts?: {
   }
 
   const readCurrentToken = () => {
-    const urlRes = Bun.spawnSync([mareBin, "web", "url"], {
+    const urlRes = spawnSync(mareBin, ["web", "url"], {
       cwd: wsDir,
-      env,
-      stdout: "pipe",
-      stderr: "pipe",
+      env: env as NodeJS.ProcessEnv,
+      encoding: "utf8",
     });
-    const printedUrl = urlRes.stdout.toString().trim().split(/\s+/).find((s) => s.startsWith("http"));
+    const printedUrl = (urlRes.stdout ?? "").trim().split(/\s+/).find((s) => s.startsWith("http"));
     return printedUrl && new URL(printedUrl).searchParams.get("token")
       ? new URL(printedUrl).searchParams.get("token")!
       : readFileSync(join(stateDir, "mare/host/token"), "utf8").trim();
@@ -248,7 +272,7 @@ export async function startMareWebHarness(opts?: {
     stopServer,
     restartServer: async () => {
       stopServer();
-      await Bun.sleep(200);
+      await delay(200);
       await startServer();
       token = readCurrentToken();
     },

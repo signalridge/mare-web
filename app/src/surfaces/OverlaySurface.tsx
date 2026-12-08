@@ -172,7 +172,7 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     const seen = new Set<string>();
     const derived: KeymapActionInfo[] = [];
     for (const b of km.bindings ?? []) {
-      if (b.context === ctx && b.action && !seen.has(b.action)) {
+      if (b.context === ctx && typeof b.action === "string" && b.action && !seen.has(b.action)) {
         seen.add(b.action);
         derived.push({
           name: b.action,

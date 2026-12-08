@@ -195,7 +195,8 @@ export function formatProvenanceDisplay(input: AssetProvenanceInput): Provenance
         details,
       };
     }
-    case "unverified": {
+    case "unverified":
+    default: {
       const parts = ["unverified"];
       if (input.assets_missing) parts.push("assets_missing");
       else if (distDigest) parts.push(`dist ${shortDigest(distDigest)}`);

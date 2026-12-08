@@ -1,7 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-const FIXTURE_DIR = resolve(import.meta.dir);
+const FIXTURE_DIR = resolve(__dirname);
 const ENTRY_TS = join(FIXTURE_DIR, "src/main.ts");
 
 export function renderCiFixturePanelHtml(bundledScript: string): string {
@@ -84,18 +85,27 @@ export function renderCiFixturePanelHtml(bundledScript: string): string {
 }
 
 export async function buildCiFixturePanelHtml(): Promise<string> {
-  const res = await Bun.build({
-    entrypoints: [ENTRY_TS],
-    target: "browser",
-    format: "iife",
-    minify: false,
-  });
-  if (!res.success || res.outputs.length === 0) {
-    const msgs = res.logs.map((l) => l.message).join("\n");
-    throw new Error(`Failed to bundle CI fixture panel: ${msgs}`);
+  if (typeof Bun !== "undefined") {
+    const res = await Bun.build({
+      entrypoints: [ENTRY_TS],
+      target: "browser",
+      format: "iife",
+      minify: false,
+    });
+    if (!res.success || res.outputs.length === 0) {
+      const msgs = res.logs.map((l) => l.message).join("\n");
+      throw new Error(`Failed to bundle CI fixture panel: ${msgs}`);
+    }
+    const bundledJs = await res.outputs[0]!.text();
+    return renderCiFixturePanelHtml(bundledJs);
   }
-  const bundledJs = await res.outputs[0]!.text();
-  return renderCiFixturePanelHtml(bundledJs);
+  const bundled = spawnSync("bun", ["build", ENTRY_TS, "--target=browser", "--format=iife"], {
+    encoding: "utf8",
+  });
+  if (bundled.status !== 0 || !bundled.stdout) {
+    throw new Error(`Failed to bundle CI fixture panel: ${bundled.stderr}`);
+  }
+  return renderCiFixturePanelHtml(bundled.stdout);
 }
 
 export async function buildCiFixturePanelDist(opts: {

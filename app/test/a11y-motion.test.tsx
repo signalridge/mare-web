@@ -213,7 +213,7 @@ describe("WCAG 2.2 Accessibility & Keyboard Navigation", () => {
           params: {
             title: "Select plugins",
             multi: true,
-            tabs: [{ label: "Installed" }, { label: "Available" }],
+            tabs: [{ name: "Installed", items: [] }, { name: "Available", items: [] }],
             tab: 0,
             items: [{ label: "Alpha", checked: true }, { label: "Beta" }],
           },
@@ -264,7 +264,7 @@ describe("WCAG 2.2 Accessibility & Keyboard Navigation", () => {
       <ApprovalCard
         approval={{
           rpcId: 9,
-          params: { kind: "tool", tool: "edit", diff: longDiff, cwd: "/repo" },
+          params: { session_id: "s1", kind: "tool", tool: "edit", diff: longDiff, cwd: "/repo" },
           resolve: () => {},
         }}
         onAnswer={() => {}}
@@ -311,13 +311,27 @@ describe("WCAG 2.2 Accessibility & Keyboard Navigation", () => {
           reasoning: true,
           efforts: ["low", "high"],
           images: true,
-          defer_loading: false,
           parameters: [],
           context_window: 1000,
         }}
         models={[]}
         effort="high"
-        usage={{ context_tokens: 250, totals: {}, rate_limits: {} }}
+        usage={{
+          context_tokens: 250,
+          totals: {
+            input: 200,
+            output: 50,
+            cache_read: 0,
+            cache_write: 0,
+            cost: 0,
+            requests: 1,
+            side_requests: 0,
+            subscription_requests: 0,
+            last_cache_read: 0,
+            last_context: 250,
+          },
+          rate_limits: {},
+        }}
         permission={{ preset: "auto", label: "AUTO" }}
         hostStatus={null}
         busy={false}

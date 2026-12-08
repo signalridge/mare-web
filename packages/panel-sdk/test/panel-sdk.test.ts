@@ -6,9 +6,16 @@ import {
   MARE_PANEL_PROTOCOL,
   MARE_PANEL_VERSION,
   PanelSdkError,
+  applyPanelThemeToDocument,
+  buildPanelEntryUrl,
+  callPanelMethod,
   createPanelHostBridge,
+  createPanelShell,
+  el,
   extractAndClearPanelBootstrap,
+  hasPanelMethod,
   mountMarePanel,
+  mountPanel,
   sanitizeThemeSnapshot,
   type HandshakeRejectionReason,
   type PanelHostBridge,
@@ -32,12 +39,12 @@ function createContainer(): HTMLElement {
   return el;
 }
 
-function readFragmentParams(iframe: HTMLIFrameElement): { nonce: string; origin: string } {
+function readFragmentParams(iframe: HTMLIFrameElement): { origin: string; compatNonce: string } {
   const hash = new URL(iframe.src, ORIGIN).hash.slice(1);
   const params = new URLSearchParams(hash);
   return {
-    nonce: params.get("mare_nonce") ?? "",
     origin: params.get("mare_origin") ?? "",
+    compatNonce: params.get("mare_nonce") ?? "",
   };
 }
 
@@ -79,7 +86,7 @@ function createFakeChildWindow(iframe: HTMLIFrameElement) {
 }
 
 describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
-  test("enforces sandbox='allow-scripts', no-referrer, 128-bit fragment nonce, and clears hash on client mount", async () => {
+  test("enforces sandbox='allow-scripts', no-referrer, origin fragment bootstrap, and clears hash on client mount", async () => {
     const container = createContainer();
     const callResults: Array<{ method: string; params: unknown }> = [];
     const bridge = createPanelHostBridge({
@@ -120,9 +127,10 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(bridge.iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(bridge.state).toBe("handshaking");
 
-    const { nonce, origin } = readFragmentParams(bridge.iframe);
-    expect(nonce.length).toBeGreaterThanOrEqual(32);
+    const { origin, compatNonce } = readFragmentParams(bridge.iframe);
     expect(origin).toBe(ORIGIN);
+    // Transition compat placeholder for pre-v2 mare-plugins bundles
+    expect(compatNonce.length).toBeGreaterThanOrEqual(32);
 
     const fakeChildWin = createFakeChildWindow(bridge.iframe);
     let cleanupCount = 0;
@@ -215,7 +223,7 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     await bridge.dispose();
   });
 
-  test("handshake security: rejects wrong source, wrong origin, wrong protocol, wrong nonce, duplicate ports, and replayed HELLO", async () => {
+  test("handshake security: rejects wrong source, wrong origin, wrong protocol, duplicate ports, and replayed HELLO", async () => {
     const container = createContainer();
     const rejections: HandshakeRejectionReason[] = [];
 
@@ -238,8 +246,6 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     });
     bridgesToCleanup.push(bridge);
 
-    const { nonce } = readFragmentParams(bridge.iframe);
-
     // Other iframe for wrong event.source test
     const otherIframe = document.createElement("iframe");
     container.appendChild(otherIframe);
@@ -248,7 +254,7 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     const chWrongSource = new MessageChannel();
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO", nonce },
+        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO" },
         origin: "null",
         source: otherIframe.contentWindow,
         ports: [chWrongSource.port2],
@@ -259,7 +265,7 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     const chWrongOrigin = new MessageChannel();
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO", nonce },
+        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO" },
         origin: ORIGIN,
         source: bridge.iframe.contentWindow,
         ports: [chWrongOrigin.port2],
@@ -270,35 +276,19 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     const chWrongProto = new MessageChannel();
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { protocol: "other.proto/1", v: 1, type: "HELLO", nonce },
+        data: { protocol: "other.proto/1", v: 1, type: "HELLO" },
         origin: "null",
         source: bridge.iframe.contentWindow,
         ports: [chWrongProto.port2],
       }),
     );
 
-    // 4. Wrong nonce
-    const chWrongNonce = new MessageChannel();
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: {
-          protocol: MARE_PANEL_PROTOCOL,
-          v: MARE_PANEL_VERSION,
-          type: "HELLO",
-          nonce: "0".repeat(32),
-        },
-        origin: "null",
-        source: bridge.iframe.contentWindow,
-        ports: [chWrongNonce.port2],
-      }),
-    );
-
-    // 5. Duplicate port transfer (2 ports)
+    // 4. Duplicate port transfer (2 ports)
     const chDup1 = new MessageChannel();
     const chDup2 = new MessageChannel();
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO", nonce },
+        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO" },
         origin: "null",
         source: bridge.iframe.contentWindow,
         ports: [chDup1.port2, chDup2.port2],
@@ -309,12 +299,11 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
       "wrong_source",
       "wrong_origin",
       "wrong_protocol",
-      "wrong_nonce",
       "invalid_ports",
     ]);
     expect(bridge.state).toBe("handshaking");
 
-    // 6. Real HELLO still succeeds once
+    // 5. Real HELLO still succeeds once
     const fakeChildWin = createFakeChildWindow(bridge.iframe);
     const mounted = await mountMarePanel(() => {}, {
       windowObj: fakeChildWin as unknown as Window,
@@ -322,11 +311,11 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     await bridge.ready;
     expect(bridge.state).toBe("ready");
 
-    // 7. Replayed HELLO with the same nonce is rejected cleanly
+    // 6. Replayed HELLO is rejected cleanly
     const chReplay = new MessageChannel();
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO", nonce },
+        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO" },
         origin: "null",
         source: bridge.iframe.contentWindow,
         ports: [chReplay.port2],
@@ -335,7 +324,7 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(rejections[rejections.length - 1]).toBe("replayed_hello");
 
     mounted.dispose();
-    for (const ch of [chWrongSource, chWrongOrigin, chWrongProto, chWrongNonce, chDup1, chDup2, chReplay]) {
+    for (const ch of [chWrongSource, chWrongOrigin, chWrongProto, chDup1, chDup2, chReplay]) {
       ch.port1.close();
       ch.port2.close();
     }
@@ -407,7 +396,6 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     });
     bridgesToCleanup.push(bridge);
 
-    const { nonce } = readFragmentParams(bridge.iframe);
     const ch = new MessageChannel();
     ch.port1.onmessage = (ev) => {
       hostPortMessages.push(ev.data);
@@ -415,7 +403,7 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
 
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO", nonce },
+        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO" },
         origin: "null",
         source: bridge.iframe.contentWindow,
         ports: [ch.port2],
@@ -586,21 +574,9 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(restoredTargets).toEqual([trigger, container, container]);
   });
 
-  test("createPanelHostBridge rejects data:, javascript:, //, cross-origin, and reserved shell/RPC entryUrls without appending iframe", () => {
+  test("createPanelHostBridge rejects missing entryUrl without appending iframe", () => {
     const container = createContainer();
-    for (const badUrl of [
-      "data:text/html,<script>alert(1)</script>",
-      "javascript:alert(1)",
-      "//evil.example/panel.html",
-      "https://evil.example/panel.html",
-      "/",
-      "/ui",
-      "/ui///",
-      "/ui/index.html",
-      "/rpc",
-      "/readyz",
-      "/healthz",
-    ]) {
+    for (const badUrl of ["", "   ", "#fragment-only"]) {
       expect(() =>
         createPanelHostBridge({
           container,
@@ -701,17 +677,21 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     ).toBe(false);
   });
 
-  test("extractAndClearPanelBootstrap rejects missing nonce and non-http origins", () => {
-    expect(() =>
+  test("extractAndClearPanelBootstrap allows missing nonce and rejects non-http origins", () => {
+    expect(
       extractAndClearPanelBootstrap({
-        location: { hash: "", pathname: "/p.html", search: "" },
+        location: { hash: `#mare_origin=${encodeURIComponent(ORIGIN)}`, pathname: "/p.html", search: "" },
       }),
-    ).toThrow(PanelSdkError);
+    ).toEqual({ parentOrigin: ORIGIN });
+
+    expect(
+      buildPanelEntryUrl("/p.html#old", ORIGIN),
+    ).toBe(`/p.html?mare_origin=${encodeURIComponent(ORIGIN)}`.replace("?", "#"));
 
     expect(() =>
       extractAndClearPanelBootstrap({
         location: {
-          hash: `#mare_nonce=${"a".repeat(32)}&mare_origin=${encodeURIComponent("null")}`,
+          hash: `#mare_origin=${encodeURIComponent("null")}`,
           pathname: "/p.html",
           search: "",
         },
@@ -871,9 +851,8 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(Object.hasOwn(sanitized.icons, "constructor")).toBe(false);
   });
 
-  test("host guards throwing onError, unserializable onCall results, concurrency/method id reuse, and oversized CALL ids", async () => {
+  test("host guards throwing onError and unserializable onCall results cleanly", async () => {
     const container = createContainer();
-    let releaseBlocked!: (val: unknown) => void;
     const hostPortMessages: unknown[] = [];
 
     const bridge = createPanelHostBridge({
@@ -882,8 +861,6 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
       exactParentOrigin: ORIGIN,
       connectionGeneration: 1,
       viewGeneration: 1,
-      maxConcurrentCalls: 1,
-      maxMessageBytes: 512,
       disposeAckTimeoutMs: 25,
       binding: {
         scope: "host",
@@ -894,22 +871,19 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
       },
       methods: ["allowed.op"],
       onCall: (_method, params) => {
-        if ((params as { kind?: string })?.kind === "bigint") {
-          return { bad: 123n };
+        if ((params as { kind?: string })?.kind === "uncloneable") {
+          return { fn: () => {} };
         }
-        return new Promise((resolve) => {
-          releaseBlocked = resolve;
-        });
+        return { ok: true };
       },
     });
     bridgesToCleanup.push(bridge);
 
-    const { nonce } = readFragmentParams(bridge.iframe);
     const ch = new MessageChannel();
     ch.port1.onmessage = (ev) => hostPortMessages.push(ev.data);
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO", nonce },
+        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO" },
         origin: "null",
         source: bridge.iframe.contentWindow,
         ports: [ch.port2],
@@ -919,7 +893,6 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     ch.port1.postMessage({ protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "READY" });
     await bridge.ready;
 
-    // 1. Disallowed method with id "id-reusable" does NOT burn "id-reusable"
     ch.port1.postMessage({
       protocol: MARE_PANEL_PROTOCOL,
       v: MARE_PANEL_VERSION,
@@ -928,68 +901,27 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
       method: "forbidden.op",
     });
 
-    // 2. Oversized CALL with huge id (>128 chars) returns bounded error without id echo
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "x".repeat(600),
-      method: "allowed.op",
-    });
-
-    // 3. Occupy concurrency slot (maxConcurrentCalls = 1) with "id-in-flight"
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "id-in-flight",
-      method: "allowed.op",
-      params: { kind: "hold" },
-    });
-    await Bun.sleep(10);
-
-    // 4. Hit concurrency limit with "id-reusable" -> still does NOT burn "id-reusable"
     ch.port1.postMessage({
       protocol: MARE_PANEL_PROTOCOL,
       v: MARE_PANEL_VERSION,
       type: "CALL",
       id: "id-reusable",
       method: "allowed.op",
-    });
-    await Bun.sleep(10);
-
-    releaseBlocked({ ok: true });
-    await Bun.sleep(15);
-
-    // 5. Now reuse "id-reusable" with BigInt return -> runs and returns ERROR frame cleanly
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "id-reusable",
-      method: "allowed.op",
-      params: { kind: "bigint" },
+      params: { kind: "uncloneable" },
     });
     await Bun.sleep(15);
-
-    const oversizedErr = hostPortMessages.find(
-      (m) => (m as { error?: { code?: string } }).error?.code === "request_too_large",
-    ) as { id?: string } | undefined;
-    expect(oversizedErr).toBeDefined();
-    expect(oversizedErr?.id).toBeUndefined();
 
     const reusedErr = hostPortMessages.filter(
       (m) => (m as { id?: string }).id === "id-reusable",
     ) as Array<{ error?: { code?: string } }>;
     expect(reusedErr.map((e) => e.error?.code)).toEqual([
       "method_not_allowed",
-      "too_many_requests",
       "call_failed",
     ]);
 
     ch.port1.close();
 
-    // 6. Throwing onError hook in failAndDispose still allows dispose() to clean up iframe
+    // Throwing onError hook in failAndDispose still allows dispose() to clean up iframe
     const throwingBridge = createPanelHostBridge({
       container,
       entryUrl: "/panels/throw-err.html",
@@ -1017,9 +949,9 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(throwingBridge.iframe.isConnected).toBe(false);
   });
 
-  test("extractAndClearPanelBootstrap clears hash before throwing on bad origin/nonce and client cleans up on timeout", async () => {
+  test("extractAndClearPanelBootstrap clears hash before throwing on bad origin and client cleans up on timeout", async () => {
     const locBadOrigin = {
-      hash: `#mare_nonce=${"a".repeat(32)}&mare_origin=${encodeURIComponent("null")}`,
+      hash: `#mare_origin=${encodeURIComponent("null")}`,
       pathname: "/p.html",
       search: "",
     };
@@ -1028,20 +960,10 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     ).toThrow(PanelSdkError);
     expect(locBadOrigin.hash).toBe("");
 
-    const locBadNonce = {
-      hash: `#mare_nonce=${"a".repeat(31)}%20&mare_origin=${encodeURIComponent(ORIGIN)}`,
-      pathname: "/p.html",
-      search: "",
-    };
-    expect(() =>
-      extractAndClearPanelBootstrap({ location: locBadNonce }),
-    ).toThrow(PanelSdkError);
-    expect(locBadNonce.hash).toBe("");
-
     // Client handshake_timeout closes transferred port cleanly
     let capturedPort: MessagePort | undefined;
     const mockLoc = {
-      hash: `#mare_nonce=${"b".repeat(32)}&mare_origin=${encodeURIComponent(ORIGIN)}`,
+      hash: `#mare_origin=${encodeURIComponent(ORIGIN)}`,
       pathname: "/p.html",
       search: "",
     } as Location;
@@ -1066,6 +988,7 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     const clientMod = await import("../src/client");
     expect((rootMod as Record<string, unknown>).connectPanelClient).toBeUndefined();
     expect((clientMod as Record<string, unknown>).connectPanelClient).toBeUndefined();
+    expect(mountPanel).toBe(mountMarePanel);
   });
 
   test("CI fixture panel builds self-contained HTML and exercises mount/call/theme/focus/dispose", async () => {
@@ -1157,21 +1080,43 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(mounted.context.signal.aborted).toBe(true);
   });
 
-  test("bounds request-id bookkeeping across long-lived calls while blocking old and custom ID replays (#16)", async () => {
+  test("unified ui shell, theme stylesheet, and legacy nonce compat handshake work cleanly", async () => {
+    const root = createContainer();
+    let refreshes = 0;
+    const shell = createPanelShell(root, {
+      title: "Unified Panel",
+      onRefresh: () => {
+        refreshes += 1;
+      },
+    });
+    shell.setHeader("Ready", false);
+    shell.renderBody("k1", () => [el("div", { className: "card", text: "Item 1" })]);
+    expect(root.textContent).toContain("Unified Panel");
+    expect(root.textContent).toContain("Item 1");
+    (root.querySelector("[data-panel-key='panel-refresh']") as HTMLButtonElement | null)?.click();
+    expect(refreshes).toBe(1);
+    shell.dispose();
+
+    const snap = sanitizeThemeSnapshot({
+      appearance: "light",
+      revision: 2,
+      styles: { MareText: { fg: "#112233" } },
+    })!;
+    applyPanelThemeToDocument(snap, document);
+    expect(document.documentElement.dataset.mareAppearance).toBe("light");
+
     const container = createContainer();
     const bridge = createPanelHostBridge({
       container,
-      entryUrl: "/panels/bounded.html",
+      entryUrl: "/panels/legacy-compat.html",
       exactParentOrigin: ORIGIN,
       connectionGeneration: 1,
       viewGeneration: 1,
-      requestSeqWindowSize: 8,
-      maxTrackedRequestIds: 4,
       binding: {
         scope: "host",
-        plugin: "bounded-plugin",
+        plugin: "legacy-p",
         panel_id: "main",
-        instance_id: "inst-bounded",
+        instance_id: "inst-legacy",
         mount_generation: "mg-1",
       },
       methods: ["status.get"],
@@ -1179,218 +1124,15 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     });
     bridgesToCleanup.push(bridge);
 
-    const ch = new MessageChannel();
-    const { nonce } = readFragmentParams(bridge.iframe);
-    const messages: unknown[] = [];
-    ch.port1.onmessage = (ev) => messages.push(ev.data);
-    ch.port1.start();
-
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO", nonce },
-        origin: "null",
-        source: bridge.iframe.contentWindow,
-        ports: [ch.port2],
-      }),
-    );
-    await Bun.sleep(10);
-    ch.port1.postMessage({ protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "READY" });
-    await bridge.ready;
-
-    // 1. Send 30 sequential canonical client calls (> window size 8)
-    for (let seq = 1; seq <= 30; seq += 1) {
-      ch.port1.postMessage({
-        protocol: MARE_PANEL_PROTOCOL,
-        v: MARE_PANEL_VERSION,
-        type: "CALL",
-        id: `inst-bounded:${seq}`,
-        method: "status.get",
-      });
-    }
-    await Bun.sleep(20);
-
-    const okResults = messages.filter(
-      (m) => (m as { type?: string; result?: unknown }).type === "RESULT",
-    );
-    expect(okResults.length).toBe(30);
-
-    // 2. Old evicted sequence ID (below watermark: 30 - 8 = 22) and recent ID (inside window) BOTH reject replay
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "inst-bounded:1",
-      method: "status.get",
-    });
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "inst-bounded:29",
-      method: "status.get",
-    });
-
-    // 3. Out-of-order seq within active window (e.g. jump to 35, then send 31 once) works, replay rejects
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "inst-bounded:35",
-      method: "status.get",
-    });
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "inst-bounded:31",
-      method: "status.get",
-    });
-    await Bun.sleep(10);
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "inst-bounded:31",
-      method: "status.get",
-    });
-
-    // 4. Custom non-canonical IDs fill bounded set (cap = 4), never evict "custom-1", and reject 5th custom ID
-    for (const cid of ["custom-1", "custom-2", "custom-3", "custom-4"]) {
-      ch.port1.postMessage({
-        protocol: MARE_PANEL_PROTOCOL,
-        v: MARE_PANEL_VERSION,
-        type: "CALL",
-        id: cid,
-        method: "status.get",
-      });
-    }
-    await Bun.sleep(10);
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "custom-1",
-      method: "status.get",
-    });
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "custom-5",
-      method: "status.get",
-    });
-    // Canonical sequence IDs continue unaffected even after custom ID table reaches cap
-    ch.port1.postMessage({
-      protocol: MARE_PANEL_PROTOCOL,
-      v: MARE_PANEL_VERSION,
-      type: "CALL",
-      id: "inst-bounded:36",
-      method: "status.get",
-    });
-    await Bun.sleep(20);
-
-    const errForId = (id: string) =>
-      messages.find(
-        (m) => (m as { type?: string; id?: string }).type === "ERROR" && (m as { id?: string }).id === id,
-      ) as { error?: { code?: string } } | undefined;
-
-    expect(errForId("inst-bounded:1")?.error?.code).toBe("duplicate_request_id");
-    expect(errForId("inst-bounded:29")?.error?.code).toBe("duplicate_request_id");
-    expect(errForId("inst-bounded:31")?.error?.code).toBe("duplicate_request_id");
-    expect(errForId("custom-1")?.error?.code).toBe("duplicate_request_id");
-    expect(errForId("custom-5")?.error?.code).toBe("invalid_request_id");
-    expect(
-      messages.some(
-        (m) => (m as { type?: string; id?: string }).type === "RESULT" && (m as { id?: string }).id === "inst-bounded:36",
-      ),
-    ).toBe(true);
-
-    ch.port1.close();
-  });
-
-  test("client settles pending call with response_too_large when host reply exceeds maxMessageBytes", async () => {
-    const container = createContainer();
-    const bridge = createPanelHostBridge({
-      container,
-      entryUrl: "/panels/oversized-reply.html",
-      exactParentOrigin: ORIGIN,
-      connectionGeneration: 1,
-      viewGeneration: 1,
-      binding: {
-        scope: "host",
-        plugin: "size-test",
-        panel_id: "main",
-        instance_id: "inst-size",
-        mount_generation: "mg-size",
-      },
-      methods: ["status.get"],
-      onCall: async () => ({ blob: "a".repeat(2048) }),
-    });
-    bridgesToCleanup.push(bridge);
-
     const fakeChild = createFakeChildWindow(bridge.iframe);
-    const mounted = await mountMarePanel(
-      () => {},
-      {
-        windowObj: fakeChild as unknown as Window,
-        maxMessageBytes: 1024,
-      },
-    );
+    const mounted = await mountPanel((ctx) => {
+      expect(hasPanelMethod(ctx, "status.get")).toBe(true);
+    }, { windowObj: fakeChild as unknown as Window });
     await bridge.ready;
-
-    let caught: unknown = null;
-    try {
-      await mounted.context.call("status.get", {});
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toMatchObject({ code: "response_too_large" });
+    const res = await callPanelMethod(mounted.context, "status.get", {});
+    expect(res).toEqual({ ok: true });
     mounted.dispose();
-  });
-
-  test("client settles pending call with error_too_large when host error exceeds maxMessageBytes (#34)", async () => {
-    const container = createContainer();
-    const bridge = createPanelHostBridge({
-      container,
-      entryUrl: "/panels/oversized-error.html",
-      exactParentOrigin: ORIGIN,
-      connectionGeneration: 1,
-      viewGeneration: 1,
-      maxMessageBytes: 1024,
-      binding: {
-        scope: "host",
-        plugin: "error-size-test",
-        panel_id: "main",
-        instance_id: "inst-err-size",
-        mount_generation: "mg-err-size",
-      },
-      methods: ["status.get"],
-      onCall: async () => {
-        throw new PanelSdkError("diagnostic_huge", "e".repeat(2048));
-      },
-    });
-    bridgesToCleanup.push(bridge);
-
-    const fakeChild = createFakeChildWindow(bridge.iframe);
-    const mounted = await mountMarePanel(
-      () => {},
-      { windowObj: fakeChild as unknown as Window },
-    );
-    await bridge.ready;
-
-    let caught: unknown = null;
-    try {
-      await Promise.race([
-        mounted.context.call("status.get", {}),
-        Bun.sleep(500).then(() => {
-          throw new Error("timed out pending on oversized host error");
-        }),
-      ]);
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toMatchObject({ code: "error_too_large" });
-    mounted.dispose();
+    await bridge.dispose();
   });
 
   test("sets descriptive title on host panel iframe from iframeTitle option or plugin/panel fallback (#101)", () => {

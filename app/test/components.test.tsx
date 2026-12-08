@@ -22,7 +22,7 @@ import { CommandPalette } from "../src/surfaces/CommandPalette";
 import { OverlaySurface } from "../src/surfaces/OverlaySurface";
 import { WidgetArea } from "../src/surfaces/WidgetArea";
 import type { WebSocketLike } from "../src/rpc/client";
-import { createMareStore } from "../src/state/store";
+import { createMareStore, type PendingDialog } from "../src/state/store";
 import {
   consumeDroppedLargeAttachmentNames,
   loadPersistedComposerDraft,
@@ -34,6 +34,19 @@ import { applyTimelineEventImmutable, type TimelineEntry, type ToolCallView } fr
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
 let cleanupFns: Array<() => void> = [];
+
+const EMPTY_USAGE_TOTALS = {
+  input: 0,
+  output: 0,
+  cache_read: 0,
+  cache_write: 0,
+  cost: 0,
+  requests: 0,
+  side_requests: 0,
+  subscription_requests: 0,
+  last_cache_read: 0,
+  last_context: 0,
+};
 
 afterEach(() => {
   for (const fn of cleanupFns.splice(0)) fn();
@@ -105,6 +118,7 @@ describe("ApprovalCard", () => {
         approval={{
           rpcId: 1,
           params: {
+            session_id: "s1",
             kind: "tool",
             tool: "bash",
             command: "rm -rf tmp",
@@ -150,6 +164,7 @@ describe("ApprovalCard", () => {
         approval={{
           rpcId: 2,
           params: {
+            session_id: "s1",
             kind: "tool",
             tool: "edit",
             diff: longDiff,
@@ -515,6 +530,8 @@ describe("Plugin UI surfaces", () => {
             { name: "workflow.close", desc: "Close panel", keys: ["esc"], contexts: [context!] },
           ],
           bindings: [],
+          conflicts: { missing_essential: [], unbound_essential: [] },
+          contexts: [],
         })}
         onCallKeymap={async (opts) => {
           invoked.push(opts);
@@ -935,8 +952,8 @@ describe("Rich plugin tool renderers & interactive upgrades", () => {
           params: {
             title: "Choose preset",
             items: [
-              { id: "fast", label: "Fast", preview: { type: "lines", items: [{ type: "line", spans: ["speed=high"] }, { type: "line", spans: ["cost=low"] }] } },
-              { id: "deep", label: "Deep", preview: { type: "markdown", text: "**Thorough** review" } },
+              { item_id: "fast", label: "Fast", preview: { type: "lines", items: [{ type: "line", spans: ["speed=high"] }, { type: "line", spans: ["cost=low"] }] } },
+              { item_id: "deep", label: "Deep", preview: { type: "markdown", text: "**Thorough** review" } },
             ],
           },
           resolve: (res) => {
@@ -980,21 +997,22 @@ describe("Rich plugin tool renderers & interactive upgrades", () => {
             title: "Project setup",
             questions: [
               {
-                id: "features",
+                question_id: "features",
                 header: "Features",
                 question: "Which plugins?",
-                multiple: true,
-                allow_other: true,
+                multi_select: true,
+                allow_custom: true,
                 options: [
                   { label: "Mermaid", description: "Render diagrams" },
                   { label: "Todo", description: "Track tasks" },
                 ],
               },
               {
-                id: "notes",
+                question_id: "notes",
                 header: "Notes",
                 question: "Extra note",
-                allow_other: true,
+                options: [],
+                allow_custom: true,
               },
             ],
           },
@@ -1028,11 +1046,21 @@ describe("Rich plugin tool renderers & interactive upgrades", () => {
   test("StatusBar renders live ui.working label", () => {
     const root = mount(() => (
       <StatusBar
-        model={{ id: "faux/echo", provider: "faux", label: "faux/echo" }}
+        model={{
+          ref: "faux/echo",
+          model_id: "echo",
+          provider: "faux",
+          available: true,
+          ready: true,
+          reasoning: false,
+          efforts: [],
+          images: false,
+          parameters: [],
+        }}
         models={[]}
         effort={null}
         usage={null}
-        permission={{ preset: "read", mode: "read", label: "READ" }}
+        permission={{ preset: "read", label: "READ" }}
         hostStatus={null}
         busy={true}
         workingLabel="Running pre-commit hook"
@@ -1081,7 +1109,7 @@ describe("Rich plugin tool renderers & interactive upgrades", () => {
 
 describe("Workbench inspector, composer, timeline actions & status bar", () => {
   test("InspectorPane renders Changes, Tasks & Agents, and Runtime & Provenance tabs via ARIA tablist", async () => {
-    let currentTab: InspectorTab = "changes";
+    let currentTab = "changes" as InspectorTab;
     const root = mount(() => {
       const [tab, setTab] = [
         () => currentTab,
@@ -1142,10 +1170,11 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
           pendingApprovalsCount={1}
           usage={{
             context_tokens: 12000,
-            totals: { input: 10000, output: 2000, cost: 0.042, requests: 3 },
+            totals: { ...EMPTY_USAGE_TOTALS, input: 10000, output: 2000, cost: 0.042, requests: 3 },
             rate_limits: {
               anthropic: {
                 limit_name: "5h window",
+                received_at_ms: 1000,
                 primary: { used_percent: 42, window_minutes: 300 },
               },
             },
@@ -1160,7 +1189,6 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
             efforts: ["low", "medium", "high"],
             context_window: 200000,
             images: true,
-            defer_loading: false,
             parameters: [],
           }}
           effort="high"
@@ -1251,9 +1279,9 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
         pendingApprovalsCount={0}
         usage={{
           context_tokens: 5000,
-          totals: { input: 4000, output: 1000, requests: 1 },
+          totals: { ...EMPTY_USAGE_TOTALS, input: 4000, output: 1000, requests: 1 },
           rate_limits: {
-            openai: { limit_name: "Codex 5h", primary: { used_percent: 64, window_minutes: 300 } },
+            openai: { limit_name: "Codex 5h", received_at_ms: 1000, primary: { used_percent: 64, window_minutes: 300 } },
           },
         }}
         model={null}
@@ -1396,9 +1424,9 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
         effort={null}
         usage={{
           context_tokens: 1000,
-          totals: {},
+          totals: { ...EMPTY_USAGE_TOTALS },
           rate_limits: {
-            anthropic: { limit_name: "5h", primary: { used_percent: 38, window_minutes: 300 } },
+            anthropic: { limit_name: "5h", received_at_ms: 1000, primary: { used_percent: 38, window_minutes: 300 } },
           },
         }}
         permission={{ preset: "custom-qa", label: "QA-SAFE" }}
@@ -1428,7 +1456,7 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
       "*** End Patch",
     ].join("\n");
 
-    let currentTab: InspectorTab = "changes";
+    let currentTab = "changes" as InspectorTab;
     const changesRoot = mount(() => (
       <InspectorPane
         open={true}
@@ -1442,6 +1470,7 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
             kind: "tool_call",
             id: "t-patch",
             tool: {
+              type: "tool_call",
               toolCallId: "tc-patch",
               name: "apply_patch",
               argumentsText: "{}",
@@ -1455,6 +1484,7 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
             kind: "tool_call",
             id: "t-cancelled",
             tool: {
+              type: "tool_call",
               toolCallId: "tc-cancel",
               name: "write",
               argumentsText: "{}",
@@ -1470,10 +1500,11 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
         pendingApprovalsCount={0}
         usage={{
           context_tokens: 1000,
-          totals: {},
+          totals: { ...EMPTY_USAGE_TOTALS },
           rate_limits: {
             anthropic: {
               limit_name: "Usage",
+              received_at_ms: 1000,
               primary: { used_percent: 25, window_minutes: 300 },
               secondary: { used_percent: 82, window_minutes: 10080 },
             },
@@ -1514,10 +1545,11 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
         pendingApprovalsCount={0}
         usage={{
           context_tokens: 1000,
-          totals: {},
+          totals: { ...EMPTY_USAGE_TOTALS },
           rate_limits: {
             anthropic: {
               limit_name: "Usage",
+              received_at_ms: 1000,
               primary: { used_percent: 25, window_minutes: 300 },
               secondary: { used_percent: 82, window_minutes: 10080 },
             },
@@ -1544,7 +1576,7 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
     let entries: TimelineEntry[] = [
       {
         kind: "tool_call",
-        entryId: "e-tool",
+        id: "e-tool",
         tool: {
           type: "tool_call",
           toolCallId: "t1",
@@ -1552,6 +1584,8 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
           argumentsText: "{}",
           arguments: { path: "src/keep.ts", old_string: "a", new_string: "b" },
           status: "completed",
+          output: "",
+          outputByteOffset: 0,
         },
       },
     ];
@@ -1571,7 +1605,7 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
         effort={null}
         modelScope="global"
         effortScope="global"
-        permission={null}
+        permission={{ preset: "auto" }}
         uiResponder={true}
         session={null}
         hostStatus={null}
@@ -1612,7 +1646,7 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
       ...entries,
       {
         kind: "tool_call",
-        entryId: "e-tool-2",
+        id: "e-tool-2",
         tool: {
           type: "tool_call",
           toolCallId: "t2",
@@ -1620,6 +1654,8 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
           argumentsText: "{}",
           arguments: { path: "src/new.ts", content: "export const n = 1;" },
           status: "completed",
+          output: "",
+          outputByteOffset: 0,
         },
       },
     ]);
@@ -1635,16 +1671,17 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
     const root = mount(() => (
       <StatusBar
         model={null}
-        models={[{ id: "m1", name: "Sonnet", provider_id: "anthropic" }]}
+        models={[{ ref: "anthropic/m1", model_id: "m1", name: "Sonnet", provider: "anthropic", available: true, ready: true, reasoning: false, efforts: [], images: false, parameters: [] }]}
         effort={null}
         modelScope="global"
         onChangeModelScope={(s) => scopes.push(s)}
         usage={{
           context_tokens: 1000,
-          totals: {},
+          totals: { ...EMPTY_USAGE_TOTALS },
           rate_limits: {
             anthropic: {
               limit_name: "Rate",
+              received_at_ms: 1000,
               primary: { used_percent: 20, window_minutes: 300 },
               secondary: { used_percent: 88, window_minutes: 10080 },
             },
@@ -1860,7 +1897,7 @@ describe("Workbench inspector, composer, timeline actions & status bar", () => {
     setDlg({
       kind: "elicitation",
       rpcId: 53,
-      params: { server: "evil-mcp", message: "Auth", url: "javascript:alert(1)" },
+      params: { session_id: "s1", server: "evil-mcp", message: "Auth", url: "javascript:alert(1)" },
       resolve: () => {},
     });
     await Bun.sleep(10);
@@ -1914,8 +1951,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         <WidgetArea
           slot="above-editor"
           widgets={[
-            { id: "w-alpha", slot: "above-editor", order: 1, node: "Alpha widget" },
-            { id: "w-beta", slot: "above-editor", order: 2, node: "Beta widget" },
+            { widget_id: "w-alpha", slot: "above-editor", order: 1, node: "Alpha widget" },
+            { widget_id: "w-beta", slot: "above-editor", order: 2, node: "Beta widget" },
           ]}
         />
         <StatusBar
@@ -1925,9 +1962,9 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
           usage={null}
           permission={{ preset: "auto" }}
           statusSegments={[
-            { id: "left", align: "left", node: "AUTO" },
-            { id: "git-branch", align: "left", node: "main" },
-            { id: "jobs", align: "right", node: "2 jobs" },
+            { status_id: "left", align: "left", node: "AUTO" },
+            { status_id: "git-branch", align: "left", node: "main" },
+            { status_id: "jobs", align: "right", node: "2 jobs" },
           ]}
           hostStatus={null}
           busy={false}
@@ -1948,15 +1985,27 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     const integratedRoot = mount(() => (
       <StatusBar
         variant="integrated"
-        model={{ ref: "faux/echo", provider: "faux", name: "Echo", reasoning: true, context_window: 100_000 }}
+        model={{
+          ref: "faux/echo",
+          model_id: "echo",
+          provider: "faux",
+          name: "Echo",
+          available: true,
+          ready: true,
+          reasoning: true,
+          efforts: ["low", "medium", "high"],
+          context_window: 100_000,
+          images: false,
+          parameters: [],
+        }}
         models={[]}
         effort="medium"
-        usage={{ context_tokens: 1000, totals: { input: 0, output: 0, cost: 0 } }}
+        usage={{ context_tokens: 1000, totals: { ...EMPTY_USAGE_TOTALS }, rate_limits: {} }}
         permission={{ preset: "read-only", label: "READ" }}
         statusSegments={[
-          { id: "left", align: "left", node: "READ" },
-          { id: "right", align: "right", node: "Echo thinking: medium" },
-          { id: "btw", align: "right", node: "side open" },
+          { status_id: "left", align: "left", node: "READ" },
+          { status_id: "right", align: "right", node: "Echo thinking: medium" },
+          { status_id: "btw", align: "right", node: "side open" },
         ]}
         hostStatus={null}
         busy={false}
@@ -1981,9 +2030,10 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
           params: {
             title: "Sessions",
             items: [],
+            tab: 1,
             tabs: [
               { name: "This project", items: [{ label: "Local A" }] },
-              { name: "All", items: [{ label: "Global B" }, { label: "Global C" }], selected: true },
+              { name: "All", items: [{ label: "Global B" }, { label: "Global C" }], selected: 0 },
             ],
           },
           resolve: (res) => {
@@ -2023,7 +2073,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
             title: "Configure",
             questions: [
               {
-                id: "q1",
+                question_id: "q1",
                 question: "Pick target",
                 allow_custom: false,
                 allow_skip: true,
@@ -2031,7 +2081,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
                 options: [{ label: "Opt A", recommended: true }, { label: "Opt B" }],
               },
               {
-                id: "q2",
+                question_id: "q2",
                 question: "Required choice",
                 allow_custom: false,
                 allow_skip: false,
@@ -2079,6 +2129,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
           kind: "elicitation",
           rpcId: 203,
           params: {
+            session_id: "s1",
             server: "github",
             message: "Provide repository details",
             requested_schema: {
@@ -2408,13 +2459,13 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         selected: 0,
         items: [],
         tabs: [
-          { name: "Local", items: [{ id: "l1", label: "Local 1" }] },
+          { name: "Local", items: [{ item_id: "l1", label: "Local 1" }] },
           {
             name: "Remote",
             selected: 1,
             items: [
-              { id: "r0", label: "Remote 0" },
-              { id: "r1", label: "Remote 1" },
+              { item_id: "r0", label: "Remote 0" },
+              { item_id: "r1", label: "Remote 1" },
             ],
           },
         ],
@@ -2445,12 +2496,12 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       params: {
         ...prev.params,
         tabs: [
-          { name: "Local", items: [{ id: "l1", label: "Local 1" }] },
+          { name: "Local", items: [{ item_id: "l1", label: "Local 1" }] },
           {
             name: "Remote",
             items: [
-              { id: "r0", label: "Remote 0 updated" },
-              { id: "r1", label: "Remote 1 updated" },
+              { item_id: "r0", label: "Remote 0 updated" },
+              { item_id: "r1", label: "Remote 1 updated" },
             ],
           },
         ],
@@ -2522,6 +2573,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
           kind: "elicitation",
           rpcId: 302,
           params: {
+            session_id: "s1",
             server: "evil-mcp",
             mode: "url",
             url: "javascript:alert(1)",
@@ -2553,6 +2605,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
           kind: "elicitation",
           rpcId: 303,
           params: {
+            session_id: "s1",
             server: "good-mcp",
             mode: "form",
             message: "Check schema",
@@ -2655,8 +2708,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         select_id: "pick-keys",
         title: "Model Picker",
         items: [
-          { label: "Alpha", item_id: "a", value: "alpha" },
-          { label: "Beta", item_id: "b", value: "beta" },
+          { label: "Alpha", item_id: "a" },
+          { label: "Beta", item_id: "b" },
         ],
         keys: [{ key: "ctrl+s", label: "This session only" }],
       },
@@ -2688,7 +2741,6 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(resolved.pop()).toMatchObject({
       index: 1,
       item_id: "b",
-      value: "beta",
       key: "ctrl+s",
       filter: "Beta",
     });
@@ -2703,7 +2755,6 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
     expect(resolved.pop()).toMatchObject({
       index: 1,
       item_id: "b",
-      value: "beta",
       key: "ctrl+s",
       filter: "Beta",
     });
@@ -2965,8 +3016,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         title: "Initial Pick",
         items: [],
         tabs: [
-          { name: "Tab A", items: [{ id: "a1", label: "A1" }] },
-          { name: "Tab B", items: [{ id: "b1", label: "B1" }] },
+          { name: "Tab A", items: [{ item_id: "a1", label: "A1" }] },
+          { name: "Tab B", items: [{ item_id: "b1", label: "B1" }] },
         ],
       },
       resolve: (r: unknown) => resolved1.push(r),
@@ -2989,8 +3040,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         ...prev.params,
         title: "Updated Pick",
         tabs: [
-          { name: "Tab A Live", items: [{ id: "a1", label: "A1" }] },
-          { name: "Tab B", items: [{ id: "b1", label: "B1" }] },
+          { name: "Tab A Live", items: [{ item_id: "a1", label: "A1" }] },
+          { name: "Tab B", items: [{ item_id: "b1", label: "B1" }] },
         ],
       },
     }));
@@ -3004,7 +3055,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       rpcId: 402,
       params: {
         title: "Second Pick",
-        items: [{ id: "s2", label: "Second Option" }],
+        items: [{ item_id: "s2", label: "Second Option" }],
       },
       resolve: (r: unknown) => resolved2.push(r),
     });
@@ -3321,9 +3372,9 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         title: "Stable single select",
         selected: 1,
         items: [
-          { id: "opt-a", label: "Option A" },
-          { id: "opt-b", label: "Option B" },
-          { id: "opt-c", label: "Option C" },
+          { item_id: "opt-a", label: "Option A" },
+          { item_id: "opt-b", label: "Option B" },
+          { item_id: "opt-c", label: "Option C" },
         ],
       },
       resolve: (res: unknown) => singleResults.push(res),
@@ -3337,9 +3388,9 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       params: {
         ...prev.params,
         items: [
-          { id: "opt-b", label: "Option B" },
-          { id: "opt-c", label: "Option C" },
-          { id: "opt-a", label: "Option A" },
+          { item_id: "opt-b", label: "Option B" },
+          { item_id: "opt-c", label: "Option C" },
+          { item_id: "opt-a", label: "Option A" },
         ],
       },
     }));
@@ -3353,9 +3404,9 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       params: {
         ...prev.params,
         items: [
-          { id: "opt-x", label: "Option X" },
-          { id: "opt-c", label: "Option C" },
-          { id: "opt-a", label: "Option A" },
+          { item_id: "opt-x", label: "Option X" },
+          { item_id: "opt-c", label: "Option C" },
+          { item_id: "opt-a", label: "Option A" },
         ],
       },
     }));
@@ -3377,8 +3428,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       params: {
         ...prev.params,
         items: [
-          { id: "opt-c", label: "Option C" },
-          { id: "opt-a", label: "Option A" },
+          { item_id: "opt-c", label: "Option C" },
+          { item_id: "opt-a", label: "Option A" },
         ],
       },
     }));
@@ -3397,8 +3448,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       params: {
         ...prev.params,
         items: [
-          { id: "opt-c", label: "Option C", disabled: true },
-          { id: "opt-a", label: "Option A" },
+          { item_id: "opt-c", label: "Option C", disabled: true },
+          { item_id: "opt-a", label: "Option A" },
         ],
       },
     }));
@@ -3426,9 +3477,9 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         title: "Stable multi select",
         multi: true,
         items: [
-          { id: "m-1", label: "M1", checked: true },
-          { id: "m-2", label: "M2", checked: true },
-          { id: "m-3", label: "M3" },
+          { item_id: "m-1", label: "M1", checked: true },
+          { item_id: "m-2", label: "M2", checked: true },
+          { item_id: "m-3", label: "M3" },
         ],
       },
       resolve: (res: unknown) => {
@@ -3444,9 +3495,9 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       params: {
         ...prev.params,
         items: [
-          { id: "m-3", label: "M3" },
-          { id: "m-2", label: "M2", disabled: true },
-          { id: "m-1", label: "M1" },
+          { item_id: "m-3", label: "M3" },
+          { item_id: "m-2", label: "M2", disabled: true },
+          { item_id: "m-1", label: "M1" },
         ],
       },
     }));
@@ -3765,8 +3816,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         tab: 1,
         items: [],
         tabs: [
-          { name: "Tab 0", selected: 0, items: [{ id: "a0", label: "Unrelated A" }] },
-          { name: "Tab 1", selected: 0, items: [{ id: "b0", label: "Tab 1 Item" }] },
+          { name: "Tab 0", selected: 0, items: [{ item_id: "a0", label: "Unrelated A" }] },
+          { name: "Tab 1", selected: 0, items: [{ item_id: "b0", label: "Tab 1 Item" }] },
         ],
       },
       resolve: (res: unknown) => singleResults.push(res),
@@ -3780,7 +3831,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
       ...prev,
       params: {
         ...prev.params,
-        tabs: [{ name: "Tab 0", selected: 0, items: [{ id: "a0", label: "Unrelated A" }] }],
+        tabs: [{ name: "Tab 0", selected: 0, items: [{ item_id: "a0", label: "Unrelated A" }] }],
       },
     }));
     await Bun.sleep(15);
@@ -3839,7 +3890,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
         tab: 1,
         items: [],
         tabs: [
-          { name: "Tab 0", items: [{ id: "a0", label: "Alpha" }] },
+          { name: "Tab 0", items: [{ item_id: "a0", label: "Alpha" }] },
           { name: "Tab 1", selected: 0, items: [{ item_id: "keep-id", label: "Kept Across Tab Delete" }] },
         ],
       },
@@ -3856,7 +3907,7 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
           {
             name: "Tab 0",
             items: [
-              { id: "a0", label: "Alpha" },
+              { item_id: "a0", label: "Alpha" },
               { item_id: "keep-id", label: "Kept Across Tab Delete (Moved)" },
             ],
           },
@@ -3888,15 +3939,15 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
             name: "Left",
             items: [
               { label: "Same Label No ID", checked: true },
-              { id: "keep-multi", label: "Keep Multi", checked: true },
+              { item_id: "keep-multi", label: "Keep Multi", checked: true },
             ],
           },
           {
             name: "Right",
             items: [
               { label: "Same Label No ID", checked: true },
-              { id: "other", label: "Other Default", checked: true },
-              { id: "keep-multi", label: "Keep Multi Moved" },
+              { item_id: "other", label: "Other Default", checked: true },
+              { item_id: "keep-multi", label: "Keep Multi Moved" },
             ],
           },
         ],
@@ -3919,8 +3970,8 @@ describe("Wire contract, Dialog tabs/elicitation, A11y, Overlay & ResizeObserver
             name: "Right",
             items: [
               { label: "Same Label No ID", checked: true },
-              { id: "other", label: "Other Default", checked: true },
-              { id: "keep-multi", label: "Keep Multi Moved" },
+              { item_id: "other", label: "Other Default", checked: true },
+              { item_id: "keep-multi", label: "Keep Multi Moved" },
             ],
           },
         ],
@@ -4457,6 +4508,7 @@ describe("Studio workbench shell & harness layout", () => {
       arguments: argsWithCounter,
       argumentsText: "",
       output: "",
+      outputByteOffset: 0,
       status: "completed" as const,
       details: { path: "src/cached.ts" },
     };
@@ -4522,11 +4574,13 @@ describe("Studio workbench shell & harness layout", () => {
       },
     });
     const lazyTool: ToolCallView = {
+      type: "tool_call",
       toolCallId: "tc-lazy",
       name: "edit",
       arguments: { path: "src/lazy.ts" },
       argumentsText: '{"path":"src/lazy.ts"}',
       output: "",
+      outputByteOffset: 0,
       status: "completed",
       details: detailsWithCounter,
     };
@@ -5414,6 +5468,7 @@ describe("Studio workbench shell & harness layout", () => {
     class MgmtEdgeWs implements WebSocketLike {
       readyState = 1;
       private listeners: MockListenerMap = new Map();
+      close() {}
       addEventListener(type: string, fn: (ev: any) => void) {
         addMockListener(this.listeners, type, fn);
       }
@@ -5885,6 +5940,7 @@ describe("Studio workbench shell & harness layout", () => {
     class UnionSettingsWs implements WebSocketLike {
       readyState = 1;
       private listeners: MockListenerMap = new Map();
+      close() {}
       addEventListener(type: string, fn: (ev: any) => void) {
         addMockListener(this.listeners, type, fn);
       }
@@ -6031,7 +6087,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         overlay={ov()}
         uiResponder={responder()}
         onClose={(t) => closeTargets.push(t)}
-        onGetKeymap={async () => ({ actions: [], bindings: [] })}
+        onGetKeymap={async () => ({ actions: [], bindings: [], conflicts: { missing_essential: [], unbound_essential: [] }, contexts: [] })}
         onCallKeymap={async (opts) => {
           keymapCalls.push(opts);
           return handleEscInKeymap;
@@ -6071,7 +6127,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
 
   test("#39 & #42: App theme toggle updates panel iframe on first toggle, guards during create, auto-focuses composer, restores Search focus on Esc, and handles Alt shortcuts inside composer", async () => {
     const sent: any[] = [];
-    let releaseCreate: (() => void) | null = null;
+    let releaseCreate = null as (() => void) | null;
     let createCount = 0;
 
     class UxWs implements WebSocketLike {
@@ -6311,12 +6367,21 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         title: "Schedule",
         slot: "inspector" as const,
         scope: "host" as const,
+        entry: "index.html",
         entry_url: "/panels/sched.html",
+        requires_services: [],
+        methods: [],
+        requires_remote_admin: false,
         ready: true,
         order: 1,
+        provenance: {
+          status: "release_verified",
+        },
         asset_id: "a1",
         asset_epoch: "ep1",
         dist_digest: "sha256:" + "a".repeat(64),
+        content_hash_status: "verified" as const,
+        provenance_status: "release_verified" as const,
       },
     ];
     const [tab, setTab] = createSignal<InspectorTab>("changes");
@@ -6326,10 +6391,20 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         open={true}
         activeTab={tab()}
         onTabChange={setTab}
+        onClose={() => {}}
         entries={entries}
         subagents={[]}
+        pendingApprovalsCount={0}
+        usage={null}
+        model={null}
+        effort={null}
+        modelScope="global"
+        effortScope="global"
         permission={{ preset: "auto" }}
-        session={{ session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true }}
+        session={{ session_id: "s1", session_epoch: "ep1", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 2 }}
+        hostStatus={null}
+        serverInfo={null}
+        protocolVersion="3.2"
         uiResponder={true}
         panelsSupported={true}
         panels={panels}
@@ -6405,7 +6480,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         activeSessionId={activeSid()}
         uiResponder={true}
         onClose={(t) => closeTargets.push(t)}
-        onGetKeymap={async () => ({ actions: [], bindings: [] })}
+        onGetKeymap={async () => ({ actions: [], bindings: [], conflicts: { missing_essential: [], unbound_essential: [] }, contexts: [] })}
         onCallKeymap={() =>
           new Promise<boolean>((resolve) => {
             resolveKeymap = resolve;
@@ -6622,6 +6697,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     class IdleEscWs implements WebSocketLike {
       readyState = 1;
       private listeners: MockListenerMap = new Map();
+      close() {}
       addEventListener(type: string, fn: (ev: any) => void) {
         addMockListener(this.listeners, type, fn);
       }
@@ -6812,7 +6888,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       reject: () => {},
     });
 
-    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(null)} />);
+    mount(() => <InteractionDialog dialog={dlg()} />);
     await Bun.sleep(20);
 
     // Uncheck the pre-checked default "x" in opt_with_default so it becomes explicitly touched & empty
@@ -6896,7 +6972,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       reject: () => {},
     });
 
-    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(null)} />);
+    mount(() => <InteractionDialog dialog={dlg()} />);
     await Bun.sleep(20);
 
     const footerButtons = Array.from(document.body.querySelectorAll(".dialog-footer button")).map((b) =>
@@ -6972,7 +7048,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         await Bun.sleep(10);
       }
     };
-    let releaseDropA: (() => void) | null = null;
+    let releaseDropA = null as (() => void) | null;
     const dropAGate = new Promise<void>((resolve) => {
       releaseDropA = resolve;
     });
@@ -7411,7 +7487,10 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
           model={null}
           models={[]}
           effort={null}
+          usage={null}
+          hostStatus={null}
           busy={false}
+          canAnswerApprovals={true}
           permission={{ preset: "read-only" }}
           onSelectModel={async () => {}}
           onSelectEffort={async () => {}}
@@ -7424,7 +7503,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
             });
           }}
         />
-        <InteractionDialog dialog={sbDlg()} onClear={() => setSbDlg(undefined)} />
+        <InteractionDialog dialog={sbDlg()} />
       </div>
     ));
     const sbPermTrigger = sbRoot.querySelector('button[title="Switch permission preset"]') as HTMLButtonElement;
@@ -7551,6 +7630,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     class W2AppWs implements WebSocketLike {
       readyState = 1;
       sent: any[] = [];
+      close() {}
       activeSessions = [
         { session_id: "s1", name: "Main", cwd: "/repo", loaded: true },
         { session_id: "s2", name: "Backup", cwd: "/repo", loaded: false },
@@ -7774,7 +7854,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       resolve: (v: unknown) => selectResults.push(v),
       reject: () => {},
     });
-    mount(() => <InteractionDialog dialog={selDlg()} onClear={() => setSelDlg(undefined)} />);
+    mount(() => <InteractionDialog dialog={selDlg()} />);
     await Bun.sleep(25);
 
     const dlgBody = document.body.querySelector(".dialog-body") as HTMLElement;
@@ -7849,7 +7929,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         title: "Required Q",
         questions: [
           {
-            id: "q1",
+            question_id: "q1",
             question: "Choose strategy",
             header: "Strategy",
             multi_select: true,
@@ -7861,7 +7941,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       resolve: (v: unknown) => qResults.push(v),
       reject: () => {},
     });
-    const qCleanup = render(() => <InteractionDialog dialog={qDlg()} onClear={() => setQDlg(undefined)} />, document.body.appendChild(document.createElement("div")));
+    const qCleanup = render(() => <InteractionDialog dialog={qDlg()} />, document.body.appendChild(document.createElement("div")));
     await Bun.sleep(25);
     expect((document.activeElement as HTMLElement)?.textContent).not.toContain("Skip");
     const qSubmit = Array.from(document.body.querySelectorAll(".dialog-content:not([data-closed]) .dialog-footer button")).find((b) =>
@@ -7884,7 +7964,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       resolve: (v: unknown) => confirmResults.push(v),
       reject: () => {},
     });
-    const cCleanup = render(() => <InteractionDialog dialog={cDlg()} onClear={() => setCDlg(undefined)} />, document.body.appendChild(document.createElement("div")));
+    const cCleanup = render(() => <InteractionDialog dialog={cDlg()} />, document.body.appendChild(document.createElement("div")));
     await Bun.sleep(20);
     document.body
       .querySelector(".dialog-content:not([data-closed])")!
@@ -7903,7 +7983,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       resolve: (v: unknown) => edResults.push(v),
       reject: () => {},
     });
-    const eCleanup = render(() => <InteractionDialog dialog={eDlg()} onClear={() => setEDlg(undefined)} />, document.body.appendChild(document.createElement("div")));
+    const eCleanup = render(() => <InteractionDialog dialog={eDlg()} />, document.body.appendChild(document.createElement("div")));
     await Bun.sleep(20);
     const edTa = document.body.querySelector(".dialog-content:not([data-closed]) textarea") as HTMLTextAreaElement;
     edTa.focus();
@@ -7947,7 +8027,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       name: "helper\u202efdp",
       task: "Review\u202ecmd",
       status: "cancelled" as const,
-      error: "cancelled",
+      error: { code: "cancelled", message: "cancelled" },
       started_at_ms: 1000,
       ended_at_ms: 2000,
     };
@@ -7962,22 +8042,28 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     const cancelCalls: string[] = [];
     const subRoot = mount(() => (
       <div>
-        <ReasoningBlock text={"Secret \u202efdp thinking"} />
+        <ReasoningBlock text={"Secret \u202efdp thinking"} streaming={false} />
         <TimelineEntryView entry={{ kind: "custom", id: "cust-bidi", customType: "note\u202efdp", data: { title: "Custom\u202ecard" } }} />
         <TodoToolView
           tool={{
+            type: "tool_call",
             toolCallId: "tc-todo",
             name: "todo_write",
             status: "completed",
+            output: "",
+            outputByteOffset: 0,
             argumentsText: "{}",
             arguments: { todos: [{ id: "1", content: "Task \u202efdp", status: "pending" }] },
           }}
         />
         <GoalToolView
           tool={{
+            type: "tool_call",
             toolCallId: "tc-goal",
             name: "create_goal",
             status: "completed",
+            output: "",
+            outputByteOffset: 0,
             argumentsText: "{}",
             arguments: { objective: "Ship \u202efdp", status: "in_progress" },
           }}
@@ -7986,6 +8072,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
           entry={{
             kind: "assistant",
             id: "asst-sub",
+            streaming: false,
             blocks: [
               {
                 type: "tool_call",
@@ -8066,7 +8153,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       resolve: (v: unknown) => keySelectResults.push(v),
       reject: () => {},
     });
-    mount(() => <InteractionDialog dialog={dlg()} onClear={() => setDlg(undefined)} />);
+    mount(() => <InteractionDialog dialog={dlg()} />);
     await Bun.sleep(25);
 
     const filterInput = document.body.querySelector('input[aria-label="Filter options"]') as HTMLInputElement;
@@ -8188,10 +8275,10 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         activeSessionId="s-third"
         forkedSessionIds={new Set()}
         sessions={[
-          { session_id: "s-parent", name: "ParentS1", cwd: "/repo", loaded: true, updated_at_ms: 100 },
-          { session_id: "s-fork", parent_session_id: "s-parent", name: "ParentS1 (fork)", cwd: "/repo", loaded: false, updated_at_ms: 90 },
-          { session_id: "s-third", name: "Third S3", cwd: "/repo", loaded: true, updated_at_ms: 110 },
-          { session_id: "s-other", name: "OtherParent", cwd: "/repo", loaded: false, updated_at_ms: 80 },
+          { session_id: "s-parent", name: "ParentS1", cwd: "/repo", loaded: true, created_at_ms: 50, updated_at_ms: 100 },
+          { session_id: "s-fork", parent_session_id: "s-parent", name: "ParentS1 (fork)", cwd: "/repo", loaded: false, created_at_ms: 50, updated_at_ms: 90 },
+          { session_id: "s-third", name: "Third S3", cwd: "/repo", loaded: true, created_at_ms: 50, updated_at_ms: 110 },
+          { session_id: "s-other", name: "OtherParent", cwd: "/repo", loaded: false, created_at_ms: 50, updated_at_ms: 80 },
         ]}
         subagents={[
           { subagent_id: "sa-other", parent_session_id: "s-other", name: "Other sub", status: "running", started_at_ms: 10 },
@@ -8255,31 +8342,39 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       <div>
         <PlanToolView
           tool={{
+            type: "tool_call",
             toolCallId: "tc-plan",
             name: "plan",
             status: "completed",
             argumentsText: "{}",
             arguments: { plan: "# Plan" },
             output: "Raw plan output \u202efdp",
+            outputByteOffset: 0,
           }}
         />
         <WebToolView
           tool={{
+            type: "tool_call",
             toolCallId: "tc-web",
             name: "web_search",
             status: "completed",
             argumentsText: "{}",
             arguments: { queries: ["query \u202efdp"], url: "https://example.com/\u202efdp" },
+            output: "",
+            outputByteOffset: 0,
             details: { url: "https://example.com/\u202efdp" },
           }}
         />
         <WebToolView
           tool={{
+            type: "tool_call",
             toolCallId: "tc-web-unsafe",
             name: "web_fetch",
             status: "completed",
             argumentsText: "{}",
             arguments: { url: "javascript:alert(1)\u202efdp" },
+            output: "",
+            outputByteOffset: 0,
           }}
         />
       </div>
@@ -8297,11 +8392,11 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         open={true}
         activeSessionId="s-deep-fork2"
         sessions={[
-          { session_id: "s-deep-parent", name: "RootParent", cwd: "/repo", loaded: false, updated_at_ms: 100 },
-          { session_id: "s-deep-fork1", parent_session_id: "s-deep-parent", name: "Fork Level 1", cwd: "/repo", loaded: false, updated_at_ms: 95 },
-          { session_id: "s-deep-fork2", parent_session_id: "s-deep-fork1", name: "Fork Level 2", cwd: "/repo", loaded: true, updated_at_ms: 90 },
-          { session_id: "s-cyc-a", parent_session_id: "s-cyc-b", name: "Cycle A", cwd: "/repo", loaded: false, updated_at_ms: 80 },
-          { session_id: "s-cyc-b", parent_session_id: "s-cyc-a", name: "Cycle B", cwd: "/repo", loaded: false, updated_at_ms: 79 },
+          { session_id: "s-deep-parent", name: "RootParent", cwd: "/repo", loaded: false, created_at_ms: 50, updated_at_ms: 100 },
+          { session_id: "s-deep-fork1", parent_session_id: "s-deep-parent", name: "Fork Level 1", cwd: "/repo", loaded: false, created_at_ms: 50, updated_at_ms: 95 },
+          { session_id: "s-deep-fork2", parent_session_id: "s-deep-fork1", name: "Fork Level 2", cwd: "/repo", loaded: true, created_at_ms: 50, updated_at_ms: 90 },
+          { session_id: "s-cyc-a", parent_session_id: "s-cyc-b", name: "Cycle A", cwd: "/repo", loaded: false, created_at_ms: 50, updated_at_ms: 80 },
+          { session_id: "s-cyc-b", parent_session_id: "s-cyc-a", name: "Cycle B", cwd: "/repo", loaded: false, created_at_ms: 50, updated_at_ms: 79 },
         ]}
         subagents={[
           { subagent_id: "sa-under-fork1", parent_session_id: "s-deep-fork1", name: "SubUnderFork1", status: "running", started_at_ms: 10 },
@@ -8344,9 +8439,10 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       rpcId: "dyn-1",
       params: {
         title: "Dynamic Tab Select",
+        items: [],
         tabs: [
-          { label: "Main", items: [{ label: "Alpha" }, { label: "Beta" }] },
-          { label: "Empty", items: [] },
+          { name: "Main", items: [{ label: "Alpha" }, { label: "Beta" }] },
+          { name: "Empty", items: [] },
         ],
       },
       resolve: (r) => updSelRes.push(r),
@@ -8376,8 +8472,8 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         title: "Updatable Select",
         keys: [{ key: "w", label: "workspace" }],
         items: [
-          { id: "i1", label: "First" },
-          { id: "i2", label: "Second" },
+          { item_id: "i1", label: "First" },
+          { item_id: "i2", label: "Second" },
         ],
       },
       resolve: (r) => updSelRes.push(r),
@@ -8393,9 +8489,9 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         title: "Updatable Select",
         keys: [{ key: "w", label: "workspace" }],
         items: [
-          { id: "i0", label: "Zero" },
-          { id: "i1", label: "First" },
-          { id: "i2", label: "Second" },
+          { item_id: "i0", label: "Zero" },
+          { item_id: "i1", label: "First" },
+          { item_id: "i2", label: "Second" },
         ],
       },
       resolve: (r) => updSelRes.push(r),
@@ -8428,6 +8524,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       kind: "elicitation",
       rpcId: "dyn-elicit",
       params: {
+        session_id: "s1",
         server: "srv",
         message: "Provide token",
         requested_schema: { type: "object", properties: { token: { type: "string", title: "Token" } } },
@@ -8524,8 +8621,8 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         queue={[]}
         commands={[
           { name: "hotkeys", description: "Show hotkeys", availability: "tui" },
-          { name: "retry", description: "Retry from tree", availability: "all" },
-          { name: "tree", description: "Open tree", availability: "all" },
+          { name: "retry", description: "Retry from tree", availability: "always" },
+          { name: "tree", description: "Open tree", availability: "always" },
         ]}
         onSend={async () => {}}
         onCancel={() => {}}
@@ -8573,6 +8670,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         canSubmit={Boolean(earlySid())}
         busy={false}
         queue={[]}
+        commands={[]}
         getSessionDraft={(sid) => savedDraftsBySid.get(sid) ?? null}
         saveSessionDraft={(sid, draft) => savedDraftsBySid.set(sid, draft)}
         onSend={async () => {}}
@@ -8634,6 +8732,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         canSubmit={Boolean(dupSid())}
         busy={false}
         queue={[]}
+        commands={[]}
         getSessionDraft={(sid) => exactDupDrafts.get(sid) ?? null}
         saveSessionDraft={(sid, draft) => exactDupDrafts.set(sid, draft)}
         onSend={async () => {}}
@@ -8758,7 +8857,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
           kind: "assistant",
           id: "asst-srch",
           blocks: [
-            { type: "reasoning", text: "Checking secret needle inside reasoning", streaming: false },
+            { type: "reasoning", text: "Checking secret needle inside reasoning", byteOffset: 0 },
             {
               type: "tool_call",
               toolCallId: "tc-srch-1",
@@ -8794,12 +8893,14 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         approval={{
           rpcId: 901,
           params: {
+            session_id: "s1",
             kind: "tool",
             tool: "bash",
             cwd: "/workspace",
             command: "git status",
             proposed_amendment: { argv: ["git"], cwd: "/workspace" },
           },
+          resolve: () => {},
         }}
         onAnswer={() => {}}
       />
@@ -8815,10 +8916,13 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         approval={{
           rpcId: 902,
           params: {
+            session_id: "s1",
             kind: "tool",
             tool: "edit",
+            cwd: "/workspace",
             arguments: { path: "src/secret.ts" },
           },
+          resolve: () => {},
         }}
         onAnswer={() => {}}
       />
@@ -8851,7 +8955,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
           streaming: false,
         }}
         subagents={[
-          { subagent_id: "sa-w3", label: "Worker", status: subStatus(), parent_session_id: "s1" },
+          { subagent_id: "sa-w3", label: "Worker", status: subStatus(), parent_session_id: "s1", started_at_ms: 1000 },
         ]}
         onSteerSubagent={async () => {}}
       />
@@ -8872,7 +8976,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     const sbRoot = mount(() => (
       <Sidebar
         open={true}
-        sessions={[{ session_id: "s1", name: "Main Thread", cwd: "/repo", loaded: true }]}
+        sessions={[{ session_id: "s1", name: "Main Thread", cwd: "/repo", loaded: true, created_at_ms: 1, updated_at_ms: 2 }]}
         onSelect={() => {}}
         onCreate={() => {
           createCalls += 1;
@@ -9221,7 +9325,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
           blocks: [
             {
               type: "tool_call",
-              id: "tc-edit-1",
+              toolCallId: "tc-edit-1",
               name: "edit",
               status: "completed",
               arguments: {
@@ -9235,6 +9339,7 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
                 new_string: "first editUniqueNeedle and second editUniqueNeedle",
               }),
               output: "Edited demo.txt",
+              outputByteOffset: 0,
               resultText: "Edited demo.txt",
             },
           ],
@@ -9518,15 +9623,17 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
             {
               type: "text",
               text: "```ts\nexport const alphaMatch = 1;\n```",
+              byteOffset: 0,
             },
             {
               type: "tool_call",
-              id: "tc-chip-1",
+              toolCallId: "tc-chip-1",
               name: "write",
               status: "completed",
               argumentsText: "{}",
               arguments: { path: "/repo/alphaMatch.ts", content: "const x = 1;\n" },
               output: "Created",
+              outputByteOffset: 0,
             },
           ],
         },
@@ -9588,12 +9695,13 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     try {
       const makeEditTool = (id: string, oldStr: string, newStr: string): ToolCallView => ({
         type: "tool_call",
-        id,
+        toolCallId: id,
         name: "edit",
         status: "completed",
         argumentsText: JSON.stringify({ path: "/repo/src/existing.ts", old_string: oldStr, new_string: newStr }),
         arguments: { path: "/repo/src/existing.ts", old_string: oldStr, new_string: newStr },
         output: `Edited src/existing.ts`,
+        outputByteOffset: 0,
         resultText: `Edited src/existing.ts`,
       });
       const entries: TimelineEntry[] = [
@@ -9605,12 +9713,13 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
           blocks: [
             {
               type: "tool_call",
-              id: "tc-read-split",
+              toolCallId: "tc-read-split",
               name: "read",
               status: "completed",
               argumentsText: JSON.stringify({ path: "/repo/src/existing.ts" }),
               arguments: { path: "/repo/src/existing.ts" },
               output: "export const v = 1;\n",
+              outputByteOffset: 0,
               resultText: "export const v = 1;\n",
             },
             makeEditTool("tc-edit-1", "export const v = 1;", "export const v = 2;"),

@@ -1,0 +1,873 @@
+import type { ThemeSnapshot } from "@mare-web/node-renderer";
+import { formatErrorText } from "../lib/utils";
+import { RpcCallError } from "../rpc/client";
+import type {
+  AgentEventEnvelope,
+  BaselineActiveItem,
+  QueuedInput,
+  SessionItem,
+  SnapshotNotification,
+  StatusSnapshot,
+  WebCatalogChangedEvent,
+} from "../rpc/types";
+import {
+  applyReduceMotion,
+} from "./storeHelpers";
+import {
+  MAX_RECOVERY_RETRIES,
+  MAX_STALE_PAGINATION_RETRIES,
+  SESSION_LIST_ITEMS_PAGE_LIMIT,
+  type StoreContext,
+  type ToastNotice,
+} from "./storeTypes";
+import {
+  applyTimelineEvent,
+  applyTimelineEventImmutable,
+  buildTimelineFromBaseline,
+  buildTimelineFromSessionItems,
+  mergeActiveItemsIntoTimeline,
+  type TimelineEntry,
+} from "./timeline";
+
+export function createTimelineSyncSlice(ctx: StoreContext) {
+  const { rpc, signals, runtime, actions } = ctx;
+  const {
+    activeSession,
+    setActiveSession,
+    setSessions,
+    setSyncState,
+    timeline,
+    setTimeline,
+    setBusy,
+    setActiveTurnId,
+    setQueue,
+    setPermission,
+    setKeymapRevision,
+    setLastKeymapChange,
+    serverMethods,
+    panelsSupported,
+  } = signals;
+
+  async function fetchAllCurrentBranchItems(
+    sessionId: string,
+    loadGen: number,
+    transGen: number,
+    expectedEpoch?: string,
+    pageLimit: number = SESSION_LIST_ITEMS_PAGE_LIMIT,
+    partialOut?: SessionItem[],
+  ): Promise<SessionItem[] | null> {
+    const isValid = () =>
+      loadGen === runtime.subscribeGeneration &&
+      transGen === runtime.sessionTransitionGen &&
+      activeSession()?.session_id === sessionId &&
+      (!expectedEpoch || !runtime.subscribedEpoch || runtime.subscribedEpoch === expectedEpoch);
+
+    for (let attempt = 0; attempt <= MAX_STALE_PAGINATION_RETRIES; attempt++) {
+      if (!isValid()) return null;
+      const all: SessionItem[] = [];
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      let restart = false;
+
+      while (true) {
+        if (!isValid()) return null;
+        try {
+          const res = await rpc.call<{ data: SessionItem[]; next_cursor?: string | null }>(
+            "session.list_items",
+            {
+              session_id: sessionId,
+              ...(expectedEpoch ? { expected_epoch: expectedEpoch } : {}),
+              branch: "current",
+              direction: "asc",
+              limit: pageLimit,
+              ...(cursor ? { cursor } : {}),
+            },
+          );
+          if (!isValid()) return null;
+          all.push(...(res.data ?? []));
+          const next = res.next_cursor ?? undefined;
+          if (!next || seenCursors.has(next)) break;
+          seenCursors.add(next);
+          cursor = next;
+        } catch (err) {
+          if (!isValid()) return null;
+          if (
+            err instanceof RpcCallError &&
+            err.rpcCode === "stale_session" &&
+            attempt < MAX_STALE_PAGINATION_RETRIES
+          ) {
+            restart = true;
+            break;
+          }
+          if (partialOut) {
+            partialOut.splice(0, partialOut.length, ...all);
+          }
+          throw err;
+        }
+      }
+
+      if (!restart) {
+        return all;
+      }
+    }
+    return null;
+  }
+
+  async function handleSnapshot(snap: SnapshotNotification): Promise<void> {
+    if (
+      runtime.pendingSwitchSessionId &&
+      (!snap.session_id || snap.session_id !== runtime.pendingSwitchSessionId)
+    ) {
+      return;
+    }
+    const active = activeSession();
+    if (!active) return;
+    if (snap.session_id && snap.session_id !== active.session_id) return;
+
+    const snapSid = active.session_id;
+    const myTransGen = runtime.sessionTransitionGen;
+    const myGen = ++runtime.subscribeGeneration;
+    runtime.hydratingBaseline = true;
+    runtime.hydratingSnapshot = true;
+    setSyncState("syncing");
+    runtime.baselineCutSeq = snap.seq;
+    runtime.subscribedEpoch = snap.session_epoch;
+    runtime.bufferedEvents = [];
+
+    const isCurrent = () =>
+      myGen === runtime.subscribeGeneration &&
+      myTransGen === runtime.sessionTransitionGen &&
+      activeSession()?.session_id === snapSid &&
+      runtime.subscribedEpoch === snap.session_epoch;
+    const bail = () => {
+      if (myGen === runtime.subscribeGeneration) {
+        runtime.hydratingBaseline = false;
+        runtime.hydratingSnapshot = false;
+      }
+    };
+
+    if (snap.session_epoch && active.session_epoch !== snap.session_epoch) {
+      setActiveSession((cur) =>
+        cur && cur.session_id === snapSid ? { ...cur, session_epoch: snap.session_epoch } : cur,
+      );
+      if (panelsSupported() && !runtime.switchingSession) {
+        void actions.refreshSessionPanels(snapSid, snap.session_epoch);
+      }
+      if (serverMethods().includes("services.list") && !runtime.switchingSession) {
+        void actions.refreshServiceCatalog({
+          scope: "session",
+          sessionId: snapSid,
+          sessionEpoch: snap.session_epoch,
+        });
+      }
+    }
+
+    const retained = snap.retained ?? {};
+    runtime.agentTurnSeq += 1;
+    setBusy(retained.state === "running");
+    setActiveTurnId(retained.active_turn?.turn_id ?? null);
+    const steer = retained.queue?.steer ?? [];
+    const follow = retained.queue?.follow_up ?? [];
+    runtime.queueSyncGen += 1;
+    setQueue(
+      actions.mergeQueueWithLocal([...steer, ...follow], {
+        pruneMissing: true,
+        mode: "authoritative",
+      }),
+    );
+
+    const permEv = retained.events?.["permission/changed"] as
+      | { preset?: string; label?: string; partial?: boolean }
+      | undefined;
+    if (permEv?.preset) {
+      runtime.hasLivePermission = true;
+      setPermission({ preset: permEv.preset, label: permEv.label, partial: permEv.partial });
+    }
+    const themeEv = retained.events?.["theme/changed"] as ThemeSnapshot | undefined;
+    if (themeEv?.styles) {
+      actions.applyThemeSnapshot(themeEv);
+    }
+    if (retained.events?.["ui/keymap-changed"]) {
+      setKeymapRevision((n) => n + 1);
+      setLastKeymapChange(retained.events["ui/keymap-changed"] as Record<string, unknown>);
+    }
+
+    try {
+      const rawEntries: unknown[] = [];
+      const activeItems: BaselineActiveItem[] = Array.isArray(retained.active_items)
+        ? retained.active_items
+        : [];
+
+      const readBaselinePart = async <T>(
+        part: "entries" | "active_items",
+        into: T[],
+      ): Promise<boolean> => {
+        let cursor: string | undefined;
+        while (true) {
+          if (!isCurrent()) return false;
+          const page = await rpc.call<{ data: T[]; next_cursor?: string }>("baseline.read", {
+            baseline_id: snap.baseline_id!,
+            part,
+            ...(cursor ? { cursor } : {}),
+          });
+          if (!isCurrent()) return false;
+          into.push(...(page.data ?? []));
+          if (!page.next_cursor) return true;
+          cursor = page.next_cursor;
+        }
+      };
+
+      const readActiveItemsFallbackSafe = async (): Promise<boolean> => {
+        if (!snap.baseline_id || !Array.isArray(snap.parts) || !snap.parts.includes("active_items")) {
+          return true;
+        }
+        const fullActive: BaselineActiveItem[] = [];
+        try {
+          const ok = await readBaselinePart("active_items", fullActive);
+          if (!ok) return false;
+          if (fullActive.length > 0) {
+            activeItems.splice(0, activeItems.length, ...fullActive);
+          }
+        } catch (activeErr) {
+          if (activeErr instanceof RpcCallError && activeErr.rpcCode === "baseline.item_too_large") {
+            if (fullActive.length > 0) {
+              activeItems.splice(0, activeItems.length, ...fullActive);
+            }
+          } else {
+            throw activeErr;
+          }
+        }
+        return true;
+      };
+
+      if (snap.baseline_id && Array.isArray(snap.parts)) {
+        if (snap.parts.includes("entries")) {
+          try {
+            const ok = await readBaselinePart("entries", rawEntries);
+            if (!ok) {
+              bail();
+              return;
+            }
+          } catch (entriesErr) {
+            if (!(entriesErr instanceof RpcCallError && entriesErr.rpcCode === "baseline.item_too_large")) {
+              throw entriesErr;
+            }
+            const activeOk = await readActiveItemsFallbackSafe();
+            if (!activeOk) {
+              bail();
+              return;
+            }
+
+            const partialListItems: SessionItem[] = [];
+            if (snap.session_id && actions.hasMethod("session.list_items")) {
+              let items: SessionItem[] | null = null;
+              try {
+                items = await fetchAllCurrentBranchItems(
+                  snap.session_id,
+                  myGen,
+                  myTransGen,
+                  snap.session_epoch,
+                );
+              } catch {
+                if (isCurrent()) {
+                  try {
+                    items = await fetchAllCurrentBranchItems(
+                      snap.session_id,
+                      myGen,
+                      myTransGen,
+                      snap.session_epoch,
+                      1,
+                      partialListItems,
+                    );
+                  } catch {
+                    items = null;
+                  }
+                }
+              }
+              if (!isCurrent()) {
+                bail();
+                return;
+              }
+              if (items !== null) {
+                const fromItems = mergeActiveItemsIntoTimeline(
+                  buildTimelineFromSessionItems(items, { turnActive: retained.state === "running" }),
+                  activeItems,
+                );
+                commitHydratedTimeline(
+                  fromItems,
+                  snap.seq,
+                  snapSid,
+                  myGen,
+                  myTransGen,
+                  snap.session_epoch,
+                );
+                return;
+              }
+            }
+
+            if (!isCurrent()) {
+              bail();
+              return;
+            }
+            let partialEntries: TimelineEntry[];
+            if (partialListItems.length > 0) {
+              partialEntries = mergeActiveItemsIntoTimeline(
+                buildTimelineFromSessionItems(partialListItems, {
+                  turnActive: retained.state === "running",
+                }),
+                activeItems,
+              );
+            } else if (rawEntries.length > 0 || activeItems.length > 0) {
+              const retainedLeafId =
+                typeof retained.leaf_entry_id === "string" && retained.leaf_entry_id.length > 0
+                  ? retained.leaf_entry_id
+                  : null;
+              const explicitNullLeaf = "leaf_entry_id" in retained && retained.leaf_entry_id === null;
+              const leafPresent = Boolean(
+                retainedLeafId &&
+                  rawEntries.some(
+                    (entry) =>
+                      Boolean(entry) &&
+                      typeof entry === "object" &&
+                      (entry as { entry_id?: unknown }).entry_id === retainedLeafId,
+                  ),
+              );
+              partialEntries = buildTimelineFromBaseline(rawEntries, activeItems, {
+                hasLeafEntryId: explicitNullLeaf || leafPresent,
+                leafEntryId: leafPresent ? retainedLeafId : null,
+                turnActive: retained.state === "running",
+              });
+            } else {
+              partialEntries = [];
+            }
+            partialEntries.push({
+              kind: "notice",
+              id: `baseline-oversized-${snap.baseline_id}`,
+              level: "warning",
+              title: "Partial session history",
+              text: "An oversized session entry exceeded the baseline transfer limit and could not be loaded.",
+            });
+            commitHydratedTimeline(
+              partialEntries,
+              snap.seq,
+              snapSid,
+              myGen,
+              myTransGen,
+              snap.session_epoch,
+            );
+            actions.pushToast(
+              "Loaded partial session history; an oversized baseline entry could not be transferred.",
+              "warning",
+            );
+            return;
+          }
+        }
+        const activeOk = await readActiveItemsFallbackSafe();
+        if (!activeOk) {
+          bail();
+          return;
+        }
+      } else if (snap.session_id) {
+        const items = await fetchAllCurrentBranchItems(
+          snap.session_id,
+          myGen,
+          myTransGen,
+          snap.session_epoch,
+        );
+        if (items === null) {
+          if (isCurrent()) {
+            runtime.hydratingBaseline = false;
+            runtime.hydratingSnapshot = false;
+            setSyncState("error");
+          } else {
+            bail();
+          }
+          return;
+        }
+        if (!isCurrent()) {
+          bail();
+          return;
+        }
+        const fromItems = mergeActiveItemsIntoTimeline(
+          buildTimelineFromSessionItems(items, { turnActive: retained.state === "running" }),
+          activeItems,
+        );
+        commitHydratedTimeline(
+          fromItems,
+          snap.seq,
+          snapSid,
+          myGen,
+          myTransGen,
+          snap.session_epoch,
+        );
+        return;
+      }
+
+      const nextEntries = buildTimelineFromBaseline(rawEntries, activeItems, {
+        hasLeafEntryId: "leaf_entry_id" in retained,
+        leafEntryId: typeof retained.leaf_entry_id === "string" ? retained.leaf_entry_id : null,
+        turnActive: retained.state === "running",
+      });
+      commitHydratedTimeline(
+        nextEntries,
+        snap.seq,
+        snapSid,
+        myGen,
+        myTransGen,
+        snap.session_epoch,
+      );
+    } catch (err) {
+      if (myGen !== runtime.subscribeGeneration || myTransGen !== runtime.sessionTransitionGen) return;
+      runtime.hydratingBaseline = false;
+      runtime.hydratingSnapshot = false;
+      setSyncState("error");
+      if (err instanceof RpcCallError && err.rpcCode === "baseline.stale") {
+        const sid = activeSession()?.session_id;
+        if (sid && sid === snapSid) {
+          triggerRecoverySubscribe(sid, myTransGen);
+        }
+      }
+    }
+  }
+
+  function triggerRecoverySubscribe(sid: string, transGen: number): void {
+    if (runtime.recoveryRetrySid !== sid) {
+      runtime.recoveryRetrySid = sid;
+      runtime.recoveryRetryCount = 0;
+    }
+    runtime.recoveryRetryCount += 1;
+    if (runtime.recoveryRetryCount > MAX_RECOVERY_RETRIES) {
+      runtime.hydratingBaseline = false;
+      runtime.hydratingSnapshot = false;
+      setSyncState("error");
+      actions.pushToast("Stream sync paused after repeated retries; reconnect or reload thread.", "warning");
+      return;
+    }
+    void subscribeToSession(sid, undefined, true, transGen);
+  }
+
+  function commitHydratedTimeline(
+    entries: TimelineEntry[],
+    nextSeq: number | null,
+    sessionId: string,
+    myGen: number,
+    myTransGen: number,
+    expectedEpoch?: string | null,
+  ): boolean {
+    if (
+      myGen !== runtime.subscribeGeneration ||
+      myTransGen !== runtime.sessionTransitionGen ||
+      activeSession()?.session_id !== sessionId ||
+      (expectedEpoch && runtime.subscribedEpoch !== expectedEpoch)
+    ) {
+      if (myGen === runtime.subscribeGeneration) {
+        runtime.hydratingBaseline = false;
+        runtime.hydratingSnapshot = false;
+      }
+      return false;
+    }
+
+    const pending = runtime.bufferedEvents;
+    runtime.bufferedEvents = [];
+    pending.sort((a, b) => a.seq - b.seq);
+    let resolvedSeq = nextSeq;
+    let mismatch = false;
+    for (const ev of pending) {
+      if (resolvedSeq !== null && ev.seq <= resolvedSeq) continue;
+      resolvedSeq = ev.seq;
+      const res = applyTimelineEvent(entries, ev);
+      applySideEffects(ev);
+      if (res.offsetMismatch) {
+        mismatch = true;
+        break;
+      }
+    }
+
+    runtime.lastSeq = resolvedSeq;
+    runtime.hydratingBaseline = false;
+    runtime.hydratingSnapshot = false;
+    setTimeline(entries);
+    actions.extractPreviewFromTimeline(sessionId, entries);
+    setSyncState("live");
+
+    if (mismatch) {
+      triggerRecoverySubscribe(sessionId, myTransGen);
+    }
+    return true;
+  }
+
+  function applySideEffects(ev: AgentEventEnvelope): void {
+    const data = ev.data ?? {};
+    if (ev.type === "turn/started") {
+      runtime.agentTurnSeq += 1;
+      setBusy(true);
+      setActiveTurnId(typeof data.turn_id === "string" ? data.turn_id : ev.turn_id ?? null);
+    } else if (ev.type === "turn/completed") {
+      runtime.agentTurnSeq += 1;
+      setBusy(false);
+      setActiveTurnId(null);
+      const sid = activeSession()?.session_id;
+      if (sid) {
+        void actions.refreshUsage(sid);
+        void actions.refreshSessions();
+        void actions.refreshSubagents(sid);
+        actions.broadcastSessionSync("catalog-changed", sid);
+      }
+    } else if (ev.type === "status/changed") {
+      const statusPayload = {
+        ...(data as unknown as StatusSnapshot),
+        seq: typeof data.seq === "number" ? data.seq : ev.seq,
+      } as StatusSnapshot;
+      actions.applyHostStatusSnapshot(statusPayload);
+    } else if (ev.type === "queue/changed") {
+      runtime.queueSyncGen += 1;
+      const items = Array.isArray(data.items) ? (data.items as QueuedInput[]) : [];
+      const merged = actions.mergeQueueWithLocal(items, { pruneMissing: true, mode: "event" });
+      setQueue(merged);
+      const sid = activeSession()?.session_id;
+      if (sid && merged.some((q) => q.attachmentsKnown === false) && actions.hasMethod("agent.list_queue")) {
+        void actions.reconcileQueueMetadata(sid, runtime.sessionTransitionGen);
+      }
+    } else if (ev.type === "item/started" || ev.type === "item/completed") {
+      const sid = activeSession()?.session_id;
+      const it = (data.item ?? data) as {
+        type?: string;
+        name?: string;
+        message?: { content?: Array<{ type?: string; name?: string }> };
+      };
+      const isSubagentTool =
+        (typeof it?.name === "string" && it.name.startsWith("subagent")) ||
+        Boolean(it?.message?.content?.some((c) => c.type === "tool_call" && c.name?.startsWith("subagent")));
+      if (sid && isSubagentTool) {
+        void actions.refreshSubagents(sid);
+      }
+      if (sid && ev.type === "item/completed" && it?.type === "user_message") {
+        void actions.refreshSessions();
+        actions.broadcastSessionSync("catalog-changed", sid);
+      }
+    } else if (ev.type.startsWith("subagent/")) {
+      const sid = activeSession()?.session_id;
+      if (sid) {
+        void actions.refreshSubagents(sid);
+      }
+    } else if (ev.type === "model/changed") {
+      const sid = activeSession()?.session_id;
+      const evRef = typeof data.ref === "string" ? data.ref : "";
+      if (sid) {
+        const now = Date.now();
+        const sameRefBurst =
+          now - runtime.lastModelUsageRefresh.at < 250 &&
+          runtime.lastModelUsageRefresh.sid === sid &&
+          (evRef ? runtime.lastModelUsageRefresh.ref === evRef : true);
+        if (!sameRefBurst) {
+          void actions.refreshModelAndUsage(sid, runtime.sessionTransitionGen, evRef || undefined);
+        }
+      }
+    } else if (ev.type === "permission/changed") {
+      runtime.hasLivePermission = true;
+      const preset = typeof data.preset === "string" ? data.preset : "auto";
+      actions.applyPermissionSnapshot({
+        preset,
+        label: typeof data.label === "string" ? data.label : preset.toUpperCase(),
+        partial: typeof data.partial === "boolean" ? data.partial : false,
+        like:
+          data.like === "read-only" || data.like === "auto" || data.like === "full-access"
+            ? data.like
+            : undefined,
+        policy_revision: typeof data.policy_revision === "number" ? data.policy_revision : 0,
+      });
+      if (panelsSupported() && !runtime.switchingSession) {
+        void actions.refreshHostPanels();
+        const cur = activeSession();
+        if (cur?.session_id && cur.session_epoch) {
+          void actions.refreshSessionPanels(cur.session_id, cur.session_epoch);
+        }
+      }
+    } else if (ev.type === "usage/changed") {
+      const sid = activeSession()?.session_id;
+      if (sid) void actions.refreshUsage(sid);
+    } else if (ev.type === "compact/completed") {
+      const sid = activeSession()?.session_id;
+      if (sid) void actions.refreshUsage(sid);
+      if (!data.cancelled) {
+        if (!data.error && (data.changed || data.status === "completed")) {
+          const fmtTok = (n: unknown) =>
+            typeof n === "number" && Number.isFinite(n)
+              ? n >= 1000
+                ? `${Math.floor(n / 1000)}k`
+                : String(n)
+              : null;
+          const b = fmtTok(data.tokens_before);
+          const a = fmtTok(data.tokens_after);
+          actions.pushToast(
+            b && a
+              ? `Compacted conversation (${b} → ${a} tokens)`
+              : "Conversation compacted.",
+            "success",
+          );
+        } else {
+          const errText = formatErrorText(data.error);
+          const fallbackText =
+            !errText || /not_compacted/i.test(errText)
+              ? "Nothing to compact right now."
+              : errText;
+          const fallbackLevel: ToastNotice["level"] =
+            fallbackText === "Nothing to compact right now." ? "info" : "error";
+          if (runtime.lastCompactionCoreNoticeAt > 0 && Date.now() - runtime.lastCompactionCoreNoticeAt < 2_000) {
+            runtime.lastCompactionCoreNoticeAt = 0;
+          } else {
+            runtime.lastCompactionFallbackToast = {
+              at: Date.now(),
+              text: fallbackText,
+              kind: fallbackLevel === "info" ? "skipped" : "failed",
+            };
+            actions.pushToast(fallbackText, fallbackLevel);
+          }
+        }
+      }
+    } else if ((ev.type === "host/notice" || ev.type === "notice") && typeof data.text === "string") {
+      const lvl =
+        data.level === "warning" || data.level === "error" || data.level === "success"
+          ? data.level
+          : "info";
+      const notifyId = typeof data.id === "string" && data.id ? data.id : undefined;
+      actions.pushNoticeToast(data.text, lvl, notifyId ? { notifyId } : undefined);
+    } else if (ev.type === "theme/changed") {
+      const candidate =
+        data && typeof data === "object" && "snapshot" in data
+          ? (data.snapshot as ThemeSnapshot | undefined)
+          : (data as unknown as ThemeSnapshot);
+      actions.applyThemeSnapshot(candidate);
+    } else if (ev.type === "option/changed" && data.name === "reduce_motion") {
+      applyReduceMotion(Boolean(data.value));
+    } else if (ev.type === "ui/presenter-changed") {
+      void actions.refreshMarkdownPresenters();
+    } else if (ev.type === "webserver/panels-changed") {
+      actions.handleWebCatalogChanged("panels", data as unknown as WebCatalogChangedEvent);
+    } else if (ev.type === "webserver/assets-changed") {
+      actions.handleWebCatalogChanged("assets", data as unknown as WebCatalogChangedEvent);
+    } else if (ev.type === "ui/keymap-changed") {
+      setKeymapRevision((n) => n + 1);
+      setLastKeymapChange(data);
+    } else if (ev.type === "session/changed") {
+      const changedSid =
+        typeof data.session_id === "string"
+          ? data.session_id
+          : typeof data.id === "string"
+            ? data.id
+            : undefined;
+      if (changedSid) {
+        if (changedSid === activeSession()?.session_id && typeof data.name === "string") {
+          setActiveSession((cur) => (cur ? { ...cur, name: data.name as string } : cur));
+        }
+        void actions.refreshSessions();
+      }
+    } else if (ev.type === "session/named") {
+      const targetSid =
+        typeof ev.session_id === "string"
+          ? ev.session_id
+          : typeof data.session_id === "string"
+            ? data.session_id
+            : activeSession()?.session_id;
+      const nextName = typeof data.name === "string" ? data.name : undefined;
+      if (targetSid && nextName !== undefined) {
+        if (targetSid === activeSession()?.session_id) {
+          setActiveSession((cur) => (cur ? { ...cur, name: nextName } : cur));
+        }
+        setSessions((prev) =>
+          prev.map((item) => (item.session_id === targetSid ? { ...item, name: nextName } : item)),
+        );
+        actions.broadcastSessionSync("session-renamed", targetSid, { name: nextName });
+      }
+      void actions.refreshSessions();
+    } else if (
+      ev.type === "session/new" ||
+      ev.type === "session/deleted" ||
+      ev.type === "session/closed"
+    ) {
+      if (!runtime.switchingSession) {
+        void actions.refreshSessions();
+      }
+    }
+  }
+
+  function applyLiveEvent(ev: AgentEventEnvelope): void {
+    applySideEffects(ev);
+    const res = applyTimelineEventImmutable(timeline(), ev);
+    setTimeline(res.next);
+    const sid = activeSession()?.session_id;
+    if (sid && (ev.type === "item/started" || ev.type === "item/completed")) {
+      actions.extractPreviewFromTimeline(sid, res.next);
+    }
+    if (res.offsetMismatch && sid) {
+      triggerRecoverySubscribe(sid, runtime.sessionTransitionGen);
+    } else if (!res.offsetMismatch && !runtime.hydratingBaseline) {
+      runtime.recoveryRetryCount = 0;
+    }
+  }
+
+  async function subscribeToSession(
+    sessionId: string,
+    epoch?: string,
+    resetCursor = false,
+    transGen = runtime.sessionTransitionGen,
+  ): Promise<void> {
+    const myGen = ++runtime.subscribeGeneration;
+    runtime.hydratingSnapshot = false;
+    const canResume =
+      !resetCursor && epoch && runtime.subscribedEpoch === epoch && runtime.lastSeq !== null;
+    if (resetCursor) {
+      setSyncState("syncing");
+    }
+    const isCurrent = () =>
+      myGen === runtime.subscribeGeneration &&
+      transGen === runtime.sessionTransitionGen &&
+      activeSession()?.session_id === sessionId;
+
+    let res: { mode?: string; session_epoch?: string; seq?: number } | undefined;
+    try {
+      res = await rpc.call<{ mode?: string; session_epoch?: string; seq?: number }>(
+        "events.subscribe",
+        {
+          session_id: sessionId,
+          ...(canResume ? { session_epoch: epoch, last_seq: runtime.lastSeq } : { last_seq: 0 }),
+          include: ["*"],
+        },
+      );
+    } catch {
+      if (isCurrent()) {
+        runtime.hydratingBaseline = false;
+        runtime.hydratingSnapshot = false;
+        setSyncState("error");
+      }
+      return;
+    }
+    if (!isCurrent()) return;
+    if (res?.mode === "live") {
+      if (typeof res.session_epoch === "string" && res.session_epoch) {
+        runtime.subscribedEpoch = res.session_epoch;
+        setActiveSession((cur) =>
+          cur && cur.session_id === sessionId ? { ...cur, session_epoch: res.session_epoch! } : cur,
+        );
+        if (res.session_epoch !== epoch) {
+          if (panelsSupported()) {
+            void actions.refreshSessionPanels(sessionId, res.session_epoch);
+          }
+          if (serverMethods().includes("services.list")) {
+            void actions.refreshServiceCatalog({
+              scope: "session",
+              sessionId,
+              sessionEpoch: res.session_epoch,
+            });
+          }
+        }
+      }
+      const snapSeq = typeof res.seq === "number" ? (res.seq > 0 ? res.seq - 1 : 0) : runtime.lastSeq;
+      if (resetCursor || timeline().length === 0) {
+        runtime.hydratingBaseline = true;
+        runtime.baselineCutSeq = snapSeq ?? 0;
+        runtime.bufferedEvents = [];
+        try {
+          const items = await fetchAllCurrentBranchItems(
+            sessionId,
+            myGen,
+            transGen,
+            runtime.subscribedEpoch ?? undefined,
+          );
+          if (items === null) {
+            if (isCurrent()) {
+              runtime.hydratingBaseline = false;
+              setSyncState("error");
+            } else if (myGen === runtime.subscribeGeneration) {
+              runtime.hydratingBaseline = false;
+            }
+            return;
+          }
+          if (!isCurrent()) {
+            if (myGen === runtime.subscribeGeneration) runtime.hydratingBaseline = false;
+            return;
+          }
+          const nextEntries = buildTimelineFromSessionItems(items);
+          commitHydratedTimeline(
+            nextEntries,
+            snapSeq,
+            sessionId,
+            myGen,
+            transGen,
+            runtime.subscribedEpoch,
+          );
+        } catch {
+          if (isCurrent()) {
+            runtime.hydratingBaseline = false;
+            setSyncState("error");
+          }
+          return;
+        }
+      } else {
+        if (snapSeq !== null && runtime.lastSeq === null) {
+          runtime.lastSeq = snapSeq;
+        }
+        setSyncState("live");
+      }
+    }
+  }
+
+  function registerTimelineHandlers(): void {
+    rpc.onNotification<{ error: string }>("stream.failed", (params) => {
+      actions.pushToast(`Event stream failed: ${params?.error ?? "unknown"}`, "error");
+      const s = activeSession();
+      if (s) {
+        triggerRecoverySubscribe(s.session_id, runtime.sessionTransitionGen);
+      }
+    });
+
+    rpc.onNotification<{ count?: number; session_id?: string | null; session_epoch?: string | null }>(
+      "dropped",
+      (params) => {
+        const s = activeSession();
+        if (!s) return;
+        if (params?.session_id && params.session_id !== s.session_id) return;
+        if (
+          params?.session_epoch &&
+          runtime.subscribedEpoch &&
+          params.session_epoch !== runtime.subscribedEpoch
+        ) {
+          return;
+        }
+        triggerRecoverySubscribe(s.session_id, runtime.sessionTransitionGen);
+      },
+    );
+
+    rpc.onNotification<SnapshotNotification>("snapshot", (snap) => {
+      void handleSnapshot(snap);
+    });
+
+    rpc.onNotification<AgentEventEnvelope>("event", (ev) => {
+      const active = activeSession();
+      if (!active) return;
+      if (ev.session_id && ev.session_id !== active.session_id) return;
+      if (ev.session_epoch && runtime.subscribedEpoch && ev.session_epoch !== runtime.subscribedEpoch) {
+        return;
+      }
+
+      if (runtime.hydratingBaseline) {
+        if (ev.seq >= runtime.baselineCutSeq + 1) {
+          runtime.bufferedEvents.push(ev);
+        }
+        return;
+      }
+
+      if (runtime.lastSeq !== null && ev.seq <= runtime.lastSeq) return;
+      runtime.lastSeq = ev.seq;
+      applyLiveEvent(ev);
+    });
+  }
+
+  return {
+    handleSnapshot,
+    triggerRecoverySubscribe,
+    applyLiveEvent,
+    subscribeToSession,
+    registerTimelineHandlers,
+  };
+}
