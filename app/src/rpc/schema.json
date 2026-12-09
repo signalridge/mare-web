@@ -9358,42 +9358,6 @@
         "type": "object"
       }
     },
-    "spill.list_backends": {
-      "description": "Registered spill storage backends, with which one is currently selected.",
-      "params": {
-        "additionalProperties": false,
-        "properties": {},
-        "type": "object"
-      },
-      "result": {
-        "additionalProperties": false,
-        "properties": {
-          "data": {
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "selected": {
-                  "type": "boolean"
-                }
-              },
-              "required": [
-                "name",
-                "selected"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "data"
-        ],
-        "type": "object"
-      }
-    },
     "spill.read": {
       "description": "Read a UTF-8 text page (default) or base64 byte page (`encoding = \"base64\"`) from a session-owned spill object.",
       "params": {
@@ -9452,9 +9416,6 @@
       "params": {
         "additionalProperties": false,
         "properties": {
-          "backend": {
-            "type": "string"
-          },
           "content": {
             "type": "string"
           },
@@ -16472,6 +16433,13 @@
             "null"
           ],
           "default": null
+        },
+        "id": {
+          "description": "Optional stable notification identifier for in-place replacement.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -22584,7 +22552,7 @@
     },
     "options.reload_failed": {
       "number": -32000,
-      "meaning": "the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true | string[], plugins: string[], rolled_back?: string[], unconfirmed?: string[] } (committed is true for pure-plugin batches or the sorted committed key list for mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive option values are never included)"
+      "meaning": "the option batch committed configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true, plugins: string[] } (plugins lists failed-reload plugins; sensitive option values are never included)"
     }
   },
   "events": {
@@ -23753,7 +23721,7 @@
       "example": {
         "phase": "before",
         "stage": "prune",
-        "tokens": 100.0
+        "tokens": 100
       }
     },
     "compact/started": {
@@ -24127,50 +24095,6 @@
       },
       "example": null
     },
-    "fs/edit-intent": {
-      "name": "fs/edit-intent",
-      "mode": "policy",
-      "scope": "session",
-      "delivery": "required",
-      "ignorable": false,
-      "retain": false,
-      "on_error": "continue",
-      "public": false,
-      "doc": "Policy gate evaluated before editing an existing workspace file.",
-      "data_schema": {
-        "type": "object"
-      },
-      "example": null
-    },
-    "fs/observed": {
-      "name": "fs/observed",
-      "mode": "emit",
-      "scope": "session",
-      "delivery": "required",
-      "ignorable": false,
-      "retain": false,
-      "on_error": "continue",
-      "public": false,
-      "doc": "A file path was observed (read or stat recorded).",
-      "data_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "observation": {
-            "additionalProperties": true,
-            "type": "object"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "observation"
-        ],
-        "type": "object"
-      },
-      "example": null
-    },
     "fs/watch-event": {
       "name": "fs/watch-event",
       "mode": "emit",
@@ -24205,21 +24129,6 @@
           "watch_id",
           "changed_paths"
         ],
-        "type": "object"
-      },
-      "example": null
-    },
-    "fs/write-intent": {
-      "name": "fs/write-intent",
-      "mode": "policy",
-      "scope": "session",
-      "delivery": "required",
-      "ignorable": false,
-      "retain": false,
-      "on_error": "continue",
-      "public": false,
-      "doc": "Policy gate evaluated before writing a workspace file.",
-      "data_schema": {
         "type": "object"
       },
       "example": null
@@ -26154,34 +26063,6 @@
             "type": "boolean"
           }
         },
-        "type": "object"
-      },
-      "example": null
-    },
-    "llm/crash-limit": {
-      "name": "llm/crash-limit",
-      "mode": "emit",
-      "scope": "session",
-      "delivery": "required",
-      "ignorable": false,
-      "retain": false,
-      "on_error": "continue",
-      "public": false,
-      "doc": "A repeated crash fingerprint reached the safety threshold and was released.",
-      "data_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "crashes": {
-            "type": "integer"
-          },
-          "fingerprint": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "crashes",
-          "fingerprint"
-        ],
         "type": "object"
       },
       "example": null
@@ -28519,34 +28400,6 @@
       },
       "example": null
     },
-    "spill/backends-changed": {
-      "name": "spill/backends-changed",
-      "mode": "emit",
-      "scope": "session",
-      "delivery": "required",
-      "ignorable": false,
-      "retain": true,
-      "on_error": "continue",
-      "public": false,
-      "doc": "Registered spill storage backends changed.",
-      "data_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "kind"
-        ],
-        "type": "object"
-      },
-      "example": null
-    },
     "status/changed": {
       "name": "status/changed",
       "mode": "emit",
@@ -30075,6 +29928,30 @@
       },
       "example": null
     },
+    "tools/changed": {
+      "name": "tools/changed",
+      "mode": "emit",
+      "scope": "session",
+      "delivery": "required",
+      "ignorable": false,
+      "retain": true,
+      "on_error": "continue",
+      "public": false,
+      "doc": "Base tool definitions were registered, replaced, or removed.",
+      "data_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "example": null
+    },
     "tools/executors-changed": {
       "name": "tools/executors-changed",
       "mode": "emit",
@@ -31072,16 +30949,16 @@
         "type": "object"
       },
       "example": {
-        "cache_read": 0.0,
-        "cache_write": 0.0,
+        "cache_read": 0,
+        "cache_write": 0,
         "cost": 0.01,
-        "input": 1.0,
-        "last_cache_read": 0.0,
-        "last_context": 10.0,
-        "output": 2.0,
-        "requests": 1.0,
-        "side_requests": 0.0,
-        "subscription_requests": 0.0
+        "input": 1,
+        "last_cache_read": 0,
+        "last_context": 10,
+        "output": 2,
+        "requests": 1,
+        "side_requests": 0,
+        "subscription_requests": 0
       }
     },
     "web/providers-changed": {

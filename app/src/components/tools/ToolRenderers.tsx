@@ -1,6 +1,6 @@
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
-import { For, Show, type JSX } from "solid-js";
+import { createMemo, For, Show, type JSX } from "solid-js";
 import { countDiffLines, formatWorkspaceRelativePath, getDiffLineTexts } from "../../lib/utils";
 import type { ToolCallView } from "../../state/timeline";
 import { DiffView, type DiffViewProps } from "../DiffView";
@@ -103,210 +103,258 @@ function getTodoViewModel(tool: ToolCallView) {
 }
 
 export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const vm = getTodoViewModel(props.tool);
-  if (!vm) return null;
-
-  const { items, explanation } = vm;
-  const doneCount = items.filter((i) => i.status === "completed").length;
-  const pct = items.length > 0 ? Math.round((doneCount / items.length) * 100) : 0;
+  const vm = createMemo(() => {
+    const base = getTodoViewModel(props.tool);
+    if (!base) return null;
+    const doneCount = base.items.filter((i) => i.status === "completed").length;
+    const pct = base.items.length > 0 ? Math.round((doneCount / base.items.length) * 100) : 0;
+    return { ...base, doneCount, pct };
+  });
 
   return (
-    <div class="rich-tool-panel" data-rich-tool="todo">
-      <div class="rich-tool-header">
-        <span class="font-medium text-foreground tabular-nums">
-          Tasks · {doneCount}/{items.length} completed ({pct}%)
-        </span>
-        <div class="todo-progress-track" aria-hidden="true">
-          <div class="todo-progress-fill" style={{ transform: `scaleX(${pct / 100})` }} />
+    <Show when={vm()}>
+      {(m) => (
+        <div class="rich-tool-panel" data-rich-tool="todo">
+          <div class="rich-tool-header">
+            <span class="font-medium text-foreground tabular-nums">
+              Tasks · {m().doneCount}/{m().items.length} completed ({m().pct}%)
+            </span>
+            <div class="todo-progress-track" aria-hidden="true">
+              <div class="todo-progress-fill" style={{ transform: `scaleX(${m().pct / 100})` }} />
+            </div>
+          </div>
+          <Show when={m().explanation}>
+            {(explanation) => <p class="text-[13px] text-muted-foreground m-0"><BidiText text={explanation()} /></p>}
+          </Show>
+          <Show
+            when={m().items.length > 0}
+            fallback={<div class="text-[13px] text-dim-foreground">Checklist cleared.</div>}
+          >
+            <ul class="rich-list m-0 p-0 list-none">
+              <For each={m().items}>
+                {(item) => {
+                  const glyph = item.status === "completed" ? "✓" : item.status === "in_progress" ? "◔" : "○";
+                  const toneClass =
+                    item.status === "completed"
+                      ? "text-success"
+                      : item.status === "in_progress"
+                        ? "text-warning"
+                        : "text-dim-foreground";
+                  return (
+                    <li class="rich-list-row">
+                      <span class={`font-mono font-semibold w-4 shrink-0 ${toneClass}`} aria-hidden="true">{glyph}</span>
+                      <span
+                        class={
+                          item.status === "completed"
+                            ? "line-through text-muted-foreground flex-1 min-w-0 break-words"
+                            : "text-foreground flex-1 min-w-0 break-words"
+                        }
+                        style={{ "overflow-wrap": "anywhere" }}
+                      >
+                        <BidiText text={item.label} />
+                      </span>
+                      <span class="tool-meta-inline shrink-0">{item.status.replace("_", " ")}</span>
+                    </li>
+                  );
+                }}
+              </For>
+            </ul>
+          </Show>
         </div>
-      </div>
-      <Show when={explanation}>
-        <p class="text-[13px] text-muted-foreground m-0"><BidiText text={explanation!} /></p>
-      </Show>
-      <Show
-        when={items.length > 0}
-        fallback={<div class="text-[13px] text-dim-foreground">Checklist cleared.</div>}
-      >
-        <ul class="rich-list m-0 p-0 list-none">
-          <For each={items}>
-            {(item) => {
-              const glyph = item.status === "completed" ? "✓" : item.status === "in_progress" ? "◔" : "○";
-              const toneClass =
-                item.status === "completed"
-                  ? "text-success"
-                  : item.status === "in_progress"
-                    ? "text-warning"
-                    : "text-dim-foreground";
-              return (
-                <li class="rich-list-row">
-                  <span class={`font-mono font-semibold w-4 shrink-0 ${toneClass}`} aria-hidden="true">{glyph}</span>
-                  <span
-                    class={
-                      item.status === "completed"
-                        ? "line-through text-muted-foreground flex-1 min-w-0 break-words"
-                        : "text-foreground flex-1 min-w-0 break-words"
-                    }
-                    style={{ "overflow-wrap": "anywhere" }}
-                  >
-                    <BidiText text={item.label} />
-                  </span>
-                  <span class="tool-meta-inline shrink-0">{item.status.replace("_", " ")}</span>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
-      </Show>
-    </div>
+      )}
+    </Show>
   );
 }
 
 export function PlanToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const details = asRecord(parseToolPayload(props.tool));
-  const planText =
-    typeof props.tool.arguments?.plan === "string"
-      ? props.tool.arguments.plan
-      : typeof details?.plan === "string"
-        ? details.plan
-        : undefined;
-  const output = rawOutputText(props.tool);
-  if (!planText && !output) return null;
+  const vm = createMemo(() => {
+    const details = asRecord(parseToolPayload(props.tool));
+    const planText =
+      typeof props.tool.arguments?.plan === "string"
+        ? props.tool.arguments.plan
+        : typeof details?.plan === "string"
+          ? details.plan
+          : undefined;
+    const output = rawOutputText(props.tool);
+    if (!planText && !output) return null;
+    return { planText, output };
+  });
 
   return (
-    <div class="rich-tool-panel" data-rich-tool="plan">
-      <div class="rich-tool-header">
-        <span class="font-medium text-foreground">Implementation plan</span>
-        <span class={`tool-meta-inline ${props.tool.isError ? "text-destructive" : "text-success"}`}>
-          {props.tool.isError ? "Needs revision" : props.tool.status}
-        </span>
-      </div>
-      <Show when={planText}>
-        <div class="rich-markdown-box">
-          <Markdown text={planText!} />
+    <Show when={vm()}>
+      {(m) => (
+        <div class="rich-tool-panel" data-rich-tool="plan">
+          <div class="rich-tool-header">
+            <span class="font-medium text-foreground">Implementation plan</span>
+            <span class={`tool-meta-inline ${props.tool.isError ? "text-destructive" : "text-success"}`}>
+              {props.tool.isError ? "Needs revision" : props.tool.status}
+            </span>
+          </div>
+          <Show when={m().planText}>
+            {(planText) => (
+              <div class="rich-markdown-box">
+                <Markdown text={planText()} />
+              </div>
+            )}
+          </Show>
+          <Show when={m().output && m().output !== m().planText}>
+            <pre class="tool-pre"><BidiText text={m().output} /></pre>
+          </Show>
         </div>
-      </Show>
-      <Show when={output && output !== planText}>
-        <pre class="tool-pre"><BidiText text={output} /></pre>
-      </Show>
-    </div>
+      )}
+    </Show>
   );
 }
 
 export function GoalToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const payload = asRecord(parseToolPayload(props.tool));
-  const goal = asRecord(payload?.goal) ?? (typeof payload?.objective === "string" ? payload : null);
-  const objective =
-    (typeof goal?.objective === "string" ? goal.objective : undefined) ??
-    (typeof props.tool.arguments?.objective === "string" ? props.tool.arguments.objective : undefined);
-  if (!objective && !payload) return null;
+  const vm = createMemo(() => {
+    const payload = asRecord(parseToolPayload(props.tool));
+    const goal = asRecord(payload?.goal) ?? (typeof payload?.objective === "string" ? payload : null);
+    const objective =
+      (typeof goal?.objective === "string" ? goal.objective : undefined) ??
+      (typeof props.tool.arguments?.objective === "string" ? props.tool.arguments.objective : undefined);
+    if (!objective && !payload) return null;
 
-  const status = typeof goal?.status === "string" ? goal.status : String(props.tool.arguments?.status ?? "active");
-  const usedTokens = typeof goal?.tokens_used === "number" ? goal.tokens_used : undefined;
-  const budgetTokens =
-    typeof goal?.token_budget === "number"
-      ? goal.token_budget
-      : typeof props.tool.arguments?.token_budget === "number"
-        ? props.tool.arguments.token_budget
-        : undefined;
-  const rounds = typeof goal?.rounds === "number" ? goal.rounds : undefined;
-  const maxRounds = typeof goal?.max_rounds === "number" ? goal.max_rounds : undefined;
-  const timeSec = typeof goal?.time_used_seconds === "number" ? goal.time_used_seconds : undefined;
-  const blocker = asRecord(goal?.blocker);
+    const status = typeof goal?.status === "string" ? goal.status : String(props.tool.arguments?.status ?? "active");
+    const usedTokens = typeof goal?.tokens_used === "number" ? goal.tokens_used : undefined;
+    const budgetTokens =
+      typeof goal?.token_budget === "number"
+        ? goal.token_budget
+        : typeof props.tool.arguments?.token_budget === "number"
+          ? props.tool.arguments.token_budget
+          : undefined;
+    const rounds = typeof goal?.rounds === "number" ? goal.rounds : undefined;
+    const maxRounds = typeof goal?.max_rounds === "number" ? goal.max_rounds : undefined;
+    const timeSec = typeof goal?.time_used_seconds === "number" ? goal.time_used_seconds : undefined;
+    const blocker = asRecord(goal?.blocker);
+    const blockerMessage = blocker && typeof blocker.message === "string" ? blocker.message : undefined;
+    return {
+      objective,
+      status,
+      usedTokens,
+      budgetTokens,
+      rounds,
+      maxRounds,
+      timeSec,
+      blockerMessage,
+    };
+  });
 
   return (
-    <div class="rich-tool-panel" data-rich-tool="goal">
-      <div class="rich-tool-header">
-        <span class="font-medium text-foreground"><BidiLabel text={objective || "Active goal"} /></span>
-        <span class="tool-meta-inline"><BidiLabel text={status} /></span>
-      </div>
-      <div class="flex flex-wrap gap-3 text-[13px] text-muted-foreground tabular-nums">
-        <Show when={usedTokens !== undefined || budgetTokens !== undefined}>
-          <span>
-            Tokens: {usedTokens ?? 0}
-            {budgetTokens !== undefined ? ` / ${budgetTokens}` : ""}
-          </span>
-        </Show>
-        <Show when={rounds !== undefined || maxRounds !== undefined}>
-          <span>
-            Rounds: {rounds ?? 0}
-            {maxRounds !== undefined ? ` / ${maxRounds}` : ""}
-          </span>
-        </Show>
-        <Show when={timeSec !== undefined}>
-          <span>Elapsed: {timeSec!.toFixed(1)}s</span>
-        </Show>
-      </div>
-      <Show when={blocker && typeof blocker.message === "string"}>
-        <div class="text-[13px] text-warning">Blocker: <BidiText text={String(blocker!.message)} /></div>
-      </Show>
-    </div>
+    <Show when={vm()}>
+      {(m) => (
+        <div class="rich-tool-panel" data-rich-tool="goal">
+          <div class="rich-tool-header">
+            <span class="font-medium text-foreground"><BidiLabel text={m().objective || "Active goal"} /></span>
+            <span class="tool-meta-inline"><BidiLabel text={m().status} /></span>
+          </div>
+          <div class="flex flex-wrap gap-3 text-[13px] text-muted-foreground tabular-nums">
+            <Show when={m().usedTokens !== undefined || m().budgetTokens !== undefined}>
+              <span>
+                Tokens: {m().usedTokens ?? 0}
+                {m().budgetTokens !== undefined ? ` / ${m().budgetTokens}` : ""}
+              </span>
+            </Show>
+            <Show when={m().rounds !== undefined || m().maxRounds !== undefined}>
+              <span>
+                Rounds: {m().rounds ?? 0}
+                {m().maxRounds !== undefined ? ` / ${m().maxRounds}` : ""}
+              </span>
+            </Show>
+            <Show when={m().timeSec !== undefined}>
+              <span>Elapsed: {m().timeSec!.toFixed(1)}s</span>
+            </Show>
+          </div>
+          <Show when={m().blockerMessage}>
+            {(msg) => <div class="text-[13px] text-warning">Blocker: <BidiText text={msg()} /></div>}
+          </Show>
+        </div>
+      )}
+    </Show>
   );
 }
 
 export function AskUserQuestionView(props: { tool: ToolCallView }): JSX.Element | null {
-  const qs = Array.isArray(props.tool.arguments?.questions) ? props.tool.arguments.questions : [];
-  const payload = asRecord(parseToolPayload(props.tool));
-  const answers = asRecord(payload?.answers) ?? asRecord(payload);
-  if (qs.length === 0 && !rawOutputText(props.tool)) return null;
+  const vm = createMemo(() => {
+    const qs = Array.isArray(props.tool.arguments?.questions) ? props.tool.arguments.questions : [];
+    const payload = asRecord(parseToolPayload(props.tool));
+    const answers = asRecord(payload?.answers) ?? asRecord(payload);
+    const rawOut = rawOutputText(props.tool);
+    if (qs.length === 0 && !rawOut) return null;
+    const items = qs.map((q) => asRecord(q)).filter((q): q is Record<string, unknown> => Boolean(q));
+    return { items, answers, rawOut };
+  });
 
   return (
-    <div class="rich-tool-panel" data-rich-tool="ask-user-question">
-      <For each={qs.map((q) => asRecord(q)).filter((q): q is Record<string, unknown> => Boolean(q))}>
-        {(q, idx) => {
-          const key = typeof q.id === "string" ? q.id : String(idx());
-          const rawAns = answers?.[key];
-          const formatted =
-            rawAns === undefined || rawAns === null
-              ? undefined
-              : typeof rawAns === "string"
-                ? rawAns
-                : JSON.stringify(rawAns);
-          return (
-            <div class="rich-qa-row">
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-medium text-foreground"><BidiText text={String(q.question ?? "")} /></span>
-                <Show when={typeof q.header === "string"}>
-                  <span class="tool-meta-inline"><BidiLabel text={String(q.header)} /></span>
-                </Show>
-              </div>
-              <Show when={formatted}>
-                <div class="text-[13px] text-foreground font-medium">Answer: <BidiText text={formatted!} /></div>
-              </Show>
-            </div>
-          );
-        }}
-      </For>
-      <Show when={rawOutputText(props.tool) && !answers}>
-        <pre class="tool-pre"><BidiText text={rawOutputText(props.tool)} /></pre>
-      </Show>
-    </div>
+    <Show when={vm()}>
+      {(m) => (
+        <div class="rich-tool-panel" data-rich-tool="ask-user-question">
+          <For each={m().items}>
+            {(q, idx) => {
+              const key = typeof q.id === "string" ? q.id : String(idx());
+              const rawAns = m().answers?.[key];
+              const formatted =
+                rawAns === undefined || rawAns === null
+                  ? undefined
+                  : typeof rawAns === "string"
+                    ? rawAns
+                    : JSON.stringify(rawAns);
+              return (
+                <div class="rich-qa-row">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-medium text-foreground"><BidiText text={String(q.question ?? "")} /></span>
+                    <Show when={typeof q.header === "string"}>
+                      <span class="tool-meta-inline"><BidiLabel text={String(q.header)} /></span>
+                    </Show>
+                  </div>
+                  <Show when={formatted}>
+                    <div class="text-[13px] text-foreground font-medium">Answer: <BidiText text={formatted!} /></div>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+          <Show when={m().rawOut && !m().answers}>
+            <pre class="tool-pre"><BidiText text={m().rawOut} /></pre>
+          </Show>
+        </div>
+      )}
+    </Show>
   );
 }
 
 export function MermaidToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const source = typeof props.tool.arguments?.source === "string" ? props.tool.arguments.source : "";
-  const hasImgs = Boolean(props.tool.images && props.tool.images.length > 0);
-  if (!source && !hasImgs) return null;
+  const vm = createMemo(() => {
+    const source = typeof props.tool.arguments?.source === "string" ? props.tool.arguments.source : "";
+    const images = props.tool.images ?? [];
+    const hasImgs = images.length > 0;
+    if (!source && !hasImgs) return null;
+    return { source, images, hasImgs };
+  });
 
   return (
-    <div class="rich-tool-panel" data-rich-tool="mermaid">
-      <Show when={hasImgs}>
-        <For each={props.tool.images}>
-          {(img) => (
-            <Show when={img.data}>
-              <img
-                src={`data:${img.mime};base64,${img.data}`}
-                alt={img.path ? stripBidiControls(img.path) : "Mermaid artifact"}
-                class="max-w-full rounded-sm border border-border"
-              />
-            </Show>
-          )}
-        </For>
-      </Show>
-      <Show when={source}>
-        <MermaidDiagram source={source} streaming={props.tool.status === "running"} />
-      </Show>
-    </div>
+    <Show when={vm()}>
+      {(m) => (
+        <div class="rich-tool-panel" data-rich-tool="mermaid">
+          <Show when={m().hasImgs}>
+            <For each={m().images}>
+              {(img) => (
+                <Show when={img.data}>
+                  <img
+                    src={`data:${img.mime};base64,${img.data}`}
+                    alt={img.path ? stripBidiControls(img.path) : "Mermaid artifact"}
+                    class="max-w-full rounded-sm border border-border"
+                  />
+                </Show>
+              )}
+            </For>
+          </Show>
+          <Show when={m().source}>
+            {(source) => <MermaidDiagram source={source()} streaming={props.tool.status === "running"} />}
+          </Show>
+        </div>
+      )}
+    </Show>
   );
 }
 
@@ -348,204 +396,266 @@ function getTerminalViewModel(tool: ToolCallView) {
 }
 
 export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const vm = getTerminalViewModel(props.tool);
-
-  if (vm.kind === "list") {
-    const { rows } = vm;
-    return (
-      <div class="rich-tool-panel" data-rich-tool="terminal-list">
-        <div class="rich-tool-header">
-          <span class="font-medium text-foreground tabular-nums">
-            {rows.length} active item{rows.length === 1 ? "" : "s"}
-          </span>
-        </div>
-        <Show
-          when={rows.length > 0}
-          fallback={<div class="text-[13px] text-dim-foreground">No active terminals or jobs.</div>}
-        >
-          <ul class="rich-list m-0 p-0 list-none">
-            <For each={rows}>
-              {(r) => (
-                <li class="rich-list-row">
-                  <code class="font-mono text-[13px] text-foreground font-medium">
-                    {String(r.name ?? r.session_id ?? r.job_id ?? "session")}
-                  </code>
-                  <span class="text-[13px] text-muted-foreground truncate flex-1">
-                    <BidiLabel text={String(r.cwd ?? r.command ?? "")} />
-                  </span>
-                  <span class="tool-meta-inline">{String(r.status ?? r.state ?? "live")}</span>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-      </div>
-    );
-  }
-
-  const { cmd, cleaned, exitCode, sid, waitReason } = vm;
+  const vm = createMemo(() => getTerminalViewModel(props.tool));
 
   return (
-    <div class="rich-terminal-frame" data-rich-tool="terminal">
-      <div class="rich-terminal-bar">
-        <div class="flex items-center gap-2 min-w-0">
-          <Terminal size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
-          <span class="font-mono text-dim-foreground font-semibold" aria-hidden="true">$</span>
-          <span class="font-mono text-[13px] truncate">
-            <BidiLabel text={cmd || props.tool.name} />
-          </span>
-        </div>
-        <div class="flex items-center gap-2 shrink-0 tabular-nums">
-          <Show when={sid}>
-            <span class="tool-meta-inline">{sid!.slice(0, 10)}</span>
+    <Show
+      when={vm().kind === "list"}
+      fallback={(() => {
+        const single = createMemo(() => {
+          const cur = vm();
+          return cur.kind === "single" ? cur : null;
+        });
+        return (
+          <Show when={single()}>
+            {(s) => (
+              <div class="rich-terminal-frame" data-rich-tool="terminal">
+                <div class="rich-terminal-bar">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <Terminal size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+                    <span class="font-mono text-dim-foreground font-semibold" aria-hidden="true">$</span>
+                    <span class="font-mono text-[13px] truncate">
+                      <BidiLabel text={s().cmd || props.tool.name} />
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0 tabular-nums">
+                    <Show when={s().sid}>
+                      {(sid) => <span class="tool-meta-inline">{sid().slice(0, 10)}</span>}
+                    </Show>
+                    <Show when={s().waitReason}>
+                      {(waitReason) => <span class="tool-meta-inline">{waitReason()}</span>}
+                    </Show>
+                    <Show when={s().exitCode !== undefined}>
+                      <span class={`tool-meta-inline ${s().exitCode === 0 ? "text-success" : "text-destructive"}`}>
+                        exit {s().exitCode}
+                      </span>
+                    </Show>
+                  </div>
+                </div>
+                <Show when={s().cleaned}>
+                  {(cleaned) => <pre class="rich-terminal-out"><BidiText text={cleaned()} /></pre>}
+                </Show>
+              </div>
+            )}
           </Show>
-          <Show when={waitReason}>
-            <span class="tool-meta-inline">{waitReason}</span>
-          </Show>
-          <Show when={exitCode !== undefined}>
-            <span class={`tool-meta-inline ${exitCode === 0 ? "text-success" : "text-destructive"}`}>
-              exit {exitCode}
-            </span>
-          </Show>
-        </div>
-      </div>
-      <Show when={cleaned}>
-        <pre class="rich-terminal-out"><BidiText text={cleaned} /></pre>
-      </Show>
-    </div>
+        );
+      })()}
+    >
+      {(() => {
+        const rows = createMemo(() => {
+          const cur = vm();
+          return cur.kind === "list" ? cur.rows : [];
+        });
+        return (
+          <div class="rich-tool-panel" data-rich-tool="terminal-list">
+            <div class="rich-tool-header">
+              <span class="font-medium text-foreground tabular-nums">
+                {rows().length} active item{rows().length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <Show
+              when={rows().length > 0}
+              fallback={<div class="text-[13px] text-dim-foreground">No active terminals or jobs.</div>}
+            >
+              <ul class="rich-list m-0 p-0 list-none">
+                <For each={rows()}>
+                  {(r) => (
+                    <li class="rich-list-row">
+                      <code class="font-mono text-[13px] text-foreground font-medium">
+                        {String(r.name ?? r.session_id ?? r.job_id ?? "session")}
+                      </code>
+                      <span class="text-[13px] text-muted-foreground truncate flex-1">
+                        <BidiLabel text={String(r.cwd ?? r.command ?? "")} />
+                      </span>
+                      <span class="tool-meta-inline">{String(r.status ?? r.state ?? "live")}</span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+          </div>
+        );
+      })()}
+    </Show>
   );
 }
 
 export function CodemodeToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const input = typeof props.tool.arguments?.input === "string" ? props.tool.arguments.input : "";
-  const cellId =
-    typeof props.tool.arguments?.cell_id === "string"
-      ? props.tool.arguments.cell_id
-      : undefined;
-  const out = rawOutputText(props.tool);
-  if (!input && !cellId && !out) return null;
+  const vm = createMemo(() => {
+    const input = typeof props.tool.arguments?.input === "string" ? props.tool.arguments.input : "";
+    const cellId =
+      typeof props.tool.arguments?.cell_id === "string"
+        ? props.tool.arguments.cell_id
+        : undefined;
+    const out = rawOutputText(props.tool);
+    if (!input && !cellId && !out) return null;
+    return { input, cellId, out };
+  });
 
   return (
-    <div class="rich-tool-panel" data-rich-tool="codemode">
-      <Show when={cellId}>
-        <div class="rich-tool-header">
-          <span class="font-mono text-[13px] text-muted-foreground">cell {cellId}</span>
-          <span class="tool-meta-inline">{props.tool.status}</span>
+    <Show when={vm()}>
+      {(m) => (
+        <div class="rich-tool-panel" data-rich-tool="codemode">
+          <Show when={m().cellId}>
+            {(cellId) => (
+              <div class="rich-tool-header">
+                <span class="font-mono text-[13px] text-muted-foreground">cell {cellId()}</span>
+                <span class="tool-meta-inline">{props.tool.status}</span>
+              </div>
+            )}
+          </Show>
+          <Show when={m().input}>
+            {(input) => <CodeBlock code={input()} lang="lua" />}
+          </Show>
+          <Show when={m().out}>
+            {(out) => (
+              <div class="tool-section">
+                <div class="tool-section-label">Cell output</div>
+                <pre class="tool-pre"><BidiText text={out()} /></pre>
+              </div>
+            )}
+          </Show>
         </div>
-      </Show>
-      <Show when={input}>
-        <CodeBlock code={input} lang="lua" />
-      </Show>
-      <Show when={out}>
-        <div class="tool-section">
-          <div class="tool-section-label">Cell output</div>
-          <pre class="tool-pre"><BidiText text={out} /></pre>
-        </div>
-      </Show>
-    </div>
+      )}
+    </Show>
   );
 }
 
 export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const payload = asRecord(parseToolPayload(props.tool));
-  const agents = Array.isArray(payload?.agents) ? payload.agents : null;
-  if (agents) {
-    const list = agents.map((a) => asRecord(a)).filter((a): a is Record<string, unknown> => Boolean(a));
-    return (
-      <div class="rich-tool-panel" data-rich-tool="subagent-list">
-        <For each={list}>
-          {(a) => (
-            <div class="rich-list-row">
-              <code class="font-mono text-[13px] text-foreground font-medium">
-                {String(a.name ?? a.type ?? a.subagent_id ?? "agent")}
-              </code>
-              <span class="text-[13px] text-muted-foreground flex-1 truncate">
-                {String(a.model ?? "")}
-              </span>
-              <span class="tool-meta-inline">{String(a.status ?? "unknown")}</span>
-            </div>
-          )}
-        </For>
-      </div>
-    );
-  }
-
-  const role =
-    typeof props.tool.arguments?.type === "string"
-      ? props.tool.arguments.type
-      : typeof props.tool.arguments?.role === "string"
-        ? props.tool.arguments.role
-        : undefined;
-  const prompt = typeof props.tool.arguments?.prompt === "string" ? props.tool.arguments.prompt : undefined;
-  const text =
-    (typeof payload?.text === "string" ? payload.text : undefined) ?? rawOutputText(props.tool);
+  const vm = createMemo(() => {
+    const payload = asRecord(parseToolPayload(props.tool));
+    const agents = Array.isArray(payload?.agents) ? payload.agents : null;
+    if (agents) {
+      const list = agents.map((a) => asRecord(a)).filter((a): a is Record<string, unknown> => Boolean(a));
+      return { kind: "list" as const, list };
+    }
+    const role =
+      typeof props.tool.arguments?.type === "string"
+        ? props.tool.arguments.type
+        : typeof props.tool.arguments?.role === "string"
+          ? props.tool.arguments.role
+          : undefined;
+    const prompt = typeof props.tool.arguments?.prompt === "string" ? props.tool.arguments.prompt : undefined;
+    const text =
+      (typeof payload?.text === "string" ? payload.text : undefined) ?? rawOutputText(props.tool);
+    const subagentId =
+      typeof payload?.subagent_id === "string" ? payload.subagent_id.slice(0, 12) : undefined;
+    const status = String(payload?.status ?? props.tool.status);
+    return { kind: "single" as const, role, prompt, text, subagentId, status };
+  });
 
   return (
-    <div class="rich-tool-panel" data-rich-tool="subagent">
-      <div class="rich-tool-header">
-        <div class="flex items-center gap-2">
-          <Show when={role}>
-            <span class="tool-meta-inline text-foreground font-medium">{role}</span>
+    <Show
+      when={vm().kind === "list"}
+      fallback={(() => {
+        const single = createMemo(() => {
+          const cur = vm();
+          return cur.kind === "single" ? cur : null;
+        });
+        return (
+          <Show when={single()}>
+            {(s) => (
+              <div class="rich-tool-panel" data-rich-tool="subagent">
+                <div class="rich-tool-header">
+                  <div class="flex items-center gap-2">
+                    <Show when={s().role}>
+                      {(role) => <span class="tool-meta-inline text-foreground font-medium">{role()}</span>}
+                    </Show>
+                    <Show when={s().subagentId}>
+                      {(subagentId) => <span class="font-mono text-[13px] text-dim-foreground">{subagentId()}</span>}
+                    </Show>
+                  </div>
+                  <span class="tool-meta-inline">{s().status}</span>
+                </div>
+                <Show when={s().prompt}>
+                  {(prompt) => <div class="text-[13px] text-muted-foreground">Prompt: <BidiText text={prompt()} /></div>}
+                </Show>
+                <Show when={s().text}>
+                  {(text) => (
+                    <div class="rich-markdown-box">
+                      <Markdown text={text()} />
+                    </div>
+                  )}
+                </Show>
+              </div>
+            )}
           </Show>
-          <Show when={typeof payload?.subagent_id === "string"}>
-            <span class="font-mono text-[13px] text-dim-foreground">
-              {String(payload!.subagent_id).slice(0, 12)}
-            </span>
-          </Show>
-        </div>
-        <span class="tool-meta-inline">{String(payload?.status ?? props.tool.status)}</span>
-      </div>
-      <Show when={prompt}>
-        <div class="text-[13px] text-muted-foreground">Prompt: <BidiText text={prompt!} /></div>
-      </Show>
-      <Show when={text}>
-        <div class="rich-markdown-box">
-          <Markdown text={text} />
-        </div>
-      </Show>
-    </div>
+        );
+      })()}
+    >
+      {(() => {
+        const list = createMemo(() => {
+          const cur = vm();
+          return cur.kind === "list" ? cur.list : [];
+        });
+        return (
+          <div class="rich-tool-panel" data-rich-tool="subagent-list">
+            <For each={list()}>
+              {(a) => (
+                <div class="rich-list-row">
+                  <code class="font-mono text-[13px] text-foreground font-medium">
+                    {String(a.name ?? a.type ?? a.subagent_id ?? "agent")}
+                  </code>
+                  <span class="text-[13px] text-muted-foreground flex-1 truncate">
+                    {String(a.model ?? "")}
+                  </span>
+                  <span class="tool-meta-inline">{String(a.status ?? "unknown")}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        );
+      })()}
+    </Show>
   );
 }
 
 export function WebToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const payload = asRecord(parseToolPayload(props.tool));
-  const queries = Array.isArray(props.tool.arguments?.queries)
-    ? props.tool.arguments.queries.filter((q): q is string => typeof q === "string")
-    : [];
-  const targetUrl =
-    (typeof payload?.url === "string" ? payload.url : undefined) ??
-    (typeof props.tool.arguments?.url === "string" ? props.tool.arguments.url : undefined);
-  const results = Array.isArray(payload?.data)
-    ? payload.data.map((r) => asRecord(r)).filter((r): r is Record<string, unknown> => Boolean(r))
-    : [];
+  const vm = createMemo(() => {
+    const payload = asRecord(parseToolPayload(props.tool));
+    const queries = Array.isArray(props.tool.arguments?.queries)
+      ? props.tool.arguments.queries.filter((q): q is string => typeof q === "string")
+      : [];
+    const targetUrl =
+      (typeof payload?.url === "string" ? payload.url : undefined) ??
+      (typeof props.tool.arguments?.url === "string" ? props.tool.arguments.url : undefined);
+    const results = Array.isArray(payload?.data)
+      ? payload.data.map((r) => asRecord(r)).filter((r): r is Record<string, unknown> => Boolean(r))
+      : [];
+    const httpStatus = typeof payload?.status === "number" ? payload.status : undefined;
+    const rawOut = rawOutputText(props.tool);
+    return { queries, targetUrl, results, httpStatus, rawOut };
+  });
 
   return (
     <div class="rich-tool-panel" data-rich-tool="web">
-      <Show when={queries.length > 0}>
+      <Show when={vm().queries.length > 0}>
         <div class="flex flex-wrap gap-2">
-          <For each={queries}>{(q) => <span class="tool-meta-inline">“<BidiLabel text={q} />”</span>}</For>
+          <For each={vm().queries}>{(q) => <span class="tool-meta-inline">“<BidiLabel text={q} />”</span>}</For>
         </div>
       </Show>
-      <Show when={targetUrl}>
-        <div class="flex items-center justify-between gap-2">
-          <Show
-            when={isSafeHref(targetUrl)}
-            fallback={<span class="font-mono text-[13px] truncate"><BidiLabel text={targetUrl!} /></span>}
-          >
-            {(safe) => (
-              <a href={safe()} target="_blank" rel="noopener noreferrer" class="font-mono text-[13px] truncate">
-                <BidiLabel text={safe()} />
-              </a>
-            )}
-          </Show>
-          <Show when={typeof payload?.status === "number"}>
-            <span class="tool-meta-inline tabular-nums">HTTP {String(payload!.status)}</span>
-          </Show>
-        </div>
+      <Show when={vm().targetUrl}>
+        {(targetUrl) => (
+          <div class="flex items-center justify-between gap-2">
+            <Show
+              when={isSafeHref(targetUrl())}
+              fallback={<span class="font-mono text-[13px] truncate"><BidiLabel text={targetUrl()} /></span>}
+            >
+              {(safe) => (
+                <a href={safe()} target="_blank" rel="noopener noreferrer" class="font-mono text-[13px] truncate">
+                  <BidiLabel text={safe()} />
+                </a>
+              )}
+            </Show>
+            <Show when={vm().httpStatus !== undefined}>
+              <span class="tool-meta-inline tabular-nums">HTTP {String(vm().httpStatus)}</span>
+            </Show>
+          </div>
+        )}
       </Show>
-      <Show when={results.length > 0}>
+      <Show when={vm().results.length > 0}>
         <ul class="rich-list m-0 p-0 list-none">
-          <For each={results}>
+          <For each={vm().results}>
             {(item) => {
               const url = typeof item.url === "string" ? item.url : "";
               const safeUrl = isSafeHref(url);
@@ -570,53 +680,61 @@ export function WebToolView(props: { tool: ToolCallView }): JSX.Element | null {
           </For>
         </ul>
       </Show>
-      <Show when={results.length === 0 && rawOutputText(props.tool)}>
-        <pre class="tool-pre"><BidiText text={rawOutputText(props.tool)} /></pre>
+      <Show when={vm().results.length === 0 && vm().rawOut}>
+        <pre class="tool-pre"><BidiText text={vm().rawOut} /></pre>
       </Show>
     </div>
   );
 }
 
 export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const payload = asRecord(parseToolPayload(props.tool));
-  const hits = Array.isArray(payload?.hits)
-    ? payload.hits
-    : Array.isArray(payload?.results)
-      ? payload.results
-      : Array.isArray(payload?.events)
-        ? payload.events
-        : null;
-  const query =
-    typeof props.tool.arguments?.query === "string"
-      ? props.tool.arguments.query
-      : typeof props.tool.arguments?.title_query === "string"
-        ? props.tool.arguments.title_query
-        : undefined;
+  const vm = createMemo(() => {
+    const payload = asRecord(parseToolPayload(props.tool));
+    const hits = Array.isArray(payload?.hits)
+      ? payload.hits
+      : Array.isArray(payload?.results)
+        ? payload.results
+        : Array.isArray(payload?.events)
+          ? payload.events
+          : null;
+    const query =
+      typeof props.tool.arguments?.query === "string"
+        ? props.tool.arguments.query
+        : typeof props.tool.arguments?.title_query === "string"
+          ? props.tool.arguments.title_query
+          : undefined;
+    const rows = hits
+      ? hits.slice(0, 20).map((h) => asRecord(h)).filter((h): h is Record<string, unknown> => Boolean(h))
+      : [];
+    return { hits, query, rows, rawOut: rawOutputText(props.tool) };
+  });
 
   return (
     <div class="rich-tool-panel" data-rich-tool="session-search">
       <div class="rich-tool-header">
         <span class="font-medium text-foreground">
-          {query ? (
+          {vm().query ? (
             <>
-              Query: “<BidiLabel text={query} />”
+              Query: “<BidiLabel text={vm().query!} />”
             </>
           ) : (
             props.tool.name
           )}
         </span>
-        <Show when={hits}>
-          <span class="tool-meta-inline tabular-nums">
-            {hits!.length} {hits!.length === 1 ? "match" : "matches"}
-          </span>
+        <Show when={vm().hits}>
+          {(hits) => (
+            <span class="tool-meta-inline tabular-nums">
+              {hits().length} {hits().length === 1 ? "match" : "matches"}
+            </span>
+          )}
         </Show>
       </div>
       <Show
-        when={hits && hits.length > 0}
-        fallback={<pre class="tool-pre"><BidiText text={rawOutputText(props.tool) || "No matches returned"} /></pre>}
+        when={vm().hits && vm().hits!.length > 0}
+        fallback={<pre class="tool-pre"><BidiText text={vm().rawOut || "No matches returned"} /></pre>}
       >
         <ul class="rich-list m-0 p-0 list-none">
-          <For each={hits!.slice(0, 20).map((h) => asRecord(h)).filter((h): h is Record<string, unknown> => Boolean(h))}>
+          <For each={vm().rows}>
             {(h) => (
               <li class="rich-qa-row">
                 <div class="flex items-center justify-between gap-2 text-[13px] tabular-nums">
@@ -641,25 +759,35 @@ export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Elemen
 }
 
 export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const payload = asRecord(parseToolPayload(props.tool));
-  const worktrees = Array.isArray(payload?.worktrees) ? payload.worktrees : null;
+  const vm = createMemo(() => {
+    const payload = asRecord(parseToolPayload(props.tool));
+    const rawWorktrees = Array.isArray(payload?.worktrees) ? payload.worktrees : null;
+    const worktrees = rawWorktrees
+      ? rawWorktrees.map((w) => asRecord(w)).filter((w): w is Record<string, unknown> => Boolean(w))
+      : null;
+    const action = typeof props.tool.arguments?.action === "string" ? props.tool.arguments.action : undefined;
+    const branch = typeof props.tool.arguments?.branch === "string" ? props.tool.arguments.branch : undefined;
+    return { worktrees, action, branch, rawOut: rawOutputText(props.tool) };
+  });
 
   return (
     <div class="rich-tool-panel" data-rich-tool="worktree">
-      <Show when={typeof props.tool.arguments?.action === "string"}>
-        <div class="rich-tool-header">
-          <span class="font-medium text-foreground">Action: {String(props.tool.arguments!.action)}</span>
-          <Show when={typeof props.tool.arguments?.branch === "string"}>
-            <span class="tool-meta-inline font-mono">{String(props.tool.arguments!.branch)}</span>
-          </Show>
-        </div>
+      <Show when={vm().action}>
+        {(action) => (
+          <div class="rich-tool-header">
+            <span class="font-medium text-foreground">Action: {action()}</span>
+            <Show when={vm().branch}>
+              {(branch) => <span class="tool-meta-inline font-mono">{branch()}</span>}
+            </Show>
+          </div>
+        )}
       </Show>
       <Show
-        when={worktrees && worktrees.length > 0}
-        fallback={<pre class="tool-pre"><BidiText text={rawOutputText(props.tool)} /></pre>}
+        when={vm().worktrees && vm().worktrees!.length > 0}
+        fallback={<pre class="tool-pre"><BidiText text={vm().rawOut} /></pre>}
       >
         <ul class="rich-list m-0 p-0 list-none">
-          <For each={worktrees!.map((w) => asRecord(w)).filter((w): w is Record<string, unknown> => Boolean(w))}>
+          <For each={vm().worktrees ?? []}>
             {(w) => (
               <li class="rich-list-row">
                 <code class="font-mono text-[13px] text-foreground font-medium">
@@ -681,21 +809,27 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
 }
 
 export function PeersToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const payload = asRecord(parseToolPayload(props.tool));
-  const peers = Array.isArray(payload?.peers)
-    ? payload.peers
-    : Array.isArray(payload?.data)
-      ? payload.data
+  const vm = createMemo(() => {
+    const payload = asRecord(parseToolPayload(props.tool));
+    const rawPeers = Array.isArray(payload?.peers)
+      ? payload.peers
+      : Array.isArray(payload?.data)
+        ? payload.data
+        : null;
+    const peers = rawPeers
+      ? rawPeers.map((p) => asRecord(p)).filter((p): p is Record<string, unknown> => Boolean(p))
       : null;
+    return { peers, rawOut: rawOutputText(props.tool) };
+  });
 
   return (
     <div class="rich-tool-panel" data-rich-tool="peers">
       <Show
-        when={peers && peers.length > 0}
-        fallback={<pre class="tool-pre"><BidiText text={rawOutputText(props.tool) || "No active peers"} /></pre>}
+        when={vm().peers && vm().peers!.length > 0}
+        fallback={<pre class="tool-pre"><BidiText text={vm().rawOut || "No active peers"} /></pre>}
       >
         <ul class="rich-list m-0 p-0 list-none">
-          <For each={peers!.map((p) => asRecord(p)).filter((p): p is Record<string, unknown> => Boolean(p))}>
+          <For each={vm().peers ?? []}>
             {(p) => (
               <li class="rich-list-row">
                 <code class="font-mono text-[13px] text-foreground font-medium">
@@ -715,21 +849,27 @@ export function PeersToolView(props: { tool: ToolCallView }): JSX.Element | null
 }
 
 export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const payload = asRecord(parseToolPayload(props.tool));
-  const tasks = Array.isArray(payload?.data)
-    ? payload.data
-    : Array.isArray(payload?.tasks)
-      ? payload.tasks
+  const vm = createMemo(() => {
+    const payload = asRecord(parseToolPayload(props.tool));
+    const rawTasks = Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.tasks)
+        ? payload.tasks
+        : null;
+    const tasks = rawTasks
+      ? rawTasks.map((t) => asRecord(t)).filter((t): t is Record<string, unknown> => Boolean(t))
       : null;
-  const single =
-    asRecord(payload?.task) ??
-    (typeof payload?.title === "string" || typeof props.tool.arguments?.title === "string"
-      ? { ...props.tool.arguments, ...payload }
-      : null);
+    const single =
+      asRecord(payload?.task) ??
+      (typeof payload?.title === "string" || typeof props.tool.arguments?.title === "string"
+        ? { ...props.tool.arguments, ...payload }
+        : null);
+    return { tasks, single, rawOut: rawOutputText(props.tool) };
+  });
 
   return (
     <div class="rich-tool-panel" data-rich-tool="schedule">
-      <Show when={single}>
+      <Show when={vm().single}>
         {(t) => (
           <div class="rich-qa-row">
             <div class="flex items-center justify-between gap-2">
@@ -748,9 +888,9 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
           </div>
         )}
       </Show>
-      <Show when={tasks && tasks.length > 0}>
+      <Show when={vm().tasks && vm().tasks!.length > 0}>
         <ul class="rich-list m-0 p-0 list-none">
-          <For each={tasks!.map((t) => asRecord(t)).filter((t): t is Record<string, unknown> => Boolean(t))}>
+          <For each={vm().tasks ?? []}>
             {(t) => (
               <li class="rich-list-row">
                 <span class="font-medium text-foreground truncate flex-1">
@@ -762,8 +902,8 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
           </For>
         </ul>
       </Show>
-      <Show when={!single && (!tasks || tasks.length === 0) && rawOutputText(props.tool)}>
-        <pre class="tool-pre"><BidiText text={rawOutputText(props.tool)} /></pre>
+      <Show when={!vm().single && (!vm().tasks || vm().tasks!.length === 0) && vm().rawOut}>
+        <pre class="tool-pre"><BidiText text={vm().rawOut} /></pre>
       </Show>
     </div>
   );
@@ -818,86 +958,119 @@ export function FileToolView(props: {
   diff?: DiffViewProps | null;
   workspaceCwd?: string;
 }): JSX.Element | null {
-  const vm = getFileToolViewModel(props.tool, props.diff, props.workspaceCwd);
-  if (!vm) return null;
-  const { path, displayPath, lang, contentArg, rawOut, isWrite, isEdit, diffData } = vm;
-
-  const diffStats = diffData ? countDiffLines(diffData) : null;
-  const writeLineCount =
-    contentArg !== undefined
-      ? contentArg.replace(/\n$/, "").split("\n").filter((l, i, arr) => l !== "" || i < arr.length - 1 || arr.length > 1).length
-      : undefined;
-
-  const Icon = isEdit ? FileDiff : isWrite ? FilePlus2 : lang !== "text" ? FileCode2 : FileText;
+  const vm = createMemo(() => {
+    const base = getFileToolViewModel(props.tool, props.diff, props.workspaceCwd);
+    if (!base) return null;
+    const diffStats = base.diffData ? countDiffLines(base.diffData) : null;
+    const writeLineCount =
+      base.contentArg !== undefined
+        ? base.contentArg.replace(/\n$/, "").split("\n").filter((l, i, arr) => l !== "" || i < arr.length - 1 || arr.length > 1).length
+        : undefined;
+    return { ...base, diffStats, writeLineCount };
+  });
 
   return (
-    <div class="file-card" data-rich-tool={props.tool.name === "read" ? "read" : "file"}>
-      <div class="file-card-bar">
-        <div class="flex items-center gap-2 min-w-0">
-          <span class="file-path-chip" title={path ? stripBidiControls(path) : undefined}>
-            <Icon size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
-            <BidiLabel class="truncate" text={displayPath} />
-          </span>
-          <Show when={lang !== "text"}>
-            <span class="tool-meta-inline">{lang}</span>
+    <Show when={vm()}>
+      {(m) => (
+        <div class="file-card" data-rich-tool={props.tool.name === "read" ? "read" : "file"}>
+          <div class="file-card-bar">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="file-path-chip" title={m().path ? stripBidiControls(m().path!) : undefined}>
+                {m().isEdit ? (
+                  <FileDiff size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+                ) : m().isWrite ? (
+                  <FilePlus2 size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+                ) : m().lang !== "text" ? (
+                  <FileCode2 size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+                ) : (
+                  <FileText size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+                )}
+                <BidiLabel class="truncate" text={m().displayPath} />
+              </span>
+              <Show when={m().lang !== "text"}>
+                <span class="tool-meta-inline">{m().lang}</span>
+              </Show>
+            </div>
+            <div class="flex items-center gap-2 shrink-0 tabular-nums">
+              <Show when={m().isWrite && m().writeLineCount !== undefined && !m().diffStats}>
+                <span class="file-stat-add">+{m().writeLineCount}</span>
+              </Show>
+              <Show when={m().diffStats}>
+                {(st) => (
+                  <>
+                    <Show when={st().adds > 0}>
+                      <span class="file-stat-add">+{st().adds}</span>
+                    </Show>
+                    <Show when={st().dels > 0}>
+                      <span class="file-stat-del">-{st().dels}</span>
+                    </Show>
+                  </>
+                )}
+              </Show>
+            </div>
+          </div>
+
+          <Show when={m().isWrite && m().contentArg !== undefined}>
+            <CodeBlock code={m().contentArg!} lang={m().lang} />
           </Show>
-        </div>
-        <div class="flex items-center gap-2 shrink-0 tabular-nums">
-          <Show when={isWrite && writeLineCount !== undefined && !diffStats}>
-            <span class="file-stat-add">+{writeLineCount}</span>
+          <Show when={!m().isWrite && !m().isEdit && m().rawOut}>
+            <CodeBlock code={m().rawOut} lang={m().lang} />
           </Show>
-          <Show when={diffStats}>
-            {(st) => (
-              <>
-                <Show when={st().adds > 0}>
-                  <span class="file-stat-add">+{st().adds}</span>
-                </Show>
-                <Show when={st().dels > 0}>
-                  <span class="file-stat-del">-{st().dels}</span>
-                </Show>
-              </>
+          <Show when={m().diffData && !(m().isWrite && m().contentArg !== undefined) ? m().diffData : null}>
+            {(dd) => (
+              <DiffView
+                unified={dd().unified}
+                oldText={dd().oldText}
+                newText={dd().newText}
+                path={dd().path}
+                onFullDiffViewed={dd().onFullDiffViewed}
+                hideHeader
+              />
             )}
           </Show>
+          <Show when={m().rawOut && (m().isWrite || m().isEdit)}>
+            <div class="px-3 py-1.5 text-[13px] text-muted-foreground border-t border-border">
+              <BidiLabel text={m().rawOut} />
+            </div>
+          </Show>
         </div>
-      </div>
-
-      <Show when={isWrite && contentArg !== undefined}>
-        <CodeBlock code={contentArg!} lang={lang} />
-      </Show>
-      <Show when={!isWrite && !isEdit && rawOut}>
-        <CodeBlock code={rawOut} lang={lang} />
-      </Show>
-      <Show when={diffData && !(isWrite && contentArg !== undefined)}>
-        <DiffView {...diffData!} hideHeader />
-      </Show>
-      <Show when={rawOut && (isWrite || isEdit)}>
-        <div class="px-3 py-1.5 text-[13px] text-muted-foreground border-t border-border">
-          <BidiLabel text={rawOut} />
-        </div>
-      </Show>
-    </div>
+      )}
+    </Show>
   );
 }
 
 export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null {
-  const handle =
-    typeof props.tool.arguments?.handle === "string" ? props.tool.arguments.handle : undefined;
-  const out = rawOutputText(props.tool);
-  if (!handle && !out) return null;
+  const vm = createMemo(() => {
+    const handle =
+      typeof props.tool.arguments?.handle === "string" ? props.tool.arguments.handle : undefined;
+    const out = rawOutputText(props.tool);
+    if (!handle && !out) return null;
+    return {
+      handle,
+      out,
+      offset: props.tool.arguments?.offset,
+      limit: props.tool.arguments?.limit,
+    };
+  });
+
   return (
-    <div class="rich-tool-panel" data-rich-tool="tool-spill">
-      <div class="rich-tool-header">
-        <code class="font-mono text-[13px] text-foreground font-medium"><BidiLabel text={handle || "spill"} /></code>
-        <Show when={props.tool.arguments?.offset !== undefined}>
-          <span class="tool-meta-inline tabular-nums">
-            offset {String(props.tool.arguments!.offset)} · limit {String(props.tool.arguments!.limit ?? "")}
-          </span>
-        </Show>
-      </div>
-      <Show when={out}>
-        <pre class="tool-pre"><BidiText text={out} /></pre>
-      </Show>
-    </div>
+    <Show when={vm()}>
+      {(m) => (
+        <div class="rich-tool-panel" data-rich-tool="tool-spill">
+          <div class="rich-tool-header">
+            <code class="font-mono text-[13px] text-foreground font-medium"><BidiLabel text={m().handle || "spill"} /></code>
+            <Show when={m().offset !== undefined}>
+              <span class="tool-meta-inline tabular-nums">
+                offset {String(m().offset)} · limit {String(m().limit ?? "")}
+              </span>
+            </Show>
+          </div>
+          <Show when={m().out}>
+            {(out) => <pre class="tool-pre"><BidiText text={out()} /></pre>}
+          </Show>
+        </div>
+      )}
+    </Show>
   );
 }
 

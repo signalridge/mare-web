@@ -14,6 +14,7 @@
     "e2e/**/*.ts",
     "scripts/mare-harness.ts",
     "scripts/gen-rpc-types.ts",
-    "scripts/gen-web-build-manifest.ts"
+    "scripts/gen-web-build-manifest.ts",
+    "scripts/verify-panel-sdk-parity.ts"
   ]
 }

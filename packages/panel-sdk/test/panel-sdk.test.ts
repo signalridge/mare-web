@@ -39,12 +39,12 @@ function createContainer(): HTMLElement {
   return el;
 }
 
-function readFragmentParams(iframe: HTMLIFrameElement): { origin: string; compatNonce: string } {
+function readFragmentParams(iframe: HTMLIFrameElement): { origin: string; keys: string[] } {
   const hash = new URL(iframe.src, ORIGIN).hash.slice(1);
   const params = new URLSearchParams(hash);
   return {
     origin: params.get("mare_origin") ?? "",
-    compatNonce: params.get("mare_nonce") ?? "",
+    keys: [...params.keys()],
   };
 }
 
@@ -127,10 +127,9 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(bridge.iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(bridge.state).toBe("handshaking");
 
-    const { origin, compatNonce } = readFragmentParams(bridge.iframe);
+    const { origin, keys } = readFragmentParams(bridge.iframe);
     expect(origin).toBe(ORIGIN);
-    // Transition compat placeholder for pre-v2 mare-plugins bundles
-    expect(compatNonce.length).toBeGreaterThanOrEqual(32);
+    expect(keys).toEqual(["mare_origin"]);
 
     const fakeChildWin = createFakeChildWindow(bridge.iframe);
     let cleanupCount = 0;
@@ -1080,7 +1079,7 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(mounted.context.signal.aborted).toBe(true);
   });
 
-  test("unified ui shell, theme stylesheet, and legacy nonce compat handshake work cleanly", async () => {
+  test("unified ui shell, theme stylesheet, and host panel fragment carry only mare_origin", async () => {
     const root = createContainer();
     let refreshes = 0;
     const shell = createPanelShell(root, {
@@ -1108,15 +1107,15 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     const container = createContainer();
     const bridge = createPanelHostBridge({
       container,
-      entryUrl: "/panels/legacy-compat.html",
+      entryUrl: "/panels/host-panel.html",
       exactParentOrigin: ORIGIN,
       connectionGeneration: 1,
       viewGeneration: 1,
       binding: {
         scope: "host",
-        plugin: "legacy-p",
+        plugin: "demo-p",
         panel_id: "main",
-        instance_id: "inst-legacy",
+        instance_id: "inst-host",
         mount_generation: "mg-1",
       },
       methods: ["status.get"],
@@ -1124,6 +1123,10 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     });
     bridgesToCleanup.push(bridge);
 
+    expect(readFragmentParams(bridge.iframe)).toEqual({
+      origin: ORIGIN,
+      keys: ["mare_origin"],
+    });
     const fakeChild = createFakeChildWindow(bridge.iframe);
     const mounted = await mountPanel((ctx) => {
       expect(hasPanelMethod(ctx, "status.get")).toBe(true);

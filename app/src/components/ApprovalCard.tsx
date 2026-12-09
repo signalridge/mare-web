@@ -209,6 +209,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
   });
 
   const amendmentRule = createMemo(() => describeProposedAmendment(p().proposed_amendment, p()));
+  const diffPath = createMemo(() => {
+    const cur = p();
+    const argPath = (cur.arguments as Record<string, unknown> | undefined)?.path;
+    return typeof argPath === "string" && argPath.trim()
+      ? stripBidiControls(argPath)
+      : stripBidiControls(cur.tool ?? "patch");
+  });
 
   const allowBtnDescribedBy = () => {
     const ids: string[] = [];
@@ -331,20 +338,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </Show>
 
         <Show when={p().diff}>
-          {(() => {
-            const argPath = (p().arguments as Record<string, unknown> | undefined)?.path;
-            const diffPath =
-              typeof argPath === "string" && argPath.trim()
-                ? stripBidiControls(argPath)
-                : stripBidiControls(p().tool ?? "patch");
-            return (
-              <DiffView
-                unified={p().diff!}
-                path={diffPath}
-                onFullDiffViewed={() => setDiffReviewed(true)}
-              />
-            );
-          })()}
+          <DiffView
+            unified={p().diff!}
+            path={diffPath()}
+            onFullDiffViewed={() => setDiffReviewed(true)}
+          />
           <Show when={approvalBlocked()}>
             <div id={blockNoticeId} style={{ "font-size": "13px", color: "var(--warning)" }}>
               Review the full diff (scroll to end or click “Mark reviewed”) before approving.

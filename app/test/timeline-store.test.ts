@@ -10,6 +10,8 @@ import {
   type TimelineEntry,
 } from "../src/state/timeline";
 import { formatSessionPreviewText, resolveSessionDisplayTitle } from "../src/state/composerDrafts";
+import { formatSessionMutationError } from "../src/state/storeHelpers";
+import { RpcCallError } from "../src/rpc/client";
 import { isProtocolAtLeast, isWebAvailableCommand } from "../src/lib/utils";
 
 describe("timeline state reducer", () => {
@@ -9386,6 +9388,46 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       localStorage.clear();
       sessionStorage.clear();
     }
+  });
+
+  test("#114: formatSessionMutationError preserves generic RPC busy messages and only rewrites lock/in_use cases", () => {
+    const busyTurnErr = new RpcCallError({
+      code: -32000,
+      message: "Turn is active in editor (/tmp/secret/s1.jsonl)",
+      data: { code: "busy" },
+    });
+    expect(formatSessionMutationError("delete", busyTurnErr)).toBe("Turn is active in editor");
+    expect(formatSessionMutationError("archive", busyTurnErr)).not.toContain("another tab or client");
+
+    const emptyBusyErr = new RpcCallError({
+      code: -32000,
+      message: "   ",
+      data: { code: "busy" },
+    });
+    expect(formatSessionMutationError("delete", emptyBusyErr)).toBe(
+      "Cannot delete this thread while it is busy.",
+    );
+    expect(formatSessionMutationError("archive", emptyBusyErr)).toBe(
+      "Cannot archive this thread while it is busy.",
+    );
+
+    const lockedProcessErr = new RpcCallError({
+      code: -32000,
+      message: "Session is locked by another process",
+      data: { code: "busy" },
+    });
+    expect(formatSessionMutationError("delete", lockedProcessErr)).toBe(
+      "Cannot delete this thread while it is open in another tab or client.",
+    );
+
+    const inUseErr = new RpcCallError({
+      code: -32000,
+      message: "Busy",
+      data: { code: "in_use" },
+    });
+    expect(formatSessionMutationError("archive", inUseErr)).toBe(
+      "Cannot archive this thread while it is open in another tab or client.",
+    );
   });
 });
 

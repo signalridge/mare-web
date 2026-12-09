@@ -12,6 +12,8 @@
     "verify:manifest": "bun run scripts/gen-web-build-manifest.ts --verify",
     "gen:rpc-types": "bun run scripts/gen-rpc-types.ts --generate",
     "verify:rpc-types": "bun run scripts/gen-rpc-types.ts --verify",
+    "verify:rpc-schema": "bun run scripts/gen-rpc-types.ts --verify-against-mare",
+    "verify:panel-sdk-parity": "bun run scripts/verify-panel-sdk-parity.ts",
     "check": "bun run --filter '*' check && bunx tsc -p tsconfig.e2e.json --noEmit",
     "test": "bun run --sequential --filter '*' test && bun test ./scripts/gen-web-build-manifest.test.ts ./scripts/gen-rpc-types.test.ts",
     "smoke": "playwright test e2e/smoke.spec.ts",

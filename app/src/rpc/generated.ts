@@ -731,6 +731,7 @@ export type UiNotifyParams = {
   session_id?: string | null;
   text: string;
   level?: string | null;
+  id?: string | null;
 };
 
 export type KeymapActionInfo = {
@@ -3814,15 +3815,6 @@ export interface RpcMethods {
   };
     result: Record<string, never>;
   };
-  "spill.list_backends": {
-    params: Record<string, never>;
-    result: {
-    data: Array<{
-      name: string;
-      selected: boolean;
-    }>;
-  };
-  };
   "spill.read": {
     params: {
     encoding?: "text" | "base64";
@@ -3841,7 +3833,6 @@ export interface RpcMethods {
   };
   "spill.save": {
     params: {
-    backend?: string;
     content?: string;
     data_base64?: string;
     session_id: string;
@@ -5905,6 +5896,7 @@ export interface RpcNotifications {
     session_id?: string | null;
     text: string;
     level?: string | null;
+    id?: string | null;
   };
   "ui.overlay": {
     session_id?: string | null;

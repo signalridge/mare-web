@@ -21,6 +21,7 @@ import {
   formatToolArgumentsText,
   formatToolExtraDetails,
   getToolPath,
+  hasRichToolBody,
   resolveToolPresenter,
   TOOL_OUTPUT_PREVIEW_CHARS,
 } from "./tool-registry";
@@ -149,8 +150,11 @@ export function ToolCard(props: {
         Boolean(extraDetails()) ||
         Boolean(props.tool.images && props.tool.images.length > 0)),
   );
+  const hasRichBody = createMemo(
+    () => open() && hasRichToolBody(props.tool, diffProps(), props.workspaceCwd),
+  );
   const customBody = createMemo(() =>
-    open() && !showRaw() && presenter().renderBody
+    hasRichBody() && !showRaw() && presenter().renderBody
       ? presenter().renderBody!(props.tool, props.workspaceCwd) ?? null
       : null,
   );
@@ -225,7 +229,7 @@ export function ToolCard(props: {
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="collapsible-body">
         <Show when={open()}>
-          <Show when={presenter().renderBody}>
+          <Show when={hasRichBody()}>
             <div class="flex justify-end">
               <Button
                 size="sm"

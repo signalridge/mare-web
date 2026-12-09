@@ -404,20 +404,67 @@ export function generateRpcTypesFromSchema(schemaObj: Record<string, unknown>): 
   return lines.join("\n");
 }
 
+export function normalizeSchemaJson(schemaObj: Record<string, unknown>): string {
+  return JSON.stringify(schemaObj, null, 2) + "\n";
+}
+
+export function fetchSchemaFromMare(mareBin = process.env.MARE_BIN || "mare"): Record<string, unknown> {
+  const res = Bun.spawnSync([mareBin, "rpc", "schema"], {
+    cwd: REPO_ROOT,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (res.exitCode !== 0) {
+    throw new Error(`mare rpc schema failed (${res.exitCode}): ${res.stderr.toString()}`);
+  }
+  return JSON.parse(res.stdout.toString()) as Record<string, unknown>;
+}
+
+export function verifyAgainstMare(
+  mareBin = process.env.MARE_BIN || "mare",
+  schemaPath = SCHEMA_PATH,
+  generatedPath = GENERATED_PATH,
+): { protocolVersion: unknown; methodCount: number } {
+  const liveSchemaObj = fetchSchemaFromMare(mareBin);
+  const committedSchemaObj = JSON.parse(readFileSync(schemaPath, "utf8")) as Record<string, unknown>;
+  if (normalizeSchemaJson(liveSchemaObj) !== normalizeSchemaJson(committedSchemaObj)) {
+    throw new Error(
+      `[gen-rpc-types] Live mare schema drift detected against ${schemaPath}; run 'MARE_BIN=${mareBin} bun run scripts/gen-rpc-types.ts --from-mare' to update.`,
+    );
+  }
+
+  const expectedGenerated = generateRpcTypesFromSchema(committedSchemaObj);
+  const actualGenerated = readFileSync(generatedPath, "utf8");
+  if (actualGenerated !== expectedGenerated) {
+    throw new Error(
+      `[gen-rpc-types] Drift detected in ${generatedPath}; run 'bun run gen:rpc-types' to regenerate.`,
+    );
+  }
+
+  return {
+    protocolVersion: committedSchemaObj.protocol_version,
+    methodCount: Object.keys((committedSchemaObj.methods as object) ?? {}).length,
+  };
+}
+
 if (import.meta.main) {
   const args = new Set(process.argv.slice(2));
-  if (args.has("--from-mare")) {
-    const mareBin = process.env.MARE_BIN || "mare";
-    const res = Bun.spawnSync([mareBin, "rpc", "schema"], {
-      cwd: REPO_ROOT,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    if (res.exitCode !== 0) {
-      throw new Error(`mare rpc schema failed: ${res.stderr.toString()}`);
+  if (args.has("--verify-against-mare")) {
+    try {
+      const info = verifyAgainstMare();
+      console.log(
+        `[gen-rpc-types] verified live mare schema + ${NAMED_SCHEMA_POINTERS.length} named types and ${info.methodCount} RPC methods (protocol ${info.protocolVersion})`,
+      );
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
     }
-    const parsed = JSON.parse(res.stdout.toString()) as Record<string, unknown>;
-    writeFileSync(SCHEMA_PATH, JSON.stringify(parsed, null, 2) + "\n", "utf8");
+    process.exit(0);
+  }
+
+  if (args.has("--from-mare")) {
+    const parsed = fetchSchemaFromMare();
+    writeFileSync(SCHEMA_PATH, normalizeSchemaJson(parsed), "utf8");
   }
 
   const schemaObj = JSON.parse(readFileSync(SCHEMA_PATH, "utf8")) as Record<string, unknown>;

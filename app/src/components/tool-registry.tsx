@@ -1044,6 +1044,17 @@ export function formatToolExtraDetails(tool: ToolCallView, diff: DiffViewProps |
   return JSON.stringify(Object.fromEntries(entries), null, 2);
 }
 
+export function hasRichToolBody(
+  tool: ToolCallView,
+  diff: DiffViewProps | null,
+  workspaceCwd?: string,
+): boolean {
+  const presenter = resolveToolPresenter(tool.name);
+  if (!presenter.renderBody) return false;
+  const bodyDiff = tool.name === "write" ? extractStoredDiff(tool) : diff;
+  return getRichToolHighlightTexts(tool, bodyDiff, workspaceCwd) !== null;
+}
+
 /**
  * Collect the exact text segments rendered with `<mark class="search-highlight">`
  * when `ToolCard` auto-expands for a transcript search match.
