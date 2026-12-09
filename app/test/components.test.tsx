@@ -10249,4 +10249,114 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     });
     expect(approvalRoot.querySelector(".diff-header-path")?.textContent).toContain("second.ts");
   });
+
+  test("#105: ToolCard and TimelineEntryView stream rich tool updates live via <Dynamic> without discarding or tearing down open subtrees", async () => {
+    // 1. <ToolCard> streaming bash output ("chunk1" -> "chunk1\nchunk2") keeps .rich-terminal-frame DOM node & updates output
+    const [bashTool, setBashTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-bash-live",
+      name: "bash",
+      arguments: { command: "echo hi" },
+      argumentsText: '{"command":"echo hi"}',
+      output: "chunk1",
+      outputByteOffset: 6,
+      status: "running",
+    });
+
+    const tcRoot = mount(() => <ToolCard tool={bashTool()} defaultExpanded />);
+    const initialFrame = tcRoot.querySelector('[data-rich-tool="terminal"]');
+    expect(initialFrame).not.toBeNull();
+    expect(initialFrame!.textContent).toContain("chunk1");
+
+    setBashTool({
+      type: "tool_call",
+      toolCallId: "tc-bash-live",
+      name: "bash",
+      arguments: { command: "echo hi" },
+      argumentsText: '{"command":"echo hi"}',
+      output: "chunk1\nchunk2",
+      resultText: "chunk1\nchunk2",
+      outputByteOffset: 13,
+      status: "completed",
+      details: { code: 0 },
+    });
+
+    const updatedFrame = tcRoot.querySelector('[data-rich-tool="terminal"]');
+    expect(updatedFrame).toBe(initialFrame);
+    expect(updatedFrame!.textContent).toContain("chunk1\nchunk2");
+    expect(updatedFrame!.textContent).toContain("exit 0");
+
+    // 2. <TimelineEntryView> streaming create_goal status/tokens/rounds/blocker updates live
+    const [goalEntry, setGoalEntry] = createSignal<TimelineEntry>({
+      kind: "assistant",
+      id: "asst-goal-stream",
+      streaming: true,
+      blocks: [
+        {
+          type: "tool_call",
+          toolCallId: "tc-goal-live",
+          name: "create_goal",
+          arguments: { objective: "Verify live ToolCard", token_budget: 5000 },
+          argumentsText: '{"objective":"Verify live ToolCard","token_budget":5000}',
+          output: "",
+          outputByteOffset: 0,
+          status: "running",
+          details: {
+            goal: {
+              objective: "Verify live ToolCard",
+              status: "running",
+              tokens_used: 300,
+              token_budget: 5000,
+              rounds: 1,
+              max_rounds: 4,
+            },
+          },
+        },
+      ],
+    });
+
+    const entryRoot = mount(() => (
+      <TimelineEntryView entry={goalEntry()} expandSignal={{ seq: 1, expanded: true }} />
+    ));
+    const goalPanel = entryRoot.querySelector('[data-rich-tool="goal"]');
+    expect(goalPanel).not.toBeNull();
+    expect(goalPanel!.textContent).toContain("running");
+    expect(goalPanel!.textContent).toContain("Tokens: 300 / 5000");
+    expect(goalPanel!.textContent).toContain("Rounds: 1 / 4");
+
+    setGoalEntry({
+      kind: "assistant",
+      id: "asst-goal-stream",
+      streaming: false,
+      blocks: [
+        {
+          type: "tool_call",
+          toolCallId: "tc-goal-live",
+          name: "create_goal",
+          arguments: { objective: "Verify live ToolCard", token_budget: 5000 },
+          argumentsText: '{"objective":"Verify live ToolCard","token_budget":5000}',
+          output: "",
+          outputByteOffset: 0,
+          status: "completed",
+          details: {
+            goal: {
+              objective: "Verify live ToolCard",
+              status: "completed",
+              tokens_used: 1850,
+              token_budget: 5000,
+              rounds: 3,
+              max_rounds: 4,
+              blocker: { message: "Needs sign-off" },
+            },
+          },
+        },
+      ],
+    });
+
+    expect(entryRoot.querySelector('[data-rich-tool="goal"]')).toBe(goalPanel);
+    expect(goalPanel!.textContent).toContain("completed");
+    expect(goalPanel!.textContent).toContain("Tokens: 1850 / 5000");
+    expect(goalPanel!.textContent).toContain("Rounds: 3 / 4");
+    expect(goalPanel!.textContent).toContain("Blocker: Needs sign-off");
+  });
 });
