@@ -292,7 +292,6 @@ export type PanelUnavailableCode =
   | "service_missing"
   | "method_unavailable"
   | "capability_missing"
-  | "remote_admin_required"
   | "permission_denied"
   | "assets_missing"
   | "integrity_failed"
@@ -309,12 +308,11 @@ export interface PanelUnavailableReason {
 
 export type PanelView = Omit<
   GeneratedPanelView,
-  "entry" | "entry_url" | "requires_services" | "requires_remote_admin" | "order" | "unavailable_reason"
+  "entry" | "entry_url" | "requires_services" | "order" | "unavailable_reason"
 > & {
   entry?: string;
   entry_url?: string;
   requires_services?: PanelServiceRequirement[];
-  requires_remote_admin?: boolean;
   order?: number;
   unavailable_reason?: string | PanelUnavailableReason;
   provenance?: WebProvenanceInfo;

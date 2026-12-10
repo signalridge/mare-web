@@ -75,12 +75,11 @@ test("sandboxed PanelHost isolation, MessageChannel RPC/cancel, theme push, focu
         icon: "shield",
         slot: "inspector",
         scope: "session",
-        requires_remote_admin: true,
         order: 30,
         asset_epoch: "gated-ep-1",
         dist_digest: state.distDigest,
         ready: false,
-        unavailable_reason: "requires remote_admin privilege",
+        unavailable_reason: "requires permission to open",
       },
     ];
   }
@@ -347,7 +346,7 @@ test("sandboxed PanelHost isolation, MessageChannel RPC/cancel, theme push, focu
     });
 
     const gatedEntry = page.locator('[data-panel-entry="gated-plugin:admin"]');
-    await expect(gatedEntry).toContainText("remote_admin_required");
+    await expect(gatedEntry).toContainText("permission_denied");
     await expect(gatedEntry.locator('[data-action="open-panel-entry"]')).toHaveCount(0);
     await expect(page.locator("iframe")).toHaveCount(0);
 

@@ -139,7 +139,6 @@ export function resolvePanelProvenance(
 
 function classifyUnavailableCodeFromProse(raw: string): string {
   const lower = raw.toLowerCase();
-  if (lower.includes("remote_admin")) return "remote_admin_required";
   if (lower.includes("capability")) return "capability_missing";
   if (lower.includes("method")) return "method_unavailable";
   if (lower.includes("integrity")) return "integrity_failed";
@@ -171,8 +170,6 @@ export function formatUnavailableReason(
     return { code, detail: parts.join(" · ") };
   }
   switch (code) {
-    case "remote_admin_required":
-      return { code, detail: "Requires local loopback or remote_admin permission" };
     case "service_missing":
       return { code, detail: "Required service is not active in this scope" };
     case "method_unavailable":

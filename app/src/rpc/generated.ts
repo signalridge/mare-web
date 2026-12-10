@@ -955,7 +955,6 @@ export type PluginPackageManifest = {
       icon?: string;
       order?: number;
       panel_id: string;
-      requires_remote_admin?: boolean;
       requires_services?: Array<{
         capabilities?: Array<string>;
         methods?: Array<string>;
@@ -1023,7 +1022,6 @@ export type PluginPackageStatus = {
         icon?: string;
         order?: number;
         panel_id: string;
-        requires_remote_admin?: boolean;
         requires_services?: Array<{
           capabilities?: Array<string>;
           methods?: Array<string>;
@@ -1109,7 +1107,6 @@ export type PluginsListResult = {
           icon?: string;
           order?: number;
           panel_id: string;
-          requires_remote_admin?: boolean;
           requires_services?: Array<{
             capabilities?: Array<string>;
             methods?: Array<string>;
@@ -1214,6 +1211,7 @@ export type OptionDescriptor = {
   } | null;
   description?: string | null;
   type?: string | null;
+  choices?: unknown[] | null;
   sensitive?: boolean;
   redacted?: boolean;
 };
@@ -1228,6 +1226,7 @@ export type ConfigDescribeResult = {
     } | null;
     description?: string | null;
     type?: string | null;
+    choices?: unknown[] | null;
     sensitive?: boolean;
     redacted?: boolean;
   }>;
@@ -1300,7 +1299,6 @@ export type PanelView = {
     status: string;
   };
   ready: boolean;
-  requires_remote_admin: boolean;
   requires_services: Array<{
     capabilities?: Array<string>;
     methods?: Array<string>;
@@ -1335,7 +1333,6 @@ export type PanelSnapshot = {
       status: string;
     };
     ready: boolean;
-    requires_remote_admin: boolean;
     requires_services: Array<{
       capabilities?: Array<string>;
       methods?: Array<string>;
@@ -2266,6 +2263,7 @@ export interface RpcMethods {
       } | null;
       description?: string | null;
       type?: string | null;
+      choices?: unknown[] | null;
       sensitive?: boolean;
       redacted?: boolean;
     }>;
@@ -3118,7 +3116,6 @@ export interface RpcMethods {
             icon?: string;
             order?: number;
             panel_id: string;
-            requires_remote_admin?: boolean;
             requires_services?: Array<{
               capabilities?: Array<string>;
               methods?: Array<string>;
@@ -3469,7 +3466,7 @@ export interface RpcMethods {
     cursor?: string;
     direction?: "asc" | "desc";
     limit?: number;
-    types?: Array<string>;
+    types?: Array<"user_message" | "assistant_message" | "tool_call" | "custom">;
     session_id: string;
     expected_epoch?: string;
   };
@@ -4045,7 +4042,7 @@ export interface RpcMethods {
     params: {
     config?: Record<string, unknown>;
     cwd?: string;
-    effort?: string;
+    effort?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
     fork?: "none" | "all" | number;
     label?: string;
     messages?: Array<Record<string, unknown>>;
@@ -4531,6 +4528,7 @@ export interface RpcMethods {
     idempotent?: boolean;
     name: string;
     parameters: Record<string, unknown>;
+    replace?: boolean;
     side_effect?: "read" | "write" | "external";
     snippet?: string;
     timeout_ms?: number;
@@ -5130,7 +5128,6 @@ export interface RpcMethods {
         status: string;
       };
       ready: boolean;
-      requires_remote_admin: boolean;
       requires_services: Array<{
         capabilities?: Array<string>;
         methods?: Array<string>;
@@ -5173,7 +5170,6 @@ export interface RpcMethods {
     icon?: string;
     order?: number;
     panel_id: string;
-    requires_remote_admin?: boolean;
     requires_services?: Array<{
       capabilities?: Array<string>;
       methods?: Array<string>;
