@@ -405,7 +405,7 @@ test("sandboxed PanelHost isolation, MessageChannel RPC/cancel, theme push, focu
     await expect(frame.locator('[data-testid="panel-rpc-output"]')).toContainText("error:aborted:", {
       timeout: scaleTimeout(8_000),
     });
-    expect(state.cancelledIds.length).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => state.cancelledIds.length, { timeout: scaleTimeout(4_000) }).toBeGreaterThanOrEqual(1);
 
     // 4. Live ThemeSnapshot push and releaseFocus
     activeWs!.send(

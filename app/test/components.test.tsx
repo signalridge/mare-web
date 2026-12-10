@@ -13,9 +13,22 @@ import { PluginsView, SettingsView } from "../src/components/ManagementViews";
 import { Sidebar } from "../src/components/Sidebar";
 import { StatusBar } from "../src/components/StatusBar";
 import { ReasoningBlock, serializeEntryToMarkdown, Timeline, TimelineEntryView } from "../src/components/Timeline";
-import { GoalToolView, PlanToolView, TodoToolView, WebToolView } from "../src/components/tools/ToolRenderers";
+import {
+  AskUserQuestionView,
+  FileToolView,
+  GoalToolView,
+  PlanToolView,
+  SubagentToolView,
+  TerminalToolView,
+  TodoToolView,
+  WebToolView,
+} from "../src/components/tools/ToolRenderers";
 import { MareThemeProvider, NodeView } from "@mare-web/node-renderer";
-import { aggregateEntryFileChanges, aggregateTimelineFileChanges } from "../src/components/tool-registry";
+import {
+  aggregateEntryFileChanges,
+  aggregateTimelineFileChanges,
+  getToolRenderedHighlightTexts,
+} from "../src/components/tool-registry";
 import { ToolCard } from "../src/components/ToolCard";
 import { keyboardEventToMareKey } from "../src/surfaces/keymap";
 import { CommandPalette } from "../src/surfaces/CommandPalette";
@@ -9952,5 +9965,480 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
       (globalThis as any).cancelAnimationFrame = OrigCAF;
       HTMLElement.prototype.getBoundingClientRect = OrigGetRect;
     }
+  });
+
+  test("#105: GoalToolView and sibling tool renderers reactively update DOM across streaming props.tool changes", async () => {
+    const [goalTool, setGoalTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-goal-stream",
+      name: "create_goal",
+      argumentsText: "{}",
+      arguments: {},
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const [todoTool, setTodoTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-todo-stream",
+      name: "todo_write",
+      argumentsText: "{}",
+      arguments: { todos: [{ content: "Step 1", status: "in_progress" }] },
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const [termTool, setTermTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-term-stream",
+      name: "bash",
+      argumentsText: '{"command":"bun test"}',
+      arguments: { command: "bun test" },
+      output: "running...",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const [subTool, setSubTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-sub-stream",
+      name: "subagent_spawn",
+      argumentsText: "{}",
+      arguments: { type: "explorer", prompt: "Inspect UI" },
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const [planTool, setPlanTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-plan-stream",
+      name: "exit_plan_mode",
+      argumentsText: "{}",
+      arguments: { plan: "Initial draft" },
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const [askTool, setAskTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-ask-stream",
+      name: "ask_user_question",
+      argumentsText: "{}",
+      arguments: { questions: [{ id: "q1", question: "Proceed?" }] },
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const [fileTool, setFileTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-file-stream",
+      name: "read",
+      argumentsText: '{"path":"src/a.ts"}',
+      arguments: { path: "src/a.ts" },
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const root = mount(() => (
+      <div>
+        <GoalToolView tool={goalTool()} />
+        <TodoToolView tool={todoTool()} />
+        <TerminalToolView tool={termTool()} />
+        <SubagentToolView tool={subTool()} />
+        <PlanToolView tool={planTool()} />
+        <AskUserQuestionView tool={askTool()} />
+        <FileToolView tool={fileTool()} />
+      </div>
+    ));
+
+    // Initially GoalToolView & FileToolView have no payload/output so they yield nothing
+    expect(root.querySelector('[data-rich-tool="goal"]')).toBeNull();
+    expect(root.querySelector('[data-rich-tool="read"]')).toBeNull();
+    expect(root.querySelector('[data-rich-tool="todo"]')?.textContent).toContain("0/1 completed (0%)");
+    expect(root.querySelector('[data-rich-tool="terminal"]')?.textContent).toContain("running...");
+    expect(root.querySelector('[data-rich-tool="subagent"]')?.textContent).toContain("running");
+
+    // Stream running goal details
+    setGoalTool({
+      type: "tool_call",
+      toolCallId: "tc-goal-stream",
+      name: "create_goal",
+      argumentsText: '{"objective":"Harden streaming"}',
+      arguments: { objective: "Harden streaming", token_budget: 4000 },
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+      details: {
+        goal: {
+          objective: "Harden streaming",
+          status: "running",
+          tokens_used: 500,
+          token_budget: 4000,
+          rounds: 1,
+          max_rounds: 5,
+          time_used_seconds: 1.2,
+        },
+      },
+    });
+    const goalPanel = root.querySelector('[data-rich-tool="goal"]');
+    expect(goalPanel).not.toBeNull();
+    expect(goalPanel!.textContent).toContain("Harden streaming");
+    expect(goalPanel!.textContent).toContain("running");
+    expect(goalPanel!.textContent).toContain("Tokens: 500 / 4000");
+    expect(goalPanel!.textContent).toContain("Rounds: 1 / 5");
+    expect(goalPanel!.textContent).toContain("Elapsed: 1.2s");
+
+    // Complete goal with updated tokens, rounds, elapsed time, and blocker
+    setGoalTool({
+      type: "tool_call",
+      toolCallId: "tc-goal-stream",
+      name: "create_goal",
+      argumentsText: '{"objective":"Harden streaming"}',
+      arguments: { objective: "Harden streaming", token_budget: 4000 },
+      output: "",
+      outputByteOffset: 0,
+      status: "completed",
+      details: {
+        goal: {
+          objective: "Harden streaming",
+          status: "completed",
+          tokens_used: 2400,
+          token_budget: 4000,
+          rounds: 3,
+          max_rounds: 5,
+          time_used_seconds: 4.5,
+          blocker: { message: "Waiting on review" },
+        },
+      },
+    });
+    expect(goalPanel!.textContent).toContain("completed");
+    expect(goalPanel!.textContent).toContain("Tokens: 2400 / 4000");
+    expect(goalPanel!.textContent).toContain("Rounds: 3 / 5");
+    expect(goalPanel!.textContent).toContain("Elapsed: 4.5s");
+    expect(goalPanel!.textContent).toContain("Blocker: Waiting on review");
+
+    // Stream sibling updates
+    setTodoTool({
+      type: "tool_call",
+      toolCallId: "tc-todo-stream",
+      name: "todo_write",
+      argumentsText: "{}",
+      arguments: { todos: [{ content: "Step 1", status: "completed" }] },
+      output: "",
+      outputByteOffset: 0,
+      status: "completed",
+    });
+    expect(root.querySelector('[data-rich-tool="todo"]')?.textContent).toContain("1/1 completed (100%)");
+
+    setTermTool({
+      type: "tool_call",
+      toolCallId: "tc-term-stream",
+      name: "bash",
+      argumentsText: '{"command":"bun test"}',
+      arguments: { command: "bun test" },
+      output: "all passed",
+      resultText: "all passed",
+      outputByteOffset: 10,
+      status: "completed",
+      details: { code: 0 },
+    });
+    expect(root.querySelector('[data-rich-tool="terminal"]')?.textContent).toContain("all passed");
+    expect(root.querySelector('[data-rich-tool="terminal"]')?.textContent).toContain("exit 0");
+
+    setSubTool({
+      type: "tool_call",
+      toolCallId: "tc-sub-stream",
+      name: "subagent_spawn",
+      argumentsText: "{}",
+      arguments: { type: "explorer", prompt: "Inspect UI" },
+      output: "",
+      outputByteOffset: 0,
+      status: "completed",
+      details: { subagent_id: "sub-12345", status: "completed", text: "Done inspecting" },
+    });
+    expect(root.querySelector('[data-rich-tool="subagent"]')?.textContent).toContain("Done inspecting");
+    expect(root.querySelector('[data-rich-tool="subagent"]')?.textContent).toContain("sub-12345");
+
+    setPlanTool({
+      type: "tool_call",
+      toolCallId: "tc-plan-stream",
+      name: "exit_plan_mode",
+      argumentsText: "{}",
+      arguments: { plan: "Final plan" },
+      output: "Approved",
+      resultText: "Approved",
+      outputByteOffset: 8,
+      status: "completed",
+    });
+    expect(root.querySelector('[data-rich-tool="plan"]')?.textContent).toContain("Final plan");
+    expect(root.querySelector('[data-rich-tool="plan"]')?.textContent).toContain("Approved");
+
+    setAskTool({
+      type: "tool_call",
+      toolCallId: "tc-ask-stream",
+      name: "ask_user_question",
+      argumentsText: "{}",
+      arguments: { questions: [{ id: "q1", question: "Proceed?" }] },
+      output: "",
+      outputByteOffset: 0,
+      status: "completed",
+      details: { answers: { q1: "Yes" } },
+    });
+    expect(root.querySelector('[data-rich-tool="ask-user-question"]')?.textContent).toContain("Answer: Yes");
+
+    setFileTool({
+      type: "tool_call",
+      toolCallId: "tc-file-stream",
+      name: "read",
+      argumentsText: '{"path":"src/a.ts"}',
+      arguments: { path: "src/a.ts" },
+      output: "export const a = 1;",
+      resultText: "export const a = 1;",
+      outputByteOffset: 19,
+      status: "completed",
+    });
+    await Bun.sleep(10);
+    expect(root.querySelector('[data-rich-tool="read"]')?.textContent).toContain("export const a = 1;");
+
+    // ToolCard still falls back to default Error/Output view when FileToolView yields null (isError: true)
+    const errCardRoot = mount(() => (
+      <ToolCard
+        defaultExpanded
+        tool={{
+          type: "tool_call",
+          toolCallId: "tc-read-err",
+          name: "read",
+          arguments: { path: "missing.ts" },
+          argumentsText: '{"path":"missing.ts"}',
+          output: "ENOENT: no such file",
+          resultText: "ENOENT: no such file",
+          outputByteOffset: 0,
+          status: "error",
+          isError: true,
+        }}
+      />
+    ));
+    expect(errCardRoot.querySelector('[data-rich-tool="read"]')).toBeNull();
+    expect(errCardRoot.textContent).toContain("Error");
+    expect(errCardRoot.textContent).toContain("ENOENT: no such file");
+
+    // ApprovalCard updates DiffView header path when sequential diff approvals arrive
+    const [approvalSig, setApprovalSig] = createSignal({
+      rpcId: 1,
+      params: {
+        session_id: "s1",
+        tool: "edit",
+        arguments: { path: "src/first.ts" },
+        diff: "--- a/src/first.ts\n+++ b/src/first.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+      },
+    });
+    const approvalRoot = mount(() => (
+      <ApprovalCard approval={approvalSig() as any} onAnswer={() => {}} />
+    ));
+    expect(approvalRoot.querySelector(".diff-header-path")?.textContent).toContain("first.ts");
+    setApprovalSig({
+      rpcId: 2,
+      params: {
+        session_id: "s1",
+        tool: "edit",
+        arguments: { path: "src/second.ts" },
+        diff: "--- a/src/second.ts\n+++ b/src/second.ts\n@@ -1,1 +1,1 @@\n-x\n+y\n",
+      },
+    });
+    expect(approvalRoot.querySelector(".diff-header-path")?.textContent).toContain("second.ts");
+  });
+
+  test("#105: ToolCard and TimelineEntryView stream rich tool updates live via <Dynamic> without discarding or tearing down open subtrees", async () => {
+    // 1. <ToolCard> streaming bash output ("chunk1" -> "chunk1\nchunk2") keeps .rich-terminal-frame DOM node & updates output
+    const [bashTool, setBashTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-bash-live",
+      name: "bash",
+      arguments: { command: "echo hi" },
+      argumentsText: '{"command":"echo hi"}',
+      output: "chunk1",
+      outputByteOffset: 6,
+      status: "running",
+    });
+
+    const tcRoot = mount(() => <ToolCard tool={bashTool()} defaultExpanded />);
+    const initialFrame = tcRoot.querySelector('[data-rich-tool="terminal"]');
+    expect(initialFrame).not.toBeNull();
+    expect(initialFrame!.textContent).toContain("chunk1");
+
+    setBashTool({
+      type: "tool_call",
+      toolCallId: "tc-bash-live",
+      name: "bash",
+      arguments: { command: "echo hi" },
+      argumentsText: '{"command":"echo hi"}',
+      output: "chunk1\nchunk2",
+      resultText: "chunk1\nchunk2",
+      outputByteOffset: 13,
+      status: "completed",
+      details: { code: 0 },
+    });
+
+    const updatedFrame = tcRoot.querySelector('[data-rich-tool="terminal"]');
+    expect(updatedFrame).toBe(initialFrame);
+    expect(updatedFrame!.textContent).toContain("chunk1\nchunk2");
+    expect(updatedFrame!.textContent).toContain("exit 0");
+
+    // 2. <TimelineEntryView> streaming create_goal status/tokens/rounds/blocker updates live
+    const [goalEntry, setGoalEntry] = createSignal<TimelineEntry>({
+      kind: "assistant",
+      id: "asst-goal-stream",
+      streaming: true,
+      blocks: [
+        {
+          type: "tool_call",
+          toolCallId: "tc-goal-live",
+          name: "create_goal",
+          arguments: { objective: "Verify live ToolCard", token_budget: 5000 },
+          argumentsText: '{"objective":"Verify live ToolCard","token_budget":5000}',
+          output: "",
+          outputByteOffset: 0,
+          status: "running",
+          details: {
+            goal: {
+              objective: "Verify live ToolCard",
+              status: "running",
+              tokens_used: 300,
+              token_budget: 5000,
+              rounds: 1,
+              max_rounds: 4,
+            },
+          },
+        },
+      ],
+    });
+
+    const entryRoot = mount(() => (
+      <TimelineEntryView entry={goalEntry()} expandSignal={{ seq: 1, expanded: true }} />
+    ));
+    const goalPanel = entryRoot.querySelector('[data-rich-tool="goal"]');
+    expect(goalPanel).not.toBeNull();
+    expect(goalPanel!.textContent).toContain("running");
+    expect(goalPanel!.textContent).toContain("Tokens: 300 / 5000");
+    expect(goalPanel!.textContent).toContain("Rounds: 1 / 4");
+
+    setGoalEntry({
+      kind: "assistant",
+      id: "asst-goal-stream",
+      streaming: false,
+      blocks: [
+        {
+          type: "tool_call",
+          toolCallId: "tc-goal-live",
+          name: "create_goal",
+          arguments: { objective: "Verify live ToolCard", token_budget: 5000 },
+          argumentsText: '{"objective":"Verify live ToolCard","token_budget":5000}',
+          output: "",
+          outputByteOffset: 0,
+          status: "completed",
+          details: {
+            goal: {
+              objective: "Verify live ToolCard",
+              status: "completed",
+              tokens_used: 1850,
+              token_budget: 5000,
+              rounds: 3,
+              max_rounds: 4,
+              blocker: { message: "Needs sign-off" },
+            },
+          },
+        },
+      ],
+    });
+
+    expect(entryRoot.querySelector('[data-rich-tool="goal"]')).toBe(goalPanel);
+    expect(goalPanel!.textContent).toContain("completed");
+    expect(goalPanel!.textContent).toContain("Tokens: 1850 / 5000");
+    expect(goalPanel!.textContent).toContain("Rounds: 3 / 4");
+    expect(goalPanel!.textContent).toContain("Blocker: Needs sign-off");
+  });
+
+  test("AskUserQuestionView renders official answers array payload and updates live when result arrives with unchanged questions reference", async () => {
+    const completedTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-ask-array",
+      name: "ask_user_question",
+      arguments: {
+        questions: [
+          { id: "runtime", header: "Runtime", question: "Which runtime?" },
+          { id: "notes", header: "Notes", question: "Any custom notes?" },
+          { id: "opt", header: "Optional", question: "Skip this?" },
+        ],
+      },
+      argumentsText: "{}",
+      output: "",
+      outputByteOffset: 0,
+      status: "completed",
+      details: {
+        answers: [
+          { id: "runtime", selected: ["Bun", "Node"], custom: "v1.4" },
+          { id: "notes", selected: [], custom: "Keep fast" },
+          { id: "opt", selected: [] },
+        ],
+      },
+    };
+
+    const completedRoot = mount(() => <ToolCard tool={completedTool} defaultExpanded />);
+    const completedPanel = completedRoot.querySelector('[data-rich-tool="ask-user-question"]');
+    expect(completedPanel).not.toBeNull();
+    expect(completedPanel!.textContent).toContain("Answer: Bun, Node, v1.4");
+    expect(completedPanel!.textContent).toContain("Answer: Keep fast");
+    expect(completedPanel!.textContent).toContain("Answer: Skipped");
+    expect(getToolRenderedHighlightTexts(completedTool)).toContain("Bun, Node, v1.4");
+    expect(getToolRenderedHighlightTexts(completedTool)).toContain("Keep fast");
+
+    // Live streaming update with the EXACT SAME arguments/questions object reference
+    const sharedArgs = {
+      questions: [{ id: "choice", header: "Deploy", question: "Deploy target?" }],
+    };
+    const [askTool, setAskTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-ask-stream-ref",
+      name: "ask_user_question",
+      arguments: sharedArgs,
+      argumentsText: JSON.stringify(sharedArgs),
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const streamRoot = mount(() => <ToolCard tool={askTool()} defaultExpanded />);
+    const streamPanel = streamRoot.querySelector('[data-rich-tool="ask-user-question"]');
+    expect(streamPanel).not.toBeNull();
+    expect(streamPanel!.textContent).toContain("Deploy target?");
+    expect(streamPanel!.textContent).not.toContain("Answer:");
+
+    const resultJson = JSON.stringify({
+      answers: [{ id: "choice", selected: ["Production"] }],
+    });
+    setAskTool({
+      type: "tool_call",
+      toolCallId: "tc-ask-stream-ref",
+      name: "ask_user_question",
+      arguments: sharedArgs,
+      argumentsText: JSON.stringify(sharedArgs),
+      output: resultJson,
+      resultText: resultJson,
+      outputByteOffset: resultJson.length,
+      status: "completed",
+      details: {
+        answers: [{ id: "choice", selected: ["Production"] }],
+      },
+    });
+
+    expect(streamRoot.querySelector('[data-rich-tool="ask-user-question"]')).toBe(streamPanel);
+    expect(streamPanel!.textContent).toContain("Answer: Production");
+    expect(streamPanel!.querySelector("pre.tool-pre")).toBeNull();
   });
 });

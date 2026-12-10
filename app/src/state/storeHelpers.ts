@@ -83,14 +83,21 @@ export function formatSessionInUseReason(reason?: string | null): string {
 export function formatSessionMutationError(action: "delete" | "archive", err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   const rpcCode = err instanceof RpcCallError ? err.rpcCode : undefined;
-  if (/session is already open/i.test(raw) || rpcCode === "busy" || rpcCode === "in_use") {
+  if (/session is (?:already open|locked by another process)/i.test(raw) || rpcCode === "in_use") {
     return action === "delete"
       ? "Cannot delete this thread while it is open in another tab or client."
       : "Cannot archive this thread while it is open in another tab or client.";
   }
-  return raw
+  const sanitized = raw
     .replace(/\s*\((?:\/|[A-Za-z]:[\\/])[^)]*\)/g, "")
-    .replace(/:\s*(?:\/|[A-Za-z]:[\\/])\S+/g, "");
+    .replace(/:\s*(?:\/|[A-Za-z]:[\\/])\S+/g, "")
+    .trim();
+  if (!sanitized && rpcCode === "busy") {
+    return action === "delete"
+      ? "Cannot delete this thread while it is busy."
+      : "Cannot archive this thread while it is busy.";
+  }
+  return sanitized;
 }
 
 export function formatSlashCommandItem(item: unknown): string | null {

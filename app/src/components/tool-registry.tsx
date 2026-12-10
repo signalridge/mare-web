@@ -1,4 +1,4 @@
-import type { JSX } from "solid-js";
+import type { Component } from "solid-js";
 import {
   applyUnifiedPatch,
   countDiffLines,
@@ -31,10 +31,17 @@ import {
 
 export { parseToolDetailsRecord };
 
+export interface ToolBodyProps {
+  tool: ToolCallView;
+  diff?: DiffViewProps | null;
+  workspaceCwd?: string;
+}
+
 export interface ToolPresenter {
   summarize: (tool: ToolCallView, workspaceCwd?: string) => string;
   extractDiff?: (tool: ToolCallView) => DiffViewProps | null;
-  renderBody?: (tool: ToolCallView, workspaceCwd?: string) => JSX.Element | null;
+  extractBodyDiff?: (tool: ToolCallView) => DiffViewProps | null;
+  bodyComponent?: Component<ToolBodyProps>;
 }
 
 export function getToolPath(tool: ToolCallView): string | undefined {
@@ -127,7 +134,7 @@ const TERMINAL_PRESENTER: ToolPresenter = {
     const label = tool.name === "bash" ? "Bash" : tool.name === "powershell" ? "PowerShell" : tool.name;
     return cmd ? `${label}(${cmd})` : label;
   },
-  renderBody: (tool) => <TerminalToolView tool={tool} />,
+  bodyComponent: TerminalToolView,
 };
 
 const GOAL_PRESENTER: ToolPresenter = {
@@ -135,7 +142,7 @@ const GOAL_PRESENTER: ToolPresenter = {
     const obj = typeof tool.arguments?.objective === "string" ? tool.arguments.objective : undefined;
     return obj ? `${tool.name}(${obj})` : tool.name;
   },
-  renderBody: (tool) => <GoalToolView tool={tool} />,
+  bodyComponent: GoalToolView,
 };
 
 const SUBAGENT_PRESENTER: ToolPresenter = {
@@ -148,7 +155,7 @@ const SUBAGENT_PRESENTER: ToolPresenter = {
           : undefined;
     return t ? `${tool.name}(${t})` : tool.name;
   },
-  renderBody: (tool) => <SubagentToolView tool={tool} />,
+  bodyComponent: SubagentToolView,
 };
 
 const SESSION_SEARCH_PRESENTER: ToolPresenter = {
@@ -163,7 +170,7 @@ const SESSION_SEARCH_PRESENTER: ToolPresenter = {
             : undefined;
     return q ? `${tool.name}(${q})` : tool.name;
   },
-  renderBody: (tool) => <SessionSearchToolView tool={tool} />,
+  bodyComponent: SessionSearchToolView,
 };
 
 const WORKTREE_PRESENTER: ToolPresenter = {
@@ -171,7 +178,7 @@ const WORKTREE_PRESENTER: ToolPresenter = {
     const action = typeof tool.arguments?.action === "string" ? tool.arguments.action : undefined;
     return action ? `${tool.name}(${action})` : tool.name;
   },
-  renderBody: (tool) => <WorktreeToolView tool={tool} />,
+  bodyComponent: WorktreeToolView,
 };
 
 const SCHEDULE_PRESENTER: ToolPresenter = {
@@ -184,7 +191,7 @@ const SCHEDULE_PRESENTER: ToolPresenter = {
           : undefined;
     return t ? `${tool.name}(${t})` : tool.name;
   },
-  renderBody: (tool) => <ScheduleToolView tool={tool} />,
+  bodyComponent: ScheduleToolView,
 };
 
 const PEERS_PRESENTER: ToolPresenter = {
@@ -192,7 +199,7 @@ const PEERS_PRESENTER: ToolPresenter = {
     const target = typeof tool.arguments?.target === "string" ? tool.arguments.target : undefined;
     return target ? `${tool.name}(${target})` : tool.name;
   },
-  renderBody: (tool) => <PeersToolView tool={tool} />,
+  bodyComponent: PeersToolView,
 };
 
 const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
@@ -201,7 +208,7 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
       const p = displayToolPath(tool, workspaceCwd);
       return p ? `Read(${p})` : "Read";
     },
-    renderBody: (tool, workspaceCwd) => <FileToolView tool={tool} workspaceCwd={workspaceCwd} />,
+    bodyComponent: FileToolView,
   },
   write: {
     summarize: (tool, workspaceCwd) => {
@@ -209,9 +216,8 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
       return p ? `Write(${p})` : "Write";
     },
     extractDiff: extractWriteDiff,
-    renderBody: (tool, workspaceCwd) => (
-      <FileToolView tool={tool} diff={extractStoredDiff(tool)} workspaceCwd={workspaceCwd} />
-    ),
+    extractBodyDiff: extractStoredDiff,
+    bodyComponent: FileToolView,
   },
   edit: {
     summarize: (tool, workspaceCwd) => {
@@ -219,18 +225,12 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
       return p ? `Edit(${p})` : "Edit";
     },
     extractDiff: extractEditDiff,
-    renderBody: (tool, workspaceCwd) => {
-      return <FileToolView tool={tool} diff={extractEditDiff(tool)} workspaceCwd={workspaceCwd} />;
-    },
+    bodyComponent: FileToolView,
   },
   apply_patch: {
     summarize: () => "ApplyPatch",
     extractDiff: extractApplyPatchDiff,
-    renderBody: (tool, workspaceCwd) => {
-      return (
-        <FileToolView tool={tool} diff={extractApplyPatchDiff(tool)} workspaceCwd={workspaceCwd} />
-      );
-    },
+    bodyComponent: FileToolView,
   },
   bash: TERMINAL_PRESENTER,
   powershell: TERMINAL_PRESENTER,
@@ -267,11 +267,11 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
       const n = Array.isArray(tool.arguments?.todos) ? tool.arguments.todos.length : 0;
       return `Todo(${n} ${n === 1 ? "item" : "items"})`;
     },
-    renderBody: (tool) => <TodoToolView tool={tool} />,
+    bodyComponent: TodoToolView,
   },
   exit_plan_mode: {
     summarize: () => "Plan review",
-    renderBody: (tool) => <PlanToolView tool={tool} />,
+    bodyComponent: PlanToolView,
   },
   get_goal: GOAL_PRESENTER,
   create_goal: GOAL_PRESENTER,
@@ -281,22 +281,22 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
       const n = Array.isArray(tool.arguments?.questions) ? tool.arguments.questions.length : 0;
       return n > 0 ? `AskUserQuestion(${n})` : "AskUserQuestion";
     },
-    renderBody: (tool) => <AskUserQuestionView tool={tool} />,
+    bodyComponent: AskUserQuestionView,
   },
   mermaid: {
     summarize: () => "Mermaid diagram",
-    renderBody: (tool) => <MermaidToolView tool={tool} />,
+    bodyComponent: MermaidToolView,
   },
   codemode: {
     summarize: () => "Codemode (Lua)",
-    renderBody: (tool) => <CodemodeToolView tool={tool} />,
+    bodyComponent: CodemodeToolView,
   },
   codemode_wait: {
     summarize: (tool) =>
       typeof tool.arguments?.cell_id === "string"
         ? `codemode_wait(${tool.arguments.cell_id})`
         : "codemode_wait",
-    renderBody: (tool) => <CodemodeToolView tool={tool} />,
+    bodyComponent: CodemodeToolView,
   },
   subagent: SUBAGENT_PRESENTER,
   subagent_wait: SUBAGENT_PRESENTER,
@@ -308,12 +308,12 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
       const q = Array.isArray(tool.arguments?.queries) ? tool.arguments.queries[0] : undefined;
       return typeof q === "string" ? `WebSearch(${q})` : "WebSearch";
     },
-    renderBody: (tool) => <WebToolView tool={tool} />,
+    bodyComponent: WebToolView,
   },
   web_fetch: {
     summarize: (tool) =>
       typeof tool.arguments?.url === "string" ? `WebFetch(${tool.arguments.url})` : "WebFetch",
-    renderBody: (tool) => <WebToolView tool={tool} />,
+    bodyComponent: WebToolView,
   },
   session_search: SESSION_SEARCH_PRESENTER,
   session_event_search: SESSION_SEARCH_PRESENTER,
@@ -335,7 +335,7 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
       typeof tool.arguments?.handle === "string"
         ? `read_spill(${tool.arguments.handle})`
         : "read_spill",
-    renderBody: (tool) => <SpillToolView tool={tool} />,
+    bodyComponent: SpillToolView,
   },
 };
 
@@ -1044,6 +1044,17 @@ export function formatToolExtraDetails(tool: ToolCallView, diff: DiffViewProps |
   return JSON.stringify(Object.fromEntries(entries), null, 2);
 }
 
+export function hasRichToolBody(
+  tool: ToolCallView,
+  diff: DiffViewProps | null,
+  workspaceCwd?: string,
+): boolean {
+  const presenter = resolveToolPresenter(tool.name);
+  if (!presenter.bodyComponent) return false;
+  const bodyDiff = presenter.extractBodyDiff ? presenter.extractBodyDiff(tool) : diff;
+  return getRichToolHighlightTexts(tool, bodyDiff, workspaceCwd) !== null;
+}
+
 /**
  * Collect the exact text segments rendered with `<mark class="search-highlight">`
  * when `ToolCard` auto-expands for a transcript search match.
@@ -1056,8 +1067,8 @@ export function getToolRenderedHighlightTexts(
   const out: string[] = [presenter.summarize(tool, workspaceCwd)];
   const diff = presenter.extractDiff?.(tool) ?? null;
 
-  if (presenter.renderBody) {
-    const bodyDiff = tool.name === "write" ? extractStoredDiff(tool) : diff;
+  if (presenter.bodyComponent) {
+    const bodyDiff = presenter.extractBodyDiff ? presenter.extractBodyDiff(tool) : diff;
     const richTexts = getRichToolHighlightTexts(tool, bodyDiff, workspaceCwd);
     if (richTexts !== null) {
       out.push(...richTexts);

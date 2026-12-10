@@ -14,13 +14,15 @@ import {
   Wrench,
 } from "lucide-solid";
 import { BidiLabel, BidiText, SplitHighlightPath, stripBidiControls } from "@mare-web/node-renderer";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
 import {
   formatToolArgumentsText,
   formatToolExtraDetails,
   getToolPath,
+  hasRichToolBody,
   resolveToolPresenter,
   TOOL_OUTPUT_PREVIEW_CHARS,
 } from "./tool-registry";
@@ -28,24 +30,57 @@ import { Button } from "./ui/button";
 import { AppCollapsible, AppCollapsibleContent, AppCollapsibleTrigger } from "./ui/collapsible";
 
 function ToolTypeIcon(props: { name: string }) {
-  const n = props.name;
-  if (n === "read" || n === "write" || n === "edit" || n === "apply_patch") {
-    return <FileCode2 size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  }
-  if (n === "bash" || n === "powershell" || n.startsWith("terminal_") || n.startsWith("job_")) {
-    return <Terminal size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  }
-  if (n.startsWith("subagent")) return <Bot size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  if (n.startsWith("web_")) return <Globe size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  if (n === "todo_write") return <ListTodo size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  if (n === "mermaid") return <Workflow size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  if (n.startsWith("codemode")) return <Code2 size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  if (n.startsWith("worktree_")) return <GitBranch size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  if (n.startsWith("schedule_")) return <Clock size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  if (n === "grep" || n === "glob" || n.startsWith("session_")) {
-    return <Search size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />;
-  }
-  return <Wrench size={13} class="text-dim-foreground shrink-0" aria-hidden="true" />;
+  const kind = createMemo(() => {
+    const n = props.name;
+    if (n === "read" || n === "write" || n === "edit" || n === "apply_patch") return "file";
+    if (n === "bash" || n === "powershell" || n.startsWith("terminal_") || n.startsWith("job_")) {
+      return "terminal";
+    }
+    if (n.startsWith("subagent")) return "subagent";
+    if (n.startsWith("web_")) return "web";
+    if (n === "todo_write") return "todo";
+    if (n === "mermaid") return "mermaid";
+    if (n.startsWith("codemode")) return "codemode";
+    if (n.startsWith("worktree_")) return "worktree";
+    if (n.startsWith("schedule_")) return "schedule";
+    if (n === "grep" || n === "glob" || n.startsWith("session_")) return "search";
+    return "default";
+  });
+
+  return (
+    <Switch fallback={<Wrench size={13} class="text-dim-foreground shrink-0" aria-hidden="true" />}>
+      <Match when={kind() === "file"}>
+        <FileCode2 size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "terminal"}>
+        <Terminal size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "subagent"}>
+        <Bot size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "web"}>
+        <Globe size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "todo"}>
+        <ListTodo size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "mermaid"}>
+        <Workflow size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "codemode"}>
+        <Code2 size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "worktree"}>
+        <GitBranch size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "schedule"}>
+        <Clock size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+      <Match when={kind() === "search"}>
+        <Search size={13} class="text-muted-foreground shrink-0" aria-hidden="true" />
+      </Match>
+    </Switch>
+  );
 }
 
 export function toolMatchesSearchQuery(
@@ -149,10 +184,17 @@ export function ToolCard(props: {
         Boolean(extraDetails()) ||
         Boolean(props.tool.images && props.tool.images.length > 0)),
   );
-  const customBody = createMemo(() =>
-    open() && !showRaw() && presenter().renderBody
-      ? presenter().renderBody!(props.tool, props.workspaceCwd) ?? null
-      : null,
+  const bodyComponent = createMemo(() => presenter().bodyComponent);
+  const bodyDiff = createMemo(() => {
+    if (!open()) return null;
+    const fn = presenter().extractBodyDiff;
+    return fn ? fn(props.tool) : diffProps();
+  });
+  const hasRichBody = createMemo(
+    () => open() && hasRichToolBody(props.tool, diffProps(), props.workspaceCwd),
+  );
+  const showRichBody = createMemo(
+    () => Boolean(bodyComponent()) && hasRichBody() && !showRaw(),
   );
   const summaryText = createMemo(() => presenter().summarize(props.tool, props.workspaceCwd));
   const summaryPathParts = createMemo<{ prefix: string; dir: string; file: string } | null>(() => {
@@ -225,7 +267,7 @@ export function ToolCard(props: {
       </AppCollapsibleTrigger>
       <AppCollapsibleContent class="collapsible-body">
         <Show when={open()}>
-          <Show when={presenter().renderBody}>
+          <Show when={hasRichBody()}>
             <div class="flex justify-end">
               <Button
                 size="sm"
@@ -240,7 +282,7 @@ export function ToolCard(props: {
           </Show>
 
           <Show
-            when={customBody()}
+            when={showRichBody()}
             fallback={
               <>
                 <Show when={hasArguments()}>
@@ -305,7 +347,12 @@ export function ToolCard(props: {
               </>
             }
           >
-            {(rendered) => rendered()}
+            <Dynamic
+              component={bodyComponent()}
+              tool={props.tool}
+              diff={bodyDiff()}
+              workspaceCwd={props.workspaceCwd}
+            />
           </Show>
         </Show>
       </AppCollapsibleContent>
