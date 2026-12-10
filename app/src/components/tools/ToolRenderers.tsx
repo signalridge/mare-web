@@ -274,47 +274,102 @@ export function GoalToolView(props: { tool: ToolCallView }): JSX.Element | null 
   );
 }
 
+function formatAskUserAnswerValue(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const items = value
+      .filter((v) => v !== undefined && v !== null)
+      .map((v) => (typeof v === "string" ? v : JSON.stringify(v)))
+      .filter((v) => v.length > 0);
+    return items.length > 0 ? items.join(", ") : undefined;
+  }
+  const rec = asRecord(value);
+  if (rec && ("selected" in rec || "custom" in rec)) {
+    const selected = Array.isArray(rec.selected)
+      ? rec.selected.filter((v): v is string => typeof v === "string" && v.length > 0)
+      : typeof rec.selected === "string" && rec.selected.length > 0
+        ? [rec.selected]
+        : [];
+    const custom =
+      typeof rec.custom === "string" && rec.custom.trim().length > 0
+        ? rec.custom.trim()
+        : undefined;
+    const parts = [...selected, ...(custom ? [custom] : [])];
+    return parts.length > 0 ? parts.join(", ") : "Skipped";
+  }
+  return JSON.stringify(value);
+}
+
+function extractAskUserAnswers(payload: Record<string, unknown> | null): Record<string, string> {
+  if (!payload) return {};
+  const rawAnswers = payload.answers;
+  const out: Record<string, string> = {};
+  if (Array.isArray(rawAnswers)) {
+    rawAnswers.forEach((entry, idx) => {
+      const rec = asRecord(entry);
+      if (!rec) return;
+      const key = typeof rec.id === "string" && rec.id ? rec.id : String(idx);
+      const formatted = formatAskUserAnswerValue(rec);
+      if (formatted !== undefined) out[key] = formatted;
+    });
+    return out;
+  }
+  const source = asRecord(rawAnswers) ?? payload;
+  for (const [key, val] of Object.entries(source)) {
+    if (!asRecord(rawAnswers) && (key === "answers" || key === "note" || key === "error")) {
+      continue;
+    }
+    const formatted = formatAskUserAnswerValue(val);
+    if (formatted !== undefined) out[key] = formatted;
+  }
+  return out;
+}
+
 export function AskUserQuestionView(props: { tool: ToolCallView }): JSX.Element | null {
   const vm = createMemo(() => {
     const qs = Array.isArray(props.tool.arguments?.questions) ? props.tool.arguments.questions : [];
     const payload = asRecord(parseToolPayload(props.tool));
-    const answers = asRecord(payload?.answers) ?? asRecord(payload);
+    const answers = extractAskUserAnswers(payload);
+    const hasAnswers = Object.keys(answers).length > 0;
     const rawOut = rawOutputText(props.tool);
     if (qs.length === 0 && !rawOut) return null;
     const items = qs.map((q) => asRecord(q)).filter((q): q is Record<string, unknown> => Boolean(q));
-    return { items, answers, rawOut };
+    return { items, answers, hasAnswers, rawOut };
   });
+
+  const items = createMemo(() => vm()?.items ?? []);
+  const answerFor = (q: Record<string, unknown>, idx: number): string | undefined => {
+    const cur = vm();
+    if (!cur) return undefined;
+    const key = typeof q.id === "string" ? q.id : String(idx);
+    return cur.answers[key];
+  };
 
   return (
     <Show when={vm()}>
       {(m) => (
         <div class="rich-tool-panel" data-rich-tool="ask-user-question">
-          <For each={m().items}>
-            {(q, idx) => {
-              const key = typeof q.id === "string" ? q.id : String(idx());
-              const rawAns = m().answers?.[key];
-              const formatted =
-                rawAns === undefined || rawAns === null
-                  ? undefined
-                  : typeof rawAns === "string"
-                    ? rawAns
-                    : JSON.stringify(rawAns);
-              return (
-                <div class="rich-qa-row">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-medium text-foreground"><BidiText text={String(q.question ?? "")} /></span>
-                    <Show when={typeof q.header === "string"}>
-                      <span class="tool-meta-inline"><BidiLabel text={String(q.header)} /></span>
-                    </Show>
-                  </div>
-                  <Show when={formatted}>
-                    <div class="text-[13px] text-foreground font-medium">Answer: <BidiText text={formatted!} /></div>
+          <For each={items()}>
+            {(q, idx) => (
+              <div class="rich-qa-row">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium text-foreground"><BidiText text={String(q.question ?? "")} /></span>
+                  <Show when={typeof q.header === "string"}>
+                    <span class="tool-meta-inline"><BidiLabel text={String(q.header)} /></span>
                   </Show>
                 </div>
-              );
-            }}
+                <Show when={answerFor(q, idx())}>
+                  {(formatted) => (
+                    <div class="text-[13px] text-foreground font-medium">
+                      Answer: <BidiText text={formatted()} />
+                    </div>
+                  )}
+                </Show>
+              </div>
+            )}
           </For>
-          <Show when={m().rawOut && !m().answers}>
+          <Show when={m().rawOut && !m().hasAnswers}>
             <pre class="tool-pre"><BidiText text={m().rawOut} /></pre>
           </Show>
         </div>
@@ -1154,7 +1209,8 @@ export function getRichToolHighlightTexts(
   if (n === "ask_user_question") {
     const qs = Array.isArray(tool.arguments?.questions) ? tool.arguments.questions : [];
     const payload = asRecord(parseToolPayload(tool));
-    const answers = asRecord(payload?.answers) ?? asRecord(payload);
+    const answers = extractAskUserAnswers(payload);
+    const hasAnswers = Object.keys(answers).length > 0;
     const rawOut = rawOutputText(tool);
     if (qs.length === 0 && !rawOut) return null;
     const out: string[] = [];
@@ -1164,18 +1220,10 @@ export function getRichToolHighlightTexts(
         out.push(String(q.question ?? ""));
         if (typeof q.header === "string") out.push(q.header);
         const key = typeof q.id === "string" ? q.id : String(idx);
-        const rawAns = answers?.[key];
-        if (rawAns !== undefined && rawAns !== null) {
-          out.push(
-            Array.isArray(rawAns)
-              ? rawAns.join(", ")
-              : typeof rawAns === "string"
-                ? rawAns
-                : JSON.stringify(rawAns),
-          );
-        }
+        const ans = answers[key];
+        if (ans !== undefined) out.push(ans);
       });
-    if (rawOut && !answers) out.push(rawOut);
+    if (rawOut && !hasAnswers) out.push(rawOut);
     return out;
   }
 

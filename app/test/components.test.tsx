@@ -24,7 +24,11 @@ import {
   WebToolView,
 } from "../src/components/tools/ToolRenderers";
 import { MareThemeProvider, NodeView } from "@mare-web/node-renderer";
-import { aggregateEntryFileChanges, aggregateTimelineFileChanges } from "../src/components/tool-registry";
+import {
+  aggregateEntryFileChanges,
+  aggregateTimelineFileChanges,
+  getToolRenderedHighlightTexts,
+} from "../src/components/tool-registry";
 import { ToolCard } from "../src/components/ToolCard";
 import { keyboardEventToMareKey } from "../src/surfaces/keymap";
 import { CommandPalette } from "../src/surfaces/CommandPalette";
@@ -10358,5 +10362,83 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(goalPanel!.textContent).toContain("Tokens: 1850 / 5000");
     expect(goalPanel!.textContent).toContain("Rounds: 3 / 4");
     expect(goalPanel!.textContent).toContain("Blocker: Needs sign-off");
+  });
+
+  test("AskUserQuestionView renders official answers array payload and updates live when result arrives with unchanged questions reference", async () => {
+    const completedTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-ask-array",
+      name: "ask_user_question",
+      arguments: {
+        questions: [
+          { id: "runtime", header: "Runtime", question: "Which runtime?" },
+          { id: "notes", header: "Notes", question: "Any custom notes?" },
+          { id: "opt", header: "Optional", question: "Skip this?" },
+        ],
+      },
+      argumentsText: "{}",
+      output: "",
+      outputByteOffset: 0,
+      status: "completed",
+      details: {
+        answers: [
+          { id: "runtime", selected: ["Bun", "Node"], custom: "v1.4" },
+          { id: "notes", selected: [], custom: "Keep fast" },
+          { id: "opt", selected: [] },
+        ],
+      },
+    };
+
+    const completedRoot = mount(() => <ToolCard tool={completedTool} defaultExpanded />);
+    const completedPanel = completedRoot.querySelector('[data-rich-tool="ask-user-question"]');
+    expect(completedPanel).not.toBeNull();
+    expect(completedPanel!.textContent).toContain("Answer: Bun, Node, v1.4");
+    expect(completedPanel!.textContent).toContain("Answer: Keep fast");
+    expect(completedPanel!.textContent).toContain("Answer: Skipped");
+    expect(getToolRenderedHighlightTexts(completedTool)).toContain("Bun, Node, v1.4");
+    expect(getToolRenderedHighlightTexts(completedTool)).toContain("Keep fast");
+
+    // Live streaming update with the EXACT SAME arguments/questions object reference
+    const sharedArgs = {
+      questions: [{ id: "choice", header: "Deploy", question: "Deploy target?" }],
+    };
+    const [askTool, setAskTool] = createSignal<ToolCallView>({
+      type: "tool_call",
+      toolCallId: "tc-ask-stream-ref",
+      name: "ask_user_question",
+      arguments: sharedArgs,
+      argumentsText: JSON.stringify(sharedArgs),
+      output: "",
+      outputByteOffset: 0,
+      status: "running",
+    });
+
+    const streamRoot = mount(() => <ToolCard tool={askTool()} defaultExpanded />);
+    const streamPanel = streamRoot.querySelector('[data-rich-tool="ask-user-question"]');
+    expect(streamPanel).not.toBeNull();
+    expect(streamPanel!.textContent).toContain("Deploy target?");
+    expect(streamPanel!.textContent).not.toContain("Answer:");
+
+    const resultJson = JSON.stringify({
+      answers: [{ id: "choice", selected: ["Production"] }],
+    });
+    setAskTool({
+      type: "tool_call",
+      toolCallId: "tc-ask-stream-ref",
+      name: "ask_user_question",
+      arguments: sharedArgs,
+      argumentsText: JSON.stringify(sharedArgs),
+      output: resultJson,
+      resultText: resultJson,
+      outputByteOffset: resultJson.length,
+      status: "completed",
+      details: {
+        answers: [{ id: "choice", selected: ["Production"] }],
+      },
+    });
+
+    expect(streamRoot.querySelector('[data-rich-tool="ask-user-question"]')).toBe(streamPanel);
+    expect(streamPanel!.textContent).toContain("Answer: Production");
+    expect(streamPanel!.querySelector("pre.tool-pre")).toBeNull();
   });
 });
