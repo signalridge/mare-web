@@ -36,6 +36,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     for (let index = 0; index < props.items.length; index++) {
       const item = props.items[index]!;
       const title = item.title.toLowerCase();
+      const bareCmd = title.startsWith("/") ? title.slice(1).split(/\s+/)[0]! : "";
       const subtitle = (item.subtitle ?? "").toLowerCase();
       const category = item.category.toLowerCase();
       const shortcut = (item.shortcut ?? "").toLowerCase();
@@ -45,7 +46,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       } else if (title.startsWith(q)) {
         score = 1;
       } else if (title.includes(q)) {
-        score = 2;
+        score = item.category === "Command" && bareCmd !== q ? 2.5 : 2;
       } else if (shortcut.includes(q) || category.includes(q)) {
         score = 3;
       } else if (subtitle.includes(q)) {

@@ -1612,8 +1612,7 @@ export function App(props: AppProps) {
                 <div class="auth-banner" role="status" data-component="readonly-banner">
                   <div>
                     <strong>Read-only UI session.</strong> Interactive dialogs and approvals are currently
-                    inactive here — either another tab/client holds the UI responder lease or remote access
-                    is read-only (requires local loopback or <code>remote_admin</code>).
+                    inactive here because another tab/client holds the UI responder lease.
                   </div>
                   <button
                     type="button"

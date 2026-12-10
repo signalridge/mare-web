@@ -78,7 +78,6 @@ function makePanel(overrides: Partial<PanelView> = {}): PanelView {
     entry_url: "/panels/ci-fixture.html",
     scope: "session",
     requires_services: [{ service: "usage", methods: ["get"] }],
-    requires_remote_admin: false,
     order: 10,
     asset_epoch: "mg-1",
     dist_digest: DIGEST_A,
@@ -323,7 +322,7 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
         panel={makePanel({
           scope: "host",
           ready: false,
-          unavailable_reason: { code: "remote_admin_required" },
+          unavailable_reason: { code: "permission_denied" },
         })}
         theme={null}
         connectionGeneration={1}
@@ -332,7 +331,7 @@ describe("PanelHost sandboxed lifecycle & isolation", () => {
     ));
     await Bun.sleep(10);
     expect(rootUnavailable.querySelector("iframe")).toBeNull();
-    expect(rootUnavailable.textContent).toContain("remote_admin_required");
+    expect(rootUnavailable.textContent).toContain("permission_denied");
   });
 
   test("capability signature change on dynamic panel triggers DISPOSE and remount even with same asset_epoch", async () => {
@@ -1185,7 +1184,7 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
         asset_epoch: "ep-dev-1",
         dist_digest: DIGEST_B,
         ready: false,
-        unavailable_reason: "requires remote_admin privilege",
+        unavailable_reason: "requires permission to open",
       }),
       makePanel({
         plugin: "bad-plugin",
@@ -1254,7 +1253,7 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
     expect(root.textContent).toContain("v1.2.3");
     expect(root.textContent).toContain("ep-rel-1");
     expect(root.textContent).toContain("missing active session kernel");
-    expect(root.textContent).toContain("requires remote_admin privilege");
+    expect(root.textContent).toContain("requires permission to open");
     expect(root.textContent).toContain("integrity_failed: digest mismatch");
 
     // Only the ready panel has an Open button; unavailable panels never mount iframes

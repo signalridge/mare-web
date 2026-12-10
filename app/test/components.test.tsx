@@ -6384,7 +6384,6 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
         entry_url: "/panels/sched.html",
         requires_services: [],
         methods: [],
-        requires_remote_admin: false,
         ready: true,
         order: 1,
         provenance: {
