@@ -36,7 +36,8 @@ export function CommandPalette(props: CommandPaletteProps) {
     for (let index = 0; index < props.items.length; index++) {
       const item = props.items[index]!;
       const title = item.title.toLowerCase();
-      const bareCmd = title.startsWith("/") ? title.slice(1).split(/\s+/)[0]! : "";
+      const bareCmd =
+        item.category === "Command" && title.startsWith("/") ? title.slice(1).split(/\s+/)[0]! : "";
       const subtitle = (item.subtitle ?? "").toLowerCase();
       const category = item.category.toLowerCase();
       const shortcut = (item.shortcut ?? "").toLowerCase();

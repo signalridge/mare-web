@@ -765,6 +765,32 @@ describe("Plugin UI surfaces", () => {
     expect(ran).toEqual(["compact"]);
   });
 
+  test("CommandPalette keeps title order for non-command items whose title starts with a slash", async () => {
+    let open = true;
+    const ran: string[] = [];
+    mount(() => (
+      <CommandPalette
+        open={open}
+        onClose={() => {
+          open = false;
+        }}
+        items={[
+          { id: "a", category: "Session", title: "OAuth login", run: () => { ran.push("login"); } },
+          { id: "b", category: "Session", title: "/oauth callback", run: () => { ran.push("callback"); } },
+        ]}
+      />
+    ));
+
+    await Bun.sleep(20);
+    const palette = document.querySelector('[data-component="command-palette"]') as HTMLElement;
+    const input = palette.querySelector("input") as HTMLInputElement;
+    input.value = "oauth";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(0);
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(ran).toEqual(["login"]);
+  });
+
   test("Composer allows literal '?' when empty (#52) and ToolCard/ReasoningBlock respect expandSignal (Ctrl+O)", async () => {
     let helpOpened = 0;
     const compRoot = mount(() => (
