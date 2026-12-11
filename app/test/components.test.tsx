@@ -739,6 +739,32 @@ describe("Plugin UI surfaces", () => {
     expect(ran).toEqual(["model"]);
   });
 
+  test("CommandPalette ranks a command-name prefix match above a session title substring match", async () => {
+    let open = true;
+    const ran: string[] = [];
+    mount(() => (
+      <CommandPalette
+        open={open}
+        onClose={() => {
+          open = false;
+        }}
+        items={[
+          { id: "s", category: "Session", title: "Debug compaction", run: () => { ran.push("session"); } },
+          { id: "c", category: "Command", title: "/compact [focus]", run: () => { ran.push("compact"); } },
+        ]}
+      />
+    ));
+
+    await Bun.sleep(20);
+    const palette = document.querySelector('[data-component="command-palette"]') as HTMLElement;
+    const input = palette.querySelector("input") as HTMLInputElement;
+    input.value = "compac";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(0);
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(ran).toEqual(["compact"]);
+  });
+
   test("Composer allows literal '?' when empty (#52) and ToolCard/ReasoningBlock respect expandSignal (Ctrl+O)", async () => {
     let helpOpened = 0;
     const compRoot = mount(() => (
