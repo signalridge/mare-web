@@ -1279,9 +1279,22 @@ export function createSessionsSlice(ctx: StoreContext) {
         prevActive,
         targetSummary,
       );
-      await rpc.call("session.archive", { session_id: sessionId });
+      let partialFailure: string | null = null;
+      try {
+        await rpc.call("session.archive", { session_id: sessionId });
+      } catch (archiveErr) {
+        // The parent is archived; only some child sessions failed.
+        if (!(archiveErr instanceof RpcCallError && archiveErr.rpcCode === "session.partial_failure")) {
+          throw archiveErr;
+        }
+        partialFailure = formatSessionMutationError("archive", archiveErr);
+      }
       broadcastSessionSync("session-archived", sessionId);
-      actions.pushToast("Session archived.", "info");
+      if (partialFailure) {
+        actions.pushToast(partialFailure, "warning");
+      } else {
+        actions.pushToast("Session archived.", "info");
+      }
       archivingPending = false;
       await retireSessionAndSelectNext(sessionId, wasActive, myTransGen, true);
     } catch (err) {
