@@ -249,6 +249,8 @@ export interface StoreRuntime {
   >;
   hasLivePermission: boolean;
   failedPromptRetry: { key: string; requestId: string } | null;
+  pendingCreateRetry: { key: string; requestId: string } | null;
+  stopGen: number;
   localQueueAttachments: Map<string, LocalQueueEntry>;
   toastActivitySeq: number;
   overlayActivitySeq: number;

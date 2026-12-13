@@ -1,4 +1,3 @@
-import { RpcCallError } from "../rpc/client";
 import type { QueuedInput } from "../rpc/types";
 import { resolveSessionDisplayTitle } from "./composerDrafts";
 import {
@@ -8,7 +7,9 @@ import {
   formatAttachedFileOpenTag,
   hasImageBytes,
   imagesMetaCompatible,
+  isRetriableRpcError,
   localReceiptMatchesServerItem,
+  makeRequestId,
   nonEmptyStr,
 } from "./storeHelpers";
 import type { ComposerAttachment, QueueMergeMode, StoreContext } from "./storeTypes";
@@ -241,24 +242,6 @@ export function createQueueSlice(ctx: StoreContext) {
     return parts.length > 0 ? parts : text;
   }
 
-  function isRetriableSendError(err: unknown): boolean {
-    if (err instanceof RpcCallError) {
-      if (
-        err.rpcCode === "disconnected" ||
-        err.rpcCode === "cancelled" ||
-        err.rpcCode === "timeout" ||
-        err.rpcCode === "transport"
-      ) {
-        return true;
-      }
-      if (!err.rpcCode && /closed|disconnect|timeout|network|reset|abort/i.test(err.message)) {
-        return true;
-      }
-      return false;
-    }
-    return true;
-  }
-
   function recordLocalQueueReceipt(
     sessionId: string,
     transGen: number,
@@ -341,9 +324,7 @@ export function createQueueSlice(ctx: StoreContext) {
     const requestId =
       retryKey && runtime.failedPromptRetry?.key === retryKey
         ? runtime.failedPromptRetry.requestId
-        : typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        : makeRequestId();
 
     try {
       if (isSlash) {
@@ -612,7 +593,7 @@ export function createQueueSlice(ctx: StoreContext) {
         recordLocalQueueReceipt(s.session_id, gen, res.input_id, attachments ?? [], trimmed);
       }
     } catch (err) {
-      if (retryKey && isRetriableSendError(err)) {
+      if (retryKey && isRetriableRpcError(err)) {
         runtime.failedPromptRetry = { key: retryKey, requestId };
       } else {
         runtime.failedPromptRetry = null;
