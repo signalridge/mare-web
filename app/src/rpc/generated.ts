@@ -4038,6 +4038,33 @@ export interface RpcMethods {
     registration_id: string;
   };
   };
+  "subagent.resume": {
+    params: {
+    prompt: string;
+    subagent_id: string;
+    session_id: string;
+    expected_epoch?: string;
+  };
+    result: {
+    ended_at_ms?: number;
+    error?: {
+      code: string;
+      data?: unknown;
+      message: string;
+    };
+    error_kind?: string;
+    label?: string;
+    name?: string;
+    parent_session_id?: string;
+    run_id?: string;
+    seq?: number;
+    started_at_ms: number;
+    status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+    subagent_id: string;
+    task?: string;
+    type?: string;
+  };
+  };
   "subagent.start": {
     params: {
     config?: Record<string, unknown>;

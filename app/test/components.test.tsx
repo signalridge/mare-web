@@ -5295,7 +5295,7 @@ describe("Studio workbench shell & harness layout", () => {
     const toggleBtn = settingsView.querySelector('button[aria-label="Toggle ui.reduce_motion"]') as HTMLButtonElement;
     toggleBtn.click();
     await Bun.sleep(10);
-    (Array.from(settingsView.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    (Array.from(settingsView.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply overrides")) as HTMLButtonElement).click();
     await Bun.sleep(25);
     const optSetCall = sent.find((m) => m.method === "options.set");
     expect(optSetCall).toBeDefined();
@@ -5743,7 +5743,7 @@ describe("Studio workbench shell & harness layout", () => {
     intInput.dispatchEvent(new Event("input", { bubbles: true }));
     await Bun.sleep(10);
     expect(root.querySelector('[data-component="option-validation-error"]')?.textContent).toContain("integer");
-    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply overrides")) as HTMLButtonElement).click();
     await Bun.sleep(15);
     expect(sent.filter((m) => m.method === "options.set").length).toBe(0);
     const errBanner = root.querySelector('[data-component="settings-save-banner"]') as HTMLElement;
@@ -5759,7 +5759,7 @@ describe("Studio workbench shell & harness layout", () => {
     objInput.dispatchEvent(new Event("input", { bubbles: true }));
     await Bun.sleep(10);
 
-    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply overrides")) as HTMLButtonElement).click();
     await Bun.sleep(25);
     const setCall = sent.find((m) => m.method === "options.set");
     expect(setCall?.params?.values).toEqual({
@@ -5774,7 +5774,7 @@ describe("Studio workbench shell & harness layout", () => {
     intInputAfterReload.value = "30";
     intInputAfterReload.dispatchEvent(new Event("input", { bubbles: true }));
     await Bun.sleep(10);
-    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply overrides")) as HTMLButtonElement).click();
     await Bun.sleep(25);
     const deniedBanner = root.querySelector('[data-component="settings-save-banner"]') as HTMLElement;
     expect(deniedBanner.className).toContain("error");
@@ -6208,7 +6208,7 @@ describe("Studio workbench shell & harness layout", () => {
     expect(Array.from(policySelect.options).map((o) => o.value)).toEqual(["string", "json"]);
     await Bun.sleep(10);
 
-    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply to session")) as HTMLButtonElement).click();
+    (Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.includes("Apply overrides")) as HTMLButtonElement).click();
     await Bun.sleep(25);
     const setCall = sent.find((m) => m.method === "options.set");
     expect(setCall?.params?.values).toEqual({

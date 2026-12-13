@@ -1136,7 +1136,7 @@ export function SettingsView(props: {
       />
 
       <div class="mgmt-banner">
-        Runtime overrides apply to the active session only. Secrets and redacted credentials are read-only; persistent configuration files live in your host setup.
+        Runtime overrides apply immediately to the selected session (and, when applied to the default session, become runtime defaults for newly created sessions until /reload or /reload config). Secrets and redacted credentials are read-only; persistent configuration files live in your host setup.
       </div>
 
       <Show when={(described()?.warnings?.length ?? 0) > 0}>
@@ -1485,7 +1485,7 @@ export function SettingsView(props: {
               Discard
             </Button>
             <Button size="sm" variant="primary" disabled={saving()} onClick={() => void applyEdits()}>
-              {saving() ? "Applying…" : "Apply to session"}
+              {saving() ? "Applying…" : "Apply overrides"}
             </Button>
           </div>
         </div>
