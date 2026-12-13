@@ -362,7 +362,9 @@ export function App(props: AppProps) {
       (!ed.session_id || ed.session_id === activeSid)
     ) {
       lastSyncedEditorRev = ed.revision;
-      api.setDraft(ed.text);
+      if (api.getDraft() !== ed.text) {
+        api.setDraft(ed.text);
+      }
       return;
     }
     if (ed.revision === 0 && ed.text === "") {
@@ -854,10 +856,15 @@ export function App(props: AppProps) {
         title: `Open panel: ${panel.title}`,
         subtitle: `${panel.plugin}/${panel.panel_id} · ${panel.scope} · ${panel.slot}${panel.ready ? "" : " (unavailable)"}`,
         run: () => {
-          setMainPanelTriggerEl(null);
           if (panel.slot === "main") {
-            setActiveView("thread");
+            requestViewChange("thread", () => {
+              setMainPanelTriggerEl(null);
+              openInspectorTab("runtime");
+              store.openPanelInSlot(panel);
+            });
+            return;
           }
+          setMainPanelTriggerEl(null);
           openInspectorTab("runtime");
           store.openPanelInSlot(panel);
         },
@@ -869,7 +876,12 @@ export function App(props: AppProps) {
         category: "Session",
         title: resolveSessionDisplayTitle(sess, store.sessionPreviews()),
         subtitle: `${stripBidiControls(sess.cwd)} · ${sess.session_id.slice(0, 8)}`,
-        run: () => void store.switchSession(sess.session_id),
+        run: () => {
+          requestViewChange("thread", () => {
+            pendingPeekTarget = null;
+            void store.switchSession(sess.session_id);
+          });
+        },
       });
     }
     if (store.activeSession()?.session_id) {
@@ -879,7 +891,11 @@ export function App(props: AppProps) {
         title: "Archive current session",
         run: () => {
           const sid = store.activeSession()?.session_id;
-          if (sid) void store.archiveSession(sid);
+          if (!sid) return;
+          requestViewChange("thread", () => {
+            pendingPeekTarget = null;
+            void store.archiveSession(sid);
+          });
         },
       });
     }

@@ -85,6 +85,9 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
     setPendingDialogs,
   } = signals;
 
+  let lastServerEditorText = "";
+  let pendingSetEditorOverride: { sessionId: string | null; expectedServerText: string } | null = null;
+
   function loadDismissedOverlaysMap(): Record<string, string[]> {
     if (!persistTabSession) return {};
     const raw = safeStorageGet("session", DISMISSED_OVERLAYS_STORAGE_KEY);
@@ -175,6 +178,8 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
     setEditorConfig(null);
     setEditorHint(null);
     setEditorState(null);
+    lastServerEditorText = "";
+    pendingSetEditorOverride = null;
     setFlags({});
     runtime.presentationClearGen += 1;
     runtime.presentationCache.clear();
@@ -365,6 +370,8 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
     setWorkingDetail(snap.working?.detail ?? null);
     setEditorConfig(snap.editor_config ?? null);
     setEditorHint(snap.editor_hint ? snap.editor_hint : null);
+    lastServerEditorText = snap.editor_state?.text ?? "";
+    pendingSetEditorOverride = null;
     setEditorState(snap.editor_state ?? null);
     setFlags(snap.flags ? { ...snap.flags } : {});
     for (const w of snap.widgets ?? []) upsertWidget(w);
@@ -441,14 +448,14 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
       applyOverlayState(payload as unknown as UiOverlayParams);
       return;
     }
-    if (params.component === "working" && payload) {
-      const w = payload as unknown as UiWorkingSnapshot;
-      setWorkingLabel(w.label ?? null);
-      setWorkingDetail(w.detail ?? null);
+    if (params.component === "working") {
+      const w = (payload ?? null) as UiWorkingSnapshot | null;
+      setWorkingLabel(w?.label ?? null);
+      setWorkingDetail(w?.detail ?? null);
       return;
     }
     if (params.component === "editor" && payload && "text" in payload) {
-      setEditorState(payload as unknown as UiEditorStateParams);
+      applyEditorStateNotification(payload as unknown as UiEditorStateParams);
       return;
     }
     if (params.component.startsWith("widget:") || params.component === "status") {
@@ -677,6 +684,44 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
     return promise;
   }
 
+  function computeExpectedServerEditorText(
+    serverText: string,
+    params: UiSetEditorParams,
+  ): string {
+    const incoming = params.text ?? "";
+    if (params.keep_draft && serverText.length > 0) {
+      return serverText;
+    }
+    if (params.prepend && serverText.length > 0) {
+      return incoming ? `${incoming}\n\n${serverText}` : serverText;
+    }
+    return incoming;
+  }
+
+  function applyEditorStateNotification(params: UiEditorStateParams): void {
+    const targetSid = nonEmptyStr(params.session_id) ?? activeSession()?.session_id ?? null;
+    const pending = pendingSetEditorOverride;
+    pendingSetEditorOverride = null;
+    const incomingText = params.text ?? "";
+    lastServerEditorText = incomingText;
+    if (
+      pending &&
+      (!pending.sessionId || !targetSid || pending.sessionId === targetSid) &&
+      incomingText === pending.expectedServerText
+    ) {
+      setEditorState((prev) => {
+        const preservedText = prev?.text ?? "";
+        return {
+          ...params,
+          text: preservedText,
+          cursor: Array.from(preservedText).length,
+        };
+      });
+      return;
+    }
+    setEditorState(params);
+  }
+
   function registerUiHandlers(): void {
     rpc.onCallback<ApprovalRequestParams, ApprovalRequestResult>(
       "approval.request",
@@ -757,28 +802,30 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
     rpc.onNotification<UiOverlayParams>("ui.overlay", applyOverlayState);
     rpc.onNotification<UiResponderChangedParams>("ui.responder_changed", handleResponderChanged);
     rpc.onNotification<UiResponderChangedParams>("ui/responder-changed", handleResponderChanged);
-    rpc.onNotification<{ session_id?: string | null; label?: string | null; detail?: string | null }>(
-      "ui.working",
-      (params) => {
-        if (!params || !isActiveSessionTarget(params.session_id)) return;
-        setWorkingLabel(params.label ?? null);
-        setWorkingDetail(params.detail ?? null);
-      },
-    );
     rpc.onNotification<UiEditorStateParams>("ui.editor_state", (params) => {
       if (!params || !isActiveSessionTarget(params.session_id)) return;
-      setEditorState(params);
+      applyEditorStateNotification(params);
     });
     rpc.onNotification<UiSetEditorParams>("ui.set_editor", (params) => {
       if (!params || !isActiveSessionTarget(params.session_id)) return;
+      const expectedServerText = computeExpectedServerEditorText(lastServerEditorText, params);
+      const targetSid = nonEmptyStr(params.session_id) ?? activeSession()?.session_id ?? null;
+      let resolvedLocalText = "";
       setEditorState((prev) => {
         const curText = prev?.text ?? "";
-        if (params.keep_draft && curText.length > 0) return prev;
+        if (params.keep_draft && curText.length > 0) {
+          resolvedLocalText = curText;
+          return prev;
+        }
         let nextText = params.text ?? "";
         if (params.prepend && curText.length > 0) {
-          if (!nextText) return prev;
+          if (!nextText) {
+            resolvedLocalText = curText;
+            return prev;
+          }
           nextText = `${nextText}\n\n${curText}`;
         }
+        resolvedLocalText = nextText;
         return {
           session_id: params.session_id ?? prev?.session_id ?? activeSession()?.session_id,
           text: nextText,
@@ -790,6 +837,11 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
           revision: (prev?.revision ?? 0) + 1,
         };
       });
+      if ((params.keep_draft || params.prepend) && resolvedLocalText !== expectedServerText) {
+        pendingSetEditorOverride = { sessionId: targetSid, expectedServerText };
+      } else {
+        pendingSetEditorOverride = null;
+      }
     });
     rpc.onNotification<UiEditorHintParams>("ui.editor_hint", (params) => {
       if (!params || !isActiveSessionTarget(params.session_id)) return;

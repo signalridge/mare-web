@@ -11,7 +11,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-solid";
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import { RpcCallError } from "../rpc/client";
 import type {
   ConfigDescribeResult,
@@ -982,52 +982,71 @@ export function SettingsView(props: {
   onRegisterApi?: (api: { discardDrafts: () => void; pendingCount: () => number }) => void;
 }) {
   const [described, setDescribed] = createSignal<ConfigDescribeResult | null>(null);
-  const [optionValues, setOptionValues] = createSignal<Record<string, unknown>>({});
   const [draftEdits, setDraftEdits] = createSignal<Record<string, DraftOptionState>>({});
   const [filter, setFilter] = createSignal("");
   const [loading, setLoading] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [failure, setFailure] = createSignal<{ kind: "denied" | "missing" | "error"; message: string } | null>(null);
   const [saveBanner, setSaveBanner] = createSignal<{ level: "success" | "error" | "info"; text: string } | null>(null);
+  const activeSessionId = createMemo(() => props.store.activeSession()?.session_id);
+  let loadGen = 0;
 
   const canSetOptions = () =>
-    Boolean(props.store.activeSession()) && props.store.hasMethod("options.set");
+    Boolean(activeSessionId()) && props.store.hasMethod("options.set");
 
-  const load = async () => {
+  const load = async (clearDrafts = false) => {
     if (props.store.connectionState() !== "connected") return;
     if (props.store.methodExplicitlyMissing("config.describe") && props.store.methodExplicitlyMissing("options.get")) {
       setFailure({ kind: "missing", message: "Host does not expose configuration inspection." });
       return;
     }
+    const gen = ++loadGen;
+    const sid = activeSessionId();
+    const canGetOptions = Boolean(sid) && props.store.hasMethod("options.get");
+    const canDescribeConfig = props.store.hasMethod("config.describe");
     setLoading(true);
     setFailure(null);
-    setDraftEdits({});
+    if (clearDrafts) setDraftEdits({});
     try {
       const [cfgRes, optRes] = await Promise.allSettled([
-        props.store.hasMethod("config.describe") ? props.store.describeConfig() : Promise.resolve(null),
-        props.store.activeSession() && props.store.hasMethod("options.get")
-          ? props.store.getOptions()
-          : Promise.resolve({}),
+        canDescribeConfig ? props.store.describeConfig() : Promise.resolve(null),
+        canGetOptions ? props.store.getOptions(undefined, true) : Promise.resolve(null),
       ]);
-      if (cfgRes.status === "fulfilled" && cfgRes.value) {
-        setDescribed(cfgRes.value);
-      } else if (cfgRes.status === "rejected") {
-        setFailure(classifyRpcFailure(cfgRes.reason));
-      }
-      if (optRes.status === "fulfilled" && optRes.value) {
-        setOptionValues(optRes.value);
-      } else if (optRes.status === "rejected" && cfgRes.status === "fulfilled") {
-        setFailure(classifyRpcFailure(optRes.reason));
+      if (gen !== loadGen) return;
+      const warnings = cfgRes.status === "fulfilled" ? (cfgRes.value?.warnings ?? []) : [];
+      if (canGetOptions && optRes.status === "fulfilled" && optRes.value) {
+        setDescribed({
+          options: optRes.value as Record<string, OptionDescriptor>,
+          warnings,
+        });
+      } else {
+        if (cfgRes.status === "fulfilled" && cfgRes.value) {
+          setDescribed(cfgRes.value);
+        } else if (cfgRes.status === "rejected") {
+          setFailure(classifyRpcFailure(cfgRes.reason));
+        }
+        if (optRes.status === "rejected" && cfgRes.status === "fulfilled") {
+          setFailure(classifyRpcFailure(optRes.reason));
+        }
       }
     } finally {
-      setLoading(false);
+      if (gen === loadGen) {
+        setLoading(false);
+      }
     }
   };
 
+  let prevLoadedSessionId: string | undefined;
+  let hasLoadedSession = false;
   createEffect(() => {
-    void props.store.activeSession()?.session_id;
+    const sid = activeSessionId();
     if (props.store.connectionState() === "connected") {
-      void load();
+      const sessionChanged = hasLoadedSession && sid !== prevLoadedSessionId;
+      hasLoadedSession = true;
+      prevLoadedSessionId = sid;
+      untrack(() => {
+        void load(sessionChanged);
+      });
     }
   });
 
@@ -1042,13 +1061,12 @@ export function SettingsView(props: {
 
   const rows = createMemo(() => {
     const descMap = described()?.options ?? {};
-    const vals = optionValues();
-    const keys = Array.from(new Set([...Object.keys(descMap), ...Object.keys(vals)])).sort();
+    const keys = Object.keys(descMap).sort();
     const q = filter().trim().toLowerCase();
     return keys
       .map((key) => {
-        const desc: OptionDescriptor = descMap[key] ?? { effective: vals[key] };
-        const current = key in vals ? vals[key] : desc.effective;
+        const desc: OptionDescriptor = descMap[key] ?? {};
+        const current = desc.effective;
         const isSecret = Boolean(
           desc.redacted || desc.effective === "[REDACTED]" || current === "[REDACTED]",
         );
@@ -1089,8 +1107,9 @@ export function SettingsView(props: {
         setSaveBanner({ level: "info", text: "No writable session overrides to apply." });
         return;
       }
+      setDraftEdits({});
       setSaveBanner({ level: "success", text: "Applied runtime session overrides." });
-      await load();
+      await load(true);
     } catch (err) {
       const classified = classifyRpcFailure(err);
       setSaveBanner({

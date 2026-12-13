@@ -358,7 +358,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     try {
       const res = await rpc.call<UiAttachResult>("ui.attach", {
         session_id: sessionId,
-        takeover: [],
+        takeover: ["working"],
         viewport: viewport(),
       });
       if (

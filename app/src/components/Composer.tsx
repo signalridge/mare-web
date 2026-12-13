@@ -178,6 +178,7 @@ export function Composer(props: ComposerProps) {
 
   const localDrafts = new Map<string, SessionComposerDraft>();
   const fetchedDirs = new Map<string, string[]>();
+  const [hasBoundSession, setHasBoundSession] = createSignal(false);
   let prevSessionId: string | undefined;
   let sessionGeneration = 0;
   let reservedAttachmentCount = 0;
@@ -215,20 +216,39 @@ export function Composer(props: ComposerProps) {
     fetchedDirs.clear();
     setRemoteFiles([]);
     if (prevSessionId && prevSessionId !== nextSid) {
-      persistCurrentDraft(prevSessionId);
+      if (nextSid) {
+        persistCurrentDraft(prevSessionId);
+      }
       setQueuedSubmitBeforeReady(null);
     }
-    if (nextSid && prevSessionId !== nextSid) {
+    if (prevSessionId && !nextSid) {
       sessionGeneration += 1;
       reservedAttachmentCount = 0;
       reservedAttachmentBytes = 0;
       setSending(false);
-      const saved =
-        untrack(() => props.getSessionDraft?.(nextSid)) ??
-        localDrafts.get(nextSid) ??
-        null;
-      const preTypedText = !prevSessionId ? untrack(text) : "";
-      const preTypedAtts = !prevSessionId ? untrack(attachments) : [];
+      setHistory([]);
+      setText("");
+      setCaretPos(0);
+      setAttachments([]);
+      setHistoryCursor(-1);
+      setDraftBeforeHistory("");
+      setSlashDismissed(false);
+      setMentionDismissed(false);
+      setEditingQueueId(null);
+      setEditingQueueText("");
+      props.onDraftChange?.("");
+      queueMicrotask(autoResize);
+    } else if (nextSid && prevSessionId !== nextSid) {
+      sessionGeneration += 1;
+      reservedAttachmentCount = 0;
+      reservedAttachmentBytes = 0;
+      setSending(false);
+      const saved = props.getSessionDraft
+        ? untrack(() => props.getSessionDraft!(nextSid))
+        : (localDrafts.get(nextSid) ?? null);
+      const isInitialBind = !untrack(hasBoundSession);
+      const preTypedText = isInitialBind ? untrack(text) : "";
+      const preTypedAtts = isInitialBind ? untrack(attachments) : [];
       const hasPreTyped = preTypedText.length > 0 || preTypedAtts.length > 0;
       const keptSavedText = saved?.text?.trimEnd() ?? "";
       const nextText =
@@ -244,6 +264,7 @@ export function Composer(props: ComposerProps) {
           history: nextHist,
         });
       }
+      setHasBoundSession(true);
       setHistory(nextHist);
       setText(nextText);
       setCaretPos(nextText.length);
@@ -542,7 +563,7 @@ export function Composer(props: ComposerProps) {
         setText(val);
         props.onDraftChange?.(val);
         setCaretPos(val.length);
-        setAttachments(currentAttachments);
+        setAttachments(mergeDraftAttachments(currentAttachments, attachments()));
         persistCurrentDraft(targetSid);
         queueMicrotask(autoResize);
       }
@@ -558,16 +579,19 @@ export function Composer(props: ComposerProps) {
     }
   };
 
+  const canQueuePreReady = () =>
+    !props.sessionId && !hasBoundSession() && queuedSubmitBeforeReady() === null;
+
   createEffect(() => {
     const queued = queuedSubmitBeforeReady();
     if (!queued) return;
     if (props.disabled) {
       setQueuedSubmitBeforeReady(null);
-      if (!text()) {
+      if (!untrack(text)) {
         setText(queued.val);
         props.onDraftChange?.(queued.val);
         setCaretPos(queued.val.length);
-        setAttachments(queued.attachments);
+        setAttachments(mergeDraftAttachments(queued.attachments, untrack(attachments)));
         queueMicrotask(autoResize);
       }
       return;
@@ -588,6 +612,7 @@ export function Composer(props: ComposerProps) {
     const val = text().trim();
     const currentAttachments = attachments();
     if ((!val && currentAttachments.length === 0) || props.disabled || sending()) return;
+    if (props.canSubmit === false && !canQueuePreReady()) return;
     const gen = sessionGeneration;
     const targetSid = props.sessionId;
     if (val) {
@@ -796,6 +821,7 @@ export function Composer(props: ComposerProps) {
   const canSend = () =>
     !props.disabled &&
     !sending() &&
+    (props.canSubmit !== false || canQueuePreReady()) &&
     (Boolean(text().trim()) || attachments().length > 0);
 
   const attachButton = (
