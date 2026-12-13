@@ -92,6 +92,10 @@ export function splitMultiFileDiff(
         currentPath = m[1]!.trim();
         bucket.push(line);
       } else {
+        const move = /^\*\*\* Move to:\s*(.+)$/.exec(line);
+        if (move && currentPath) {
+          currentPath = move[1]!.trim();
+        }
         bucket.push(line);
       }
     }

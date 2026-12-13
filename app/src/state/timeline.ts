@@ -221,11 +221,9 @@ export function applyTimelineEventImmutable(
           const kind = typeof data.kind === "string" ? data.kind : "text";
           if (kind === "text" || kind === "reasoning" || kind === "thinking") {
             const blockKind = kind === "text" ? "text" : "reasoning";
-            for (let j = entry.blocks.length - 1; j >= 0; j--) {
-              if (entry.blocks[j]!.type === blockKind) {
-                blockIdx = j;
-                break;
-              }
+            const lastIdx = entry.blocks.length - 1;
+            if (lastIdx >= 0 && entry.blocks[lastIdx]!.type === blockKind) {
+              blockIdx = lastIdx;
             }
           } else if (kind === "tool_arguments") {
             const deltaCid =
@@ -967,21 +965,10 @@ export function applyTimelineEvent(
       if (!assistant) return { offsetMismatch: false };
       // Cumulative byte offsets per (item, kind) stay continuous across interleaved blocks (#29 C-12).
       let expectedOffset = 0;
-      let target: Extract<AssistantBlock, { type: "text" | "reasoning" }> | undefined;
       for (const b of assistant.blocks) {
         if (b.type === blockKind) {
           expectedOffset += b.byteOffset;
-          target = b;
         }
-      }
-      if (!target) {
-        if (offset !== 0) return { offsetMismatch: true };
-        const created: Extract<AssistantBlock, { type: "text" | "reasoning" }> =
-          blockKind === "reasoning"
-            ? { type: "reasoning", text: "", byteOffset: 0, startedAtMs: Date.now() }
-            : { type: "text", text: "", byteOffset: 0 };
-        assistant.blocks.push(created);
-        target = created;
       }
       if (offset < expectedOffset) {
         // Duplicate delta already covered before snapshot cut.
@@ -989,6 +976,17 @@ export function applyTimelineEvent(
       }
       if (offset > expectedOffset) {
         return { offsetMismatch: true };
+      }
+      const lastBlock = assistant.blocks[assistant.blocks.length - 1];
+      let target: Extract<AssistantBlock, { type: "text" | "reasoning" }>;
+      if (lastBlock && lastBlock.type === blockKind) {
+        target = lastBlock;
+      } else {
+        target =
+          blockKind === "reasoning"
+            ? { type: "reasoning", text: "", byteOffset: 0, startedAtMs: Date.now() }
+            : { type: "text", text: "", byteOffset: 0 };
+        assistant.blocks.push(target);
       }
       target.text += delta;
       target.byteOffset += utf8ByteLength(delta);
@@ -1119,6 +1117,15 @@ export function applyTimelineEvent(
       const existingIdx = entries.findIndex((e) => e.kind === "assistant" && e.id === itemId);
       const msg = item.message;
       const finalizedBlocks = msg ? messageToBlocks(msg) : [];
+      const acceptEmptyBlocks =
+        Boolean(msg) &&
+        !payloadTruncated &&
+        (status === "cancelled" ||
+          status === "failed" ||
+          item.status === "cancelled" ||
+          item.status === "failed" ||
+          msg?.stop_reason === "aborted" ||
+          msg?.stop_reason === "error");
       if (existingIdx >= 0) {
         const current = entries[existingIdx] as Extract<TimelineEntry, { kind: "assistant" }>;
         let reasoningIdx = 0;
@@ -1179,17 +1186,27 @@ export function applyTimelineEvent(
                 : blk.argumentsText || prev.argumentsText,
           };
         });
-        entries[existingIdx] = {
-          ...current,
-          entryId: item.entry_id ?? current.entryId,
-          streaming: false,
-          blocks: mergedBlocks.length > 0 ? mergedBlocks : current.blocks,
-          providerId: msg?.provider_id ?? current.providerId,
-          modelId: msg?.model_id ?? current.modelId,
-          stopReason: msg?.stop_reason,
-          error: msg?.error,
-        };
+        const nextBlocks =
+          mergedBlocks.length > 0 || acceptEmptyBlocks ? mergedBlocks : current.blocks;
+        const nextError = msg?.error;
+        if (acceptEmptyBlocks && nextBlocks.length === 0 && !nextError && !item.entry_id) {
+          entries.splice(existingIdx, 1);
+        } else {
+          entries[existingIdx] = {
+            ...current,
+            entryId: item.entry_id ?? current.entryId,
+            streaming: false,
+            blocks: nextBlocks,
+            providerId: msg?.provider_id ?? current.providerId,
+            modelId: msg?.model_id ?? current.modelId,
+            stopReason: msg?.stop_reason,
+            error: nextError,
+          };
+        }
       } else if (msg) {
+        if (acceptEmptyBlocks && finalizedBlocks.length === 0 && !msg.error && !item.entry_id) {
+          return { offsetMismatch: false };
+        }
         entries.push({
           kind: "assistant",
           id: itemId,

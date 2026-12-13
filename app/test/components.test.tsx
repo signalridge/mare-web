@@ -28,6 +28,7 @@ import {
   aggregateEntryFileChanges,
   aggregateTimelineFileChanges,
   getToolRenderedHighlightTexts,
+  resolveToolPresenter,
 } from "../src/components/tool-registry";
 import { ToolCard } from "../src/components/ToolCard";
 import { keyboardEventToMareKey } from "../src/surfaces/keymap";
@@ -41,7 +42,7 @@ import {
   loadPersistedComposerDraft,
   savePersistedComposerDraft,
 } from "../src/state/composerDrafts";
-import { isProtocolAtLeast, isWebAvailableCommand } from "../src/lib/utils";
+import { isProtocolAtLeast, isWebAvailableCommand, splitMultiFileDiff } from "../src/lib/utils";
 import { PanelHost } from "../src/components/PanelHost";
 import { applyTimelineEventImmutable, type TimelineEntry, type ToolCallView } from "../src/state/timeline";
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
@@ -10561,5 +10562,194 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     expect(streamRoot.querySelector('[data-rich-tool="ask-user-question"]')).toBe(streamPanel);
     expect(streamPanel!.textContent).toContain("Answer: Production");
     expect(streamPanel!.querySelector("pre.tool-pre")).toBeNull();
+  });
+
+  test("#133: resolveToolPresenter ignores Object.prototype properties for tool names like constructor and toString", () => {
+    for (const name of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {
+      const presenter = resolveToolPresenter(name);
+      expect(typeof presenter.summarize).toBe("function");
+      const tool: ToolCallView = {
+        type: "tool_call",
+        toolCallId: `tc-${name}`,
+        name,
+        arguments: { path: "src/demo.ts" },
+        argumentsText: '{"path":"src/demo.ts"}',
+        output: "ok",
+        resultText: "ok",
+        outputByteOffset: 2,
+        status: "completed",
+      };
+      expect(presenter.summarize(tool)).toBe(`${name}(src/demo.ts)`);
+      expect(getToolRenderedHighlightTexts(tool)).toContain(`${name}(src/demo.ts)`);
+      const cardRoot = mount(() => <ToolCard tool={tool} defaultExpanded />);
+      expect(cardRoot.textContent).toContain(`${name}(src/demo.ts)`);
+    }
+  });
+
+  test("#128: apply_patch consumes Core details.changes and details.outcomes including partial failures and move_to", () => {
+    const presenter = resolveToolPresenter("apply_patch");
+
+    // 1. Partial failure (isError: true, status: "error"): file 1 completed (moved), file 2 failed, file 3 skipped, file 4 unknown
+    const movedDiff = [
+      "--- a/src/renamed.ts",
+      "+++ b/src/renamed.ts",
+      "@@ -1,2 +1,2 @@",
+      " export const keep = true;",
+      "-export const secret = '[REDACTED]';",
+      "+export const secret = 'public';",
+      "",
+    ].join("\n");
+    const rawUnprojectedInput = [
+      "*** Begin Patch",
+      "*** Update File: src/original.ts",
+      "*** Move to: src/renamed.ts",
+      "@@",
+      "-export const secret = 'RAW_SECRET';",
+      "+export const secret = 'public';",
+      "*** Update File: src/failed.ts",
+      "@@",
+      "-bad = 1",
+      "+bad = 2",
+      "*** Add File: src/skipped.ts",
+      "+export const skipped = 1;",
+      "*** End Patch",
+    ].join("\n");
+
+    const partialFailTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-ap-partial",
+      name: "apply_patch",
+      arguments: { input: rawUnprojectedInput },
+      argumentsText: JSON.stringify({ input: rawUnprojectedInput }),
+      status: "error",
+      isError: true,
+      output: "",
+      outputByteOffset: 0,
+      resultText:
+        "Patch stopped at file 2 of 4 (1 completed, not rolled back).\ncompleted src/renamed.ts\nfailed src/failed.ts: conflict\nskipped src/skipped.ts\nunknown src/unsure.ts",
+      details: {
+        version: 2,
+        exact: false,
+        changes: [
+          { path: "src/original.ts", move_to: "src/renamed.ts", kind: "update", diff: movedDiff },
+          { path: "src/failed.ts", kind: "update" },
+          { path: "src/skipped.ts", kind: "add" },
+          { path: "src/unsure.ts", kind: "update" },
+        ],
+        outcomes: [
+          { path: "src/renamed.ts", kind: "update", status: "completed" },
+          { path: "src/failed.ts", kind: "update", status: "failed", error: "conflict" },
+          { path: "src/skipped.ts", kind: "add", status: "skipped" },
+          { path: "src/unsure.ts", kind: "update", status: "unknown", error: "uncertain" },
+        ],
+      },
+    };
+
+    const partialDiff = presenter.extractDiff?.(partialFailTool);
+    expect(partialDiff).not.toBeNull();
+    expect(partialDiff!.path).toBe("src/renamed.ts");
+    expect(partialDiff!.unified).toContain("[REDACTED]");
+    expect(partialDiff!.unified).not.toContain("RAW_SECRET");
+    expect(partialDiff!.unified).not.toContain("src/failed.ts");
+    expect(partialDiff!.unified).not.toContain("src/skipped.ts");
+
+    const partialAgg = aggregateTimelineFileChanges([
+      { kind: "tool_call", id: "e-ap-partial", tool: partialFailTool },
+    ]);
+    expect(partialAgg.map((c) => c.path)).toEqual(["src/renamed.ts"]);
+    expect(partialAgg[0]!.adds).toBe(1);
+    expect(partialAgg[0]!.dels).toBe(1);
+
+    // 2. Multi-file success with add, update+move_to, and delete
+    const addedDiff = [
+      "--- a/src/added.ts",
+      "+++ b/src/added.ts",
+      "@@ -0,0 +1,2 @@",
+      "+export const x = 1;",
+      "+export const y = 2;",
+      "",
+    ].join("\n");
+    const multiTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-ap-multi",
+      name: "apply_patch",
+      arguments: { input: rawUnprojectedInput },
+      argumentsText: JSON.stringify({ input: rawUnprojectedInput }),
+      status: "completed",
+      isError: false,
+      output: "",
+      outputByteOffset: 0,
+      resultText: "Applied patch (3 files).",
+      details: {
+        version: 2,
+        exact: true,
+        changes: [
+          { path: "src/original.ts", move_to: "src/renamed.ts", kind: "update", diff: movedDiff },
+          { path: "src/added.ts", kind: "add", diff: addedDiff },
+          { path: "src/removed.ts", kind: "delete" },
+        ],
+        outcomes: [
+          { path: "src/renamed.ts", kind: "update", status: "completed" },
+          { path: "src/added.ts", kind: "add", status: "completed" },
+          { path: "src/removed.ts", kind: "delete", status: "completed" },
+        ],
+      },
+    };
+
+    const multiAgg = aggregateTimelineFileChanges([
+      { kind: "tool_call", id: "e-ap-multi", tool: multiTool },
+    ]);
+    expect(multiAgg.map((c) => c.path)).toEqual(["src/renamed.ts", "src/added.ts", "src/removed.ts"]);
+    expect(multiAgg[0]!.adds).toBe(1);
+    expect(multiAgg[0]!.dels).toBe(1);
+    expect(multiAgg[1]!.adds).toBe(2);
+    expect(multiAgg[1]!.dels).toBe(0);
+
+    const multiDiff = presenter.extractDiff?.(multiTool);
+    expect(multiDiff).not.toBeNull();
+    expect(multiDiff!.unified).toContain("[REDACTED]");
+    expect(multiDiff!.unified).not.toContain("RAW_SECRET");
+    const multiCard = mount(() => <ToolCard tool={multiTool} defaultExpanded />);
+    expect(multiCard.textContent).toContain("+3");
+    expect(multiCard.textContent).toContain("-1");
+
+    // 3. All outcomes failed with details.changes present -> no diff fallback to arguments.input, no aggregated changes
+    const allFailedTool: ToolCallView = {
+      ...partialFailTool,
+      toolCallId: "tc-ap-all-fail",
+      details: {
+        version: 2,
+        exact: true,
+        changes: [{ path: "src/failed.ts", kind: "update" }],
+        outcomes: [{ path: "src/failed.ts", kind: "update", status: "failed", error: "nope" }],
+      },
+    };
+    expect(presenter.extractDiff?.(allFailedTool)).toBeNull();
+    expect(
+      aggregateTimelineFileChanges([{ kind: "tool_call", id: "e-ap-none", tool: allFailedTool }]),
+    ).toEqual([]);
+
+    // 4. Streaming preview without details.changes falls back to arguments.input
+    const streamingTool: ToolCallView = {
+      type: "tool_call",
+      toolCallId: "tc-ap-stream",
+      name: "apply_patch",
+      arguments: { input: rawUnprojectedInput },
+      argumentsText: JSON.stringify({ input: rawUnprojectedInput }),
+      status: "running",
+      output: "",
+      outputByteOffset: 0,
+    };
+    expect(presenter.extractDiff?.(streamingTool)).toEqual({
+      unified: rawUnprojectedInput,
+      path: "apply_patch",
+    });
+    expect(
+      aggregateTimelineFileChanges([{ kind: "tool_call", id: "e-ap-stream", tool: streamingTool }]),
+    ).toEqual([]);
+
+    // 5. splitMultiFileDiff fallback respects *** Move to: destination path
+    const split = splitMultiFileDiff(rawUnprojectedInput);
+    expect(split.map((s) => s.path)).toEqual(["src/renamed.ts", "src/failed.ts", "src/skipped.ts"]);
   });
 });

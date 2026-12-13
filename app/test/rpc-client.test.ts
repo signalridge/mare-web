@@ -648,4 +648,64 @@ describe("MareRpcClient", () => {
     ws.emitMessage({ jsonrpc: "2.0", id: reqMsg.id, result: { late: true } });
     client.stop();
   });
+
+  test("#135: offline/online events preserve auth_required state and keep reconnect loop paused after 4001", async () => {
+    const sockets: MockWebSocket[] = [];
+    const states: string[] = [];
+    const client = new MareRpcClient({
+      url: "ws://localhost/rpc",
+      socketFactory: () => {
+        const s = new MockWebSocket();
+        sockets.push(s);
+        return s;
+      },
+      probeAuth: async () => true,
+      onStateChange: (s) => states.push(s),
+    });
+
+    client.start();
+    await Bun.sleep(0);
+    expect(sockets.length).toBe(1);
+    const ws1 = sockets[0]!;
+    ws1.emitOpen();
+    await Bun.sleep(0);
+    const init = JSON.parse(ws1.sent[0]!);
+    ws1.emitMessage({
+      jsonrpc: "2.0",
+      id: init.id,
+      result: {
+        protocol_version: "3.2",
+        server: { name: "mare", version: "1.1.0" },
+        capabilities: { methods: [], callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true } },
+      },
+    });
+    await Bun.sleep(0);
+    expect(client.getState()).toBe("connected");
+
+    // Token revocation (4001) pauses reconnect loop in auth_required
+    ws1.emitClose(4001, "token rotated");
+    await Bun.sleep(10);
+    expect(client.getState()).toBe("auth_required");
+    expect(sockets.length).toBe(1);
+    states.length = 0;
+
+    // Browser offline then online must NOT clear auth_required or wake reconnect loop
+    client.setNetworkAvailable(false);
+    await Bun.sleep(10);
+    expect(client.getState()).toBe("auth_required");
+    expect(sockets.length).toBe(1);
+
+    client.setNetworkAvailable(true);
+    await Bun.sleep(20);
+    expect(client.getState()).toBe("auth_required");
+    expect(states).toEqual([]);
+    expect(sockets.length).toBe(1);
+
+    // Explicit manual reconnect still resumes cleanly
+    client.reconnect();
+    await Bun.sleep(10);
+    expect(sockets.length).toBe(2);
+
+    client.stop();
+  });
 });

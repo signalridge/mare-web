@@ -561,6 +561,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
           (evRef ? runtime.lastModelUsageRefresh.ref === evRef : true);
         if (!sameRefBurst) {
           void actions.refreshModelAndUsage(sid, runtime.sessionTransitionGen, evRef || undefined);
+          void actions.refreshAgentState(sid, runtime.sessionTransitionGen);
         }
       }
     } else if (ev.type === "permission/changed") {
