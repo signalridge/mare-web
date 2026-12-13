@@ -80,22 +80,20 @@ export function formatSessionInUseReason(reason?: string | null): string {
   }
 }
 
-export function formatSessionMutationError(action: "delete" | "archive", err: unknown): string {
+export function formatSessionMutationError(action: "delete" | "archive" | "unarchive", err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   const rpcCode = err instanceof RpcCallError ? err.rpcCode : undefined;
-  if (/session is (?:already open|locked by another process)/i.test(raw) || rpcCode === "in_use") {
-    return action === "delete"
-      ? "Cannot delete this thread while it is open in another tab or client."
-      : "Cannot archive this thread while it is open in another tab or client.";
+  // A partial failure means the parent was mutated and only some children
+  // failed; the per-child reasons may mention locks, so keep the server text.
+  if (rpcCode !== "session.partial_failure" && (/session is (?:already open|locked by another process)/i.test(raw) || rpcCode === "in_use")) {
+    return `Cannot ${action} this thread while it is open in another tab or client.`;
   }
   const sanitized = raw
     .replace(/\s*\((?:\/|[A-Za-z]:[\\/])[^)]*\)/g, "")
     .replace(/:\s*(?:\/|[A-Za-z]:[\\/])\S+/g, "")
     .trim();
   if (!sanitized && rpcCode === "busy") {
-    return action === "delete"
-      ? "Cannot delete this thread while it is busy."
-      : "Cannot archive this thread while it is busy.";
+    return `Cannot ${action} this thread while it is busy.`;
   }
   return sanitized;
 }

@@ -739,6 +739,128 @@ describe("Plugin UI surfaces", () => {
     expect(ran).toEqual(["model"]);
   });
 
+  test("CommandPalette ranks a command-name prefix match above a session title substring match (#119)", async () => {
+    let open = true;
+    const ran: string[] = [];
+    mount(() => (
+      <CommandPalette
+        open={open}
+        onClose={() => {
+          open = false;
+        }}
+        items={[
+          { id: "a", category: "Action", title: "New session", run: () => { ran.push("action"); } },
+          { id: "c-arg", category: "Command", title: "/foo [compact]", run: () => { ran.push("foo"); } },
+          { id: "c", category: "Command", title: "/compact [focus]", run: () => { ran.push("compact"); } },
+          { id: "s", category: "Session", title: "Debug compaction", run: () => { ran.push("session"); } },
+        ]}
+      />
+    ));
+
+    await Bun.sleep(20);
+    const palette = document.querySelector('[data-component="command-palette"]') as HTMLElement;
+    const input = palette.querySelector("input") as HTMLInputElement;
+    input.value = "compac";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(0);
+    const titles = Array.from(palette.querySelectorAll(".cmd-palette-title")).map((el) => el.textContent);
+    expect(titles).toEqual(["/compact [focus]", "Debug compaction", "/foo [compact]"]);
+    input.value = "/compac";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(0);
+    const slashTitles = Array.from(palette.querySelectorAll(".cmd-palette-title")).map((el) => el.textContent);
+    expect(slashTitles).toEqual(["/compact [focus]"]);
+    input.value = "compac";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(0);
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(ran).toEqual(["compact"]);
+  });
+
+  test("CommandPalette keeps built-in Action above matching slash command for query 'model'", async () => {
+    let open = true;
+    const ran: string[] = [];
+    mount(() => (
+      <CommandPalette
+        open={open}
+        onClose={() => {
+          open = false;
+        }}
+        items={[
+          { id: "action:model-picker", category: "Action", title: "Select model & reasoning effort", shortcut: "Alt+P", run: () => { ran.push("action:model"); } },
+          { id: "cmd:model", category: "Command", title: "/model [provider/id]", subtitle: "Switch active model", run: () => { ran.push("cmd:model"); } },
+          { id: "session:model", category: "Session", title: "Investigate model latency", run: () => { ran.push("session:model"); } },
+        ]}
+      />
+    ));
+
+    await Bun.sleep(20);
+    const palette = document.querySelector('[data-component="command-palette"]') as HTMLElement;
+    const input = palette.querySelector("input") as HTMLInputElement;
+    input.value = "model";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(0);
+    const titles = Array.from(palette.querySelectorAll(".cmd-palette-title")).map((el) => el.textContent);
+    expect(titles).toEqual(["Select model & reasoning effort", "/model [provider/id]", "Investigate model latency"]);
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(ran).toEqual(["action:model"]);
+  });
+
+  test("CommandPalette keeps built-in Action above matching slash command for query 'archive'", async () => {
+    let open = true;
+    const ran: string[] = [];
+    mount(() => (
+      <CommandPalette
+        open={open}
+        onClose={() => {
+          open = false;
+        }}
+        items={[
+          { id: "cmd:archive", category: "Command", title: "/archive", subtitle: "Archive current session", run: () => { ran.push("cmd:archive"); } },
+          { id: "session:archive", category: "Session", title: "Fix archive bug", run: () => { ran.push("session:archive"); } },
+          { id: "action:archive-session", category: "Action", title: "Archive current session", run: () => { ran.push("action:archive"); } },
+        ]}
+      />
+    ));
+
+    await Bun.sleep(20);
+    const palette = document.querySelector('[data-component="command-palette"]') as HTMLElement;
+    const input = palette.querySelector("input") as HTMLInputElement;
+    input.value = "archive";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(0);
+    const titles = Array.from(palette.querySelectorAll(".cmd-palette-title")).map((el) => el.textContent);
+    expect(titles).toEqual(["Archive current session", "/archive", "Fix archive bug"]);
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(ran).toEqual(["action:archive"]);
+  });
+
+  test("CommandPalette keeps title order for non-command items whose title starts with a slash", async () => {
+    let open = true;
+    const ran: string[] = [];
+    mount(() => (
+      <CommandPalette
+        open={open}
+        onClose={() => {
+          open = false;
+        }}
+        items={[
+          { id: "a", category: "Session", title: "OAuth login", run: () => { ran.push("login"); } },
+          { id: "b", category: "Session", title: "/oauth callback", run: () => { ran.push("callback"); } },
+        ]}
+      />
+    ));
+
+    await Bun.sleep(20);
+    const palette = document.querySelector('[data-component="command-palette"]') as HTMLElement;
+    const input = palette.querySelector("input") as HTMLInputElement;
+    input.value = "oauth";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(0);
+    palette.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(ran).toEqual(["login"]);
+  });
+
   test("Composer allows literal '?' when empty (#52) and ToolCard/ReasoningBlock respect expandSignal (Ctrl+O)", async () => {
     let helpOpened = 0;
     const compRoot = mount(() => (
