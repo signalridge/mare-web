@@ -294,7 +294,7 @@ export class MareRpcClient {
   setNetworkAvailable(available: boolean): void {
     if (this.networkAvailable === available) return;
     this.networkAvailable = available;
-    if (!this.running) return;
+    if (!this.running || this.state === "auth_required") return;
     if (!available) {
       if (this.initialized) {
         // OS offline signals can be false on loopback; probe first.

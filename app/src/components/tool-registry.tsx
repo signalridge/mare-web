@@ -101,7 +101,86 @@ function extractWriteDiff(tool: ToolCallView): DiffViewProps | null {
   return null;
 }
 
+interface ApplyPatchCompletedChange {
+  path: string;
+  kind?: string;
+  diff?: string;
+  moved: boolean;
+}
+
+/**
+ * Extract completed file changes from Core `apply_patch` `details.changes` / `details.outcomes`.
+ * Returns `null` when `details.changes` is absent (pending/streaming preview or legacy diff).
+ */
+function extractCompletedApplyPatchChanges(
+  tool: ToolCallView,
+): ApplyPatchCompletedChange[] | null {
+  const details = parseToolDetailsRecord(tool);
+  if (!details || !Array.isArray(details.changes)) return null;
+  const outcomes = Array.isArray(details.outcomes) ? details.outcomes : undefined;
+  const defaultCompleted =
+    !tool.isError &&
+    tool.status !== "error" &&
+    tool.status !== "denied" &&
+    tool.status !== "cancelled";
+  const completed: ApplyPatchCompletedChange[] = [];
+  for (let i = 0; i < details.changes.length; i += 1) {
+    const rawChange = details.changes[i];
+    if (!rawChange || typeof rawChange !== "object" || Array.isArray(rawChange)) continue;
+    const ch = rawChange as Record<string, unknown>;
+    const rawOutcome = outcomes?.[i];
+    const outcome =
+      rawOutcome && typeof rawOutcome === "object" && !Array.isArray(rawOutcome)
+        ? (rawOutcome as Record<string, unknown>)
+        : undefined;
+    const outcomeStatus = typeof outcome?.status === "string" ? outcome.status : undefined;
+    const isCompleted =
+      outcomeStatus !== undefined ? outcomeStatus === "completed" : defaultCompleted;
+    if (!isCompleted) continue;
+    const moveTo = typeof ch.move_to === "string" && ch.move_to ? ch.move_to : undefined;
+    const rawPath = typeof ch.path === "string" && ch.path ? ch.path : undefined;
+    const outcomePath =
+      typeof outcome?.path === "string" && outcome.path ? outcome.path : undefined;
+    const path = moveTo ?? rawPath ?? outcomePath;
+    if (!path) continue;
+    const kind =
+      typeof ch.kind === "string"
+        ? ch.kind
+        : typeof outcome?.kind === "string"
+          ? outcome.kind
+          : undefined;
+    const diff = typeof ch.diff === "string" && ch.diff ? ch.diff : undefined;
+    completed.push({ path, kind, diff, moved: Boolean(moveTo) });
+  }
+  return completed;
+}
+
+function formatApplyPatchChangeSection(ch: ApplyPatchCompletedChange): string {
+  const header =
+    ch.kind === "add"
+      ? `*** Add File: ${ch.path}`
+      : ch.kind === "delete"
+        ? `*** Delete File: ${ch.path}`
+        : `*** Update File: ${ch.path}`;
+  return ch.diff ? `${header}\n${ch.diff.replace(/\n$/, "")}` : header;
+}
+
 function extractApplyPatchDiff(tool: ToolCallView): DiffViewProps | null {
+  const completedChanges = extractCompletedApplyPatchChanges(tool);
+  if (completedChanges !== null) {
+    if (completedChanges.length === 0) return null;
+    if (completedChanges.length === 1) {
+      const ch = completedChanges[0]!;
+      if (ch.diff) return { unified: ch.diff, path: ch.path };
+      if (ch.kind === "delete") return { unified: `*** Delete File: ${ch.path}`, path: ch.path };
+      if (ch.moved) return { unified: `*** Move to: ${ch.path}`, path: ch.path };
+      return null;
+    }
+    return {
+      unified: completedChanges.map(formatApplyPatchChangeSection).join("\n"),
+      path: "apply_patch",
+    };
+  }
   const stored = extractStoredDiff(tool);
   if (stored) return stored;
   const input = tool.arguments?.input;
@@ -340,7 +419,7 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
 };
 
 export function resolveToolPresenter(name: string): ToolPresenter {
-  return TOOL_PRESENTERS[name] ?? DEFAULT_PRESENTER;
+  return Object.hasOwn(TOOL_PRESENTERS, name) ? TOOL_PRESENTERS[name]! : DEFAULT_PRESENTER;
 }
 
 export interface AggregatedFileChange {
@@ -378,6 +457,35 @@ const entryContribCache = new WeakMap<TimelineEntry, readonly ToolDiffContributi
 const entryChangesCache = new WeakMap<TimelineEntry, Map<string, readonly AggregatedFileChange[]>>();
 
 function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribution[] {
+  if (tool.name === "apply_patch") {
+    const completedChanges = extractCompletedApplyPatchChanges(tool);
+    if (completedChanges !== null) {
+      if (tool.status !== "completed" && tool.status !== "error") return EMPTY_CONTRIBUTIONS;
+      const cached = toolDiffCache.get(tool);
+      if (cached) return cached;
+      const contributions: ToolDiffContribution[] = completedChanges.map((ch) => {
+        const unified =
+          ch.diff ??
+          (ch.kind === "delete"
+            ? `*** Delete File: ${ch.path}`
+            : ch.moved
+              ? `*** Move to: ${ch.path}`
+              : "");
+        const chunkDiff: DiffViewProps = { path: ch.path, unified };
+        const st = countDiffLines(chunkDiff);
+        return {
+          path: ch.path,
+          lastTool: tool.name,
+          adds: st.adds,
+          dels: st.dels,
+          diff: chunkDiff,
+        };
+      });
+      const result = contributions.length > 0 ? contributions : EMPTY_CONTRIBUTIONS;
+      toolDiffCache.set(tool, result);
+      return result;
+    }
+  }
   if (tool.status !== "completed" || tool.isError) return EMPTY_CONTRIBUTIONS;
   const cached = toolDiffCache.get(tool);
   if (cached) return cached;

@@ -1179,4 +1179,136 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     bridgesToCleanup.push(fallbackBridge);
     expect(fallbackBridge.iframe.getAttribute("title")).toBe("alpha/inspector");
   });
+
+  test("#132: rejects duplicate in-flight call IDs and preserves first call AbortController for CANCEL and dispose()", async () => {
+    const container = createContainer();
+    const calls: Array<{
+      params: unknown;
+      signal: AbortSignal;
+      resolve: (v: unknown) => void;
+    }> = [];
+
+    const bridge = createPanelHostBridge({
+      container,
+      entryUrl: "/panels/dup-id.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      binding: {
+        scope: "host",
+        plugin: "sec-demo",
+        panel_id: "dup",
+        instance_id: "inst-dup-1",
+        mount_generation: "mg-dup-1",
+      },
+      methods: ["usage.get"],
+      onCall: (_method, params, ctx) =>
+        new Promise((resolve) => {
+          calls.push({ params, signal: ctx.signal, resolve });
+        }),
+    });
+    bridgesToCleanup.push(bridge);
+
+    const ch = new MessageChannel();
+    const received: Array<Record<string, unknown>> = [];
+    ch.port1.onmessage = (ev) => {
+      received.push(ev.data as Record<string, unknown>);
+      if ((ev.data as Record<string, unknown>)?.type === "INIT") {
+        ch.port1.postMessage({
+          protocol: MARE_PANEL_PROTOCOL,
+          v: MARE_PANEL_VERSION,
+          type: "READY",
+        });
+      }
+    };
+    ch.port1.start();
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO" },
+        origin: "null",
+        source: bridge.iframe.contentWindow,
+        ports: [ch.port2],
+      }),
+    );
+
+    await bridge.ready;
+
+    // 1. Start call 1 with id "dup-1"
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "dup-1",
+      method: "usage.get",
+      params: { seq: 1 },
+    });
+    await Bun.sleep(10);
+    expect(calls.length).toBe(1);
+    const firstCall = calls[0]!;
+    expect(firstCall.signal.aborted).toBe(false);
+
+    // 2. Duplicate in-flight call with the same id "dup-1" must be rejected immediately
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "dup-1",
+      method: "usage.get",
+      params: { seq: 2 },
+    });
+    await Bun.sleep(10);
+
+    expect(calls.length).toBe(1);
+    const dupErr = received.find(
+      (m) => m.type === "ERROR" && m.id === "dup-1",
+    ) as { error?: { code?: string } } | undefined;
+    expect(dupErr?.error?.code).toBe("duplicate_call_id");
+    expect(firstCall.signal.aborted).toBe(false);
+
+    // 3. CANCEL for "dup-1" must still abort the first call's intact AbortController
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CANCEL",
+      id: "dup-1",
+    });
+    await Bun.sleep(10);
+    expect(firstCall.signal.aborted).toBe(true);
+
+    // 4. Reusing "dup-1" after cancel starts call 2; late settlement of call 1 must not remove call 2
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "dup-1",
+      method: "usage.get",
+      params: { seq: 3 },
+    });
+    await Bun.sleep(10);
+    expect(calls.length).toBe(2);
+    const secondCall = calls[1]!;
+    expect(secondCall.signal.aborted).toBe(false);
+
+    // Settle cancelled call 1 late
+    firstCall.resolve({ stale: true });
+    await Bun.sleep(10);
+    expect(received.some((m) => m.type === "RESULT" && m.id === "dup-1")).toBe(false);
+
+    // Another duplicate while call 2 is in flight is still rejected, and dispose() aborts call 2
+    ch.port1.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "CALL",
+      id: "dup-1",
+      method: "usage.get",
+      params: { seq: 4 },
+    });
+    await Bun.sleep(10);
+    expect(calls.length).toBe(2);
+
+    await bridge.dispose("test_done");
+    expect(secondCall.signal.aborted).toBe(true);
+    ch.port1.close();
+  });
 });

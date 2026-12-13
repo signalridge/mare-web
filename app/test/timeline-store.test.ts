@@ -1686,8 +1686,21 @@ describe("createMareStore baseline + callbacks", () => {
     const msg = entries.find((e) => e.id === "m-base");
     expect(msg?.kind).toBe("assistant");
     if (msg?.kind === "assistant") {
-      expect(msg.blocks.find((b) => b.type === "reasoning")?.text).toBe("Plan ok");
-      expect(msg.blocks.find((b) => b.type === "text")?.text).toBe("Hello world!");
+      expect(
+        msg.blocks
+          .filter((b): b is Extract<(typeof msg.blocks)[number], { type: "reasoning" }> => b.type === "reasoning")
+          .map((b) => b.text)
+          .join(""),
+      ).toBe("Plan ok");
+      expect(
+        msg.blocks
+          .filter((b): b is Extract<(typeof msg.blocks)[number], { type: "text" }> => b.type === "text")
+          .map((b) => b.text)
+          .join(""),
+      ).toBe("Hello world!");
+      expect(
+        msg.blocks.map((b) => (b.type === "text" || b.type === "reasoning" ? `${b.type}:${b.text}` : b.type)),
+      ).toEqual(["reasoning:Plan", "text:Hello ", "reasoning: ok", "text:world!"]);
     }
     const tc = entries.find((e) => e.id === "tc-base");
     expect(tc?.kind).toBe("tool_call");
@@ -1697,7 +1710,7 @@ describe("createMareStore baseline + callbacks", () => {
     }
   });
 
-  test("applyTimelineEventImmutable clones non-trailing matching block and tool_call falling back to itemId", () => {
+  test("applyTimelineEventImmutable preserves non-trailing block immutability, clones trailing block, and clones tool_call falling back to itemId", () => {
     const toolBlock = {
       type: "tool_call" as const,
       toolCallId: "tc-only-item-id",
@@ -1717,22 +1730,34 @@ describe("createMareStore baseline + callbacks", () => {
       },
     ];
 
-    // Non-trailing text block delta must clone blocks[0] without mutating previous snapshot
+    // Interleaved text delta after toolBlock appends a new trailing text block without mutating earlier blocks (#129)
     const rText = applyTimelineEventImmutable(initial, {
       type: "item/delta",
       seq: 1,
       data: { item_id: "a-nontrail", kind: "text", delta: "!", offset: 5 },
     });
     const nextA = rText.next[0] as Extract<TimelineEntry, { kind: "assistant" }>;
-    expect(nextA.blocks[0]).not.toBe(textBlock);
+    expect(nextA.blocks[0]).toBe(textBlock);
     expect(nextA.blocks[1]).toBe(toolBlock);
-    expect((nextA.blocks[0] as { text: string }).text).toBe("Hello!");
+    expect(nextA.blocks[2]).toEqual({ type: "text", text: "!", byteOffset: 1 });
     expect(textBlock.text).toBe("Hello");
 
-    // item/completed tool_call with no tool_call_id/call_id (falls back to item_id) must clone toolBlock
-    const rComp = applyTimelineEventImmutable(rText.next, {
-      type: "item/completed",
+    // Contiguous delta on trailing text block clones blocks[2] without mutating previous snapshot
+    const trailingBlock = nextA.blocks[2] as { type: "text"; text: string; byteOffset: number };
+    const rText2 = applyTimelineEventImmutable(rText.next, {
+      type: "item/delta",
       seq: 2,
+      data: { item_id: "a-nontrail", kind: "text", delta: "?", offset: 6 },
+    });
+    const nextA2 = rText2.next[0] as Extract<TimelineEntry, { kind: "assistant" }>;
+    expect(nextA2.blocks[2]).not.toBe(trailingBlock);
+    expect((nextA2.blocks[2] as { text: string }).text).toBe("!?");
+    expect(trailingBlock.text).toBe("!");
+
+    // item/completed tool_call with no tool_call_id/call_id (falls back to item_id) must clone toolBlock
+    const rComp = applyTimelineEventImmutable(rText2.next, {
+      type: "item/completed",
+      seq: 3,
       data: {
         item_id: "tc-only-item-id",
         status: "completed",
@@ -9611,6 +9636,384 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     expect(formatSessionMutationError("unarchive", unarchivePartialErr)).toBe(
       "unarchived parent, but 1 child session(s) failed: c1 (session is locked by another process)",
     );
+  });
+
+  test("#129: streaming item/delta preserves interleaved text/reasoning block order and immutability", () => {
+    let entries: TimelineEntry[] = [];
+    const push = (ev: Parameters<typeof applyTimelineEventImmutable>[1]) => {
+      const res = applyTimelineEventImmutable(entries, ev);
+      entries = res.next;
+      return res;
+    };
+
+    push({
+      type: "item/started",
+      seq: 1,
+      data: {
+        item_id: "a-interleaved",
+        item: { type: "assistant_message", message: { role: "assistant", content: [] } },
+      },
+    });
+    expect(
+      push({
+        type: "item/delta",
+        seq: 2,
+        data: { item_id: "a-interleaved", kind: "text", delta: "A", offset: 0 },
+      }).offsetMismatch,
+    ).toBe(false);
+
+    const firstTextBlockRef =
+      entries[0]?.kind === "assistant" ? entries[0].blocks[0] : undefined;
+
+    expect(
+      push({
+        type: "item/delta",
+        seq: 3,
+        data: { item_id: "a-interleaved", kind: "reasoning", delta: "R1", offset: 0 },
+      }).offsetMismatch,
+    ).toBe(false);
+
+    const firstReasoningBlockRef =
+      entries[0]?.kind === "assistant" ? entries[0].blocks[1] : undefined;
+
+    // Duplicate text delta at offset 0 while reasoning is trailing must be ignored without creating empty block
+    expect(
+      push({
+        type: "item/delta",
+        seq: 4,
+        data: { item_id: "a-interleaved", kind: "text", delta: "A", offset: 0 },
+      }).offsetMismatch,
+    ).toBe(false);
+    expect(entries[0]?.kind === "assistant" ? entries[0].blocks.length : 0).toBe(2);
+
+    // Gap text delta while reasoning is trailing must report offsetMismatch without creating empty block
+    expect(
+      push({
+        type: "item/delta",
+        seq: 5,
+        data: { item_id: "a-interleaved", kind: "text", delta: "X", offset: 5 },
+      }).offsetMismatch,
+    ).toBe(true);
+    expect(entries[0]?.kind === "assistant" ? entries[0].blocks.length : 0).toBe(2);
+
+    // Interleaved text("B") at cumulative offset 1 creates a new trailing text block
+    expect(
+      push({
+        type: "item/delta",
+        seq: 6,
+        data: { item_id: "a-interleaved", kind: "text", delta: "B", offset: 1 },
+      }).offsetMismatch,
+    ).toBe(false);
+    // Subsequent contiguous text("C") at offset 2 appends to the trailing text block
+    expect(
+      push({
+        type: "item/delta",
+        seq: 7,
+        data: { item_id: "a-interleaved", kind: "text", delta: "C", offset: 2 },
+      }).offsetMismatch,
+    ).toBe(false);
+    // Interleaved reasoning("R2") at cumulative offset 2 creates a new trailing reasoning block
+    expect(
+      push({
+        type: "item/delta",
+        seq: 8,
+        data: { item_id: "a-interleaved", kind: "reasoning", delta: "R2", offset: 2 },
+      }).offsetMismatch,
+    ).toBe(false);
+
+    const assistant = entries[0];
+    expect(assistant?.kind).toBe("assistant");
+    if (assistant?.kind === "assistant") {
+      expect(
+        assistant.blocks.map((b) =>
+          b.type === "text" || b.type === "reasoning" ? { type: b.type, text: b.text } : { type: b.type },
+        ),
+      ).toEqual([
+        { type: "text", text: "A" },
+        { type: "reasoning", text: "R1" },
+        { type: "text", text: "BC" },
+        { type: "reasoning", text: "R2" },
+      ]);
+      // Earlier blocks kept referential identity and were not mutated
+      expect(firstTextBlockRef).toBeDefined();
+      expect(firstReasoningBlockRef).toBeDefined();
+      expect(assistant.blocks[0]).toBe(firstTextBlockRef!);
+      expect(assistant.blocks[1]).toBe(firstReasoningBlockRef!);
+      expect(firstTextBlockRef?.type === "text" && firstTextBlockRef.text).toBe("A");
+      expect(firstReasoningBlockRef?.type === "reasoning" && firstReasoningBlockRef.text).toBe("R1");
+    }
+  });
+
+  test("#130: canceling or failing mid tool_arguments clears unexecuted pending tools without blank cards while preserving truncation/omitted guards", () => {
+    // 1. Cancelled mid tool_arguments -> unexecuted pending tool is removed and no empty assistant card remains
+    let cancelEntries: TimelineEntry[] = [];
+    const applyCancel = (ev: Parameters<typeof applyTimelineEventImmutable>[1]) => {
+      cancelEntries = applyTimelineEventImmutable(cancelEntries, ev).next;
+    };
+    applyCancel({
+      type: "item/started",
+      seq: 1,
+      data: {
+        item_id: "a-cancel",
+        item: { type: "assistant_message", message: { role: "assistant", model_id: "gpt-5" } },
+      },
+    });
+    applyCancel({
+      type: "item/delta",
+      seq: 2,
+      data: {
+        item_id: "a-cancel",
+        kind: "tool_arguments",
+        tool_call_id: "tc-unexec-1",
+        name: "bash",
+        delta: '{"command":"ls',
+        offset: 0,
+      },
+    });
+    expect(
+      cancelEntries[0]?.kind === "assistant" &&
+        cancelEntries[0].blocks.some((b) => b.type === "tool_call" && b.status === "pending"),
+    ).toBe(true);
+
+    applyCancel({
+      type: "item/completed",
+      seq: 3,
+      data: {
+        item_id: "a-cancel",
+        status: "cancelled",
+        item: {
+          type: "assistant_message",
+          message: { role: "assistant", content: [], stop_reason: "aborted" },
+        },
+      },
+    });
+    expect(cancelEntries).toEqual([]);
+
+    // 2. Failed mid tool_arguments with error -> pending tool is cleared, error preserved for retry card
+    let failEntries: TimelineEntry[] = [];
+    const applyFail = (ev: Parameters<typeof applyTimelineEventImmutable>[1]) => {
+      failEntries = applyTimelineEventImmutable(failEntries, ev).next;
+    };
+    applyFail({
+      type: "item/started",
+      seq: 1,
+      data: {
+        item_id: "a-fail",
+        item: { type: "assistant_message", message: { role: "assistant", model_id: "gpt-5" } },
+      },
+    });
+    applyFail({
+      type: "item/delta",
+      seq: 2,
+      data: {
+        item_id: "a-fail",
+        kind: "tool_arguments",
+        tool_call_id: "tc-unexec-2",
+        name: "edit",
+        delta: '{"path":"a.ts"',
+        offset: 0,
+      },
+    });
+    applyFail({
+      type: "item/completed",
+      seq: 3,
+      data: {
+        item_id: "a-fail",
+        status: "failed",
+        item: {
+          type: "assistant_message",
+          message: { role: "assistant", content: [], stop_reason: "error", error: "upstream stream reset" },
+        },
+      },
+    });
+    expect(failEntries.length).toBe(1);
+    const failedAssistant = failEntries[0];
+    expect(failedAssistant?.kind).toBe("assistant");
+    if (failedAssistant?.kind === "assistant") {
+      expect(failedAssistant.streaming).toBe(false);
+      expect(failedAssistant.blocks).toEqual([]);
+      expect(failedAssistant.stopReason).toBe("error");
+      expect(failedAssistant.error).toBe("upstream stream reset");
+    }
+
+    // 3. Preserves payloadTruncated and item_omitted guards on cancelled/failed completions
+    let guardEntries: TimelineEntry[] = [];
+    const applyGuard = (ev: Parameters<typeof applyTimelineEventImmutable>[1]) => {
+      guardEntries = applyTimelineEventImmutable(guardEntries, ev).next;
+    };
+    applyGuard({
+      type: "item/started",
+      seq: 1,
+      data: { item_id: "a-trunc", item: { type: "assistant_message", message: { role: "assistant" } } },
+    });
+    applyGuard({
+      type: "item/delta",
+      seq: 2,
+      data: { item_id: "a-trunc", kind: "text", delta: "streamed before cancel", offset: 0 },
+    });
+    applyGuard({
+      type: "item/completed",
+      seq: 3,
+      data: {
+        item_id: "a-trunc",
+        status: "cancelled",
+        truncated: true,
+        item: { type: "assistant_message", message: { role: "assistant", content: [], stop_reason: "aborted" } },
+      },
+    });
+    const truncEntry = guardEntries.find((e) => e.id === "a-trunc");
+    expect(truncEntry?.kind === "assistant" && truncEntry.blocks.length).toBe(1);
+
+    applyGuard({
+      type: "item/started",
+      seq: 4,
+      data: { item_id: "a-omit", item: { type: "assistant_message", message: { role: "assistant" } } },
+    });
+    applyGuard({
+      type: "item/delta",
+      seq: 5,
+      data: { item_id: "a-omit", kind: "text", delta: "kept on omit", offset: 0 },
+    });
+    applyGuard({
+      type: "item/completed",
+      seq: 6,
+      data: { item_id: "a-omit", status: "cancelled", item_omitted: true },
+    });
+    const omitEntry = guardEntries.find((e) => e.id === "a-omit");
+    expect(omitEntry?.kind === "assistant" && !omitEntry.streaming && omitEntry.blocks.length).toBe(1);
+  });
+
+  test("#134: model/changed event refreshes currentEffort via agent.get and respects effortChangeSeq guard", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+
+    const ws = new SessionMockWs();
+    let serverModel = { ref: "openai/gpt-5", id: "gpt-5", provider: "openai", name: "GPT-5" };
+    let serverEffort = "high";
+    let holdNextAgentGet: ((res: { busy: boolean; effort: string }) => void) | null = null;
+    let deferNextAgentGet = false;
+
+    ws.onSend = (msg, emit) => {
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.2",
+          server: { name: "mare", version: "1.0.0" },
+          capabilities: {
+            methods: [
+              "session.list",
+              "session.load",
+              "ui.attach",
+              "events.subscribe",
+              "llm.get_model",
+              "llm.set_effort",
+              "agent.get",
+              "usage.get",
+              "status.get",
+            ],
+            callbacks: { callbacks: true, ui: true, approvals: true },
+          },
+          session: { session_id: "s1", session_epoch: "ep-s1", name: "Primary", cwd: "/repo", loaded: true },
+        });
+        return;
+      }
+      if (msg.method === "session.list") {
+        reply({ data: [{ session_id: "s1", name: "Primary", cwd: "/repo", loaded: true }] });
+        return;
+      }
+      if (msg.method === "session.load") {
+        reply({ session_id: "s1", session_epoch: "ep-s1", baseline: [], items: [] });
+        return;
+      }
+      if (msg.method === "ui.attach") {
+        reply({ session_id: "s1", session_epoch: "ep-s1", responder: true, snapshot: { widgets: [], statuses: [], overlays: [] } });
+        return;
+      }
+      if (msg.method === "events.subscribe") {
+        reply({ mode: "live", session_epoch: "ep-s1", seq: 1 });
+        return;
+      }
+      if (msg.method === "llm.get_model") {
+        reply(serverModel);
+        return;
+      }
+      if (msg.method === "agent.get") {
+        if (deferNextAgentGet) {
+          deferNextAgentGet = false;
+          holdNextAgentGet = (res) => reply(res);
+          return;
+        }
+        reply({ busy: false, effort: serverEffort });
+        return;
+      }
+      if (msg.method === "llm.set_effort") {
+        serverEffort = String(msg.params?.effort ?? serverEffort);
+        reply({ ok: true });
+        return;
+      }
+      reply({ data: [] });
+    };
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+    });
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      expect(store.currentModel()?.ref).toBe("openai/gpt-5");
+      expect(store.currentEffort()).toBe("high");
+
+      // Server switches model via /model and emits model/changed; effort resets to "medium"
+      serverModel = { ref: "anthropic/claude-sonnet-4", id: "claude-sonnet-4", provider: "anthropic", name: "Sonnet 4" };
+      serverEffort = "medium";
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 2,
+          type: "model/changed",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { ref: "anthropic/claude-sonnet-4" },
+        },
+      });
+      await Bun.sleep(30);
+
+      expect(store.currentModel()?.ref).toBe("anthropic/claude-sonnet-4");
+      expect(store.currentEffort()).toBe("medium");
+
+      // Guard: concurrent selectEffort wins over stale in-flight agent.get from model/changed
+      serverModel = { ref: "google/gemini-2.5-pro", id: "gemini-2.5-pro", provider: "google", name: "Gemini 2.5 Pro" };
+      deferNextAgentGet = true;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 3,
+          type: "model/changed",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { ref: "google/gemini-2.5-pro" },
+        },
+      });
+      await Bun.sleep(10);
+      expect(holdNextAgentGet).not.toBeNull();
+
+      await store.selectEffort("max");
+      expect(store.currentEffort()).toBe("max");
+
+      holdNextAgentGet!({ busy: false, effort: "low" });
+      await Bun.sleep(20);
+      expect(store.currentEffort()).toBe("max");
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
   });
 });
 
