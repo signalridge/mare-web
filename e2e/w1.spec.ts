@@ -132,13 +132,19 @@ const harnessCScript = [
 
 const harnessDScript = [
   {
-    text: "Running `seq 1 150000` and writing a >600 KB item for reload recovery test.",
+    text: "Running `seq 1 150000` and writing a file before producing a >512 KiB item for reload recovery test.",
     tool_calls: [
       { name: "bash", arguments: { command: "seq 1 150000" } },
-      { name: "write", arguments: { path: "oversize-650k.txt", content: huge650KbWriteContent } },
+      { name: "write", arguments: { path: "large-2000.txt", content: large2000Content } },
     ],
   },
-  { text: "Massive output completed." },
+  // Place the >512 KiB payload on the final stop turn so faux/echo (100k context window)
+  // finishes cleanly instead of failing step 2 with silent context overflow, while still
+  // exceeding baseline.read's 512 KiB single-item budget on reload.
+  {
+    reasoning: huge650KbWriteContent,
+    text: "Massive output completed.",
+  },
 ];
 
 async function openConnectedApp(page: Page, baseUrl: string, token: string) {
