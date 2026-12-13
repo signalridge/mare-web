@@ -10614,5 +10614,406 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
       sessionStorage.clear();
     }
   });
+
+  test("createSession passes request_id, reuses it across reconnect retry, and clears it on definitive completion or failure", async () => {
+    class ReconnectableWs implements WebSocketLike {
+      readyState = 0;
+      sent: any[] = [];
+      private listeners: MockListenerMap = new Map();
+      onSend?: (msg: any, emit: (payload: unknown) => void) => void;
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.readyState = 1;
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      emitClose(code = 1006, reason = "") {
+        this.readyState = 3;
+        this.listeners.get("close")?.forEach((fn) => fn({ code, reason }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        this.onSend?.(msg, (p) => this.emit(p));
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const sockets: ReconnectableWs[] = [];
+    const createCalls: Array<{ cwd?: string; name?: string; request_id?: string }> = [];
+    let createMode: "hang" | "ok" | "invalid" = "ok";
+    let createSeq = 0;
+
+    const attachHandlers = (ws: ReconnectableWs) => {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) =>
+          queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.2",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.create",
+                "session.load",
+                "session.list",
+                "events.subscribe",
+                "ui.attach",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-orig", session_epoch: "ep-orig", name: "Orig", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.create") {
+          createCalls.push(msg.params ?? {});
+          if (createMode === "hang") {
+            return;
+          }
+          if (createMode === "invalid") {
+            queueMicrotask(() =>
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32602, message: "invalid name", data: { code: "invalid_arguments" } },
+              }),
+            );
+            return;
+          }
+          createSeq += 1;
+          reply({
+            session_id: `s-created-${createSeq}`,
+            session_epoch: `ep-c-${createSeq}`,
+            name: msg.params?.name ?? "",
+            cwd: msg.params?.cwd ?? "/repo",
+            loaded: true,
+          });
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [{ session_id: "s-orig", name: "Orig", cwd: "/repo", loaded: true }],
+            next_cursor: null,
+          });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: `ep-${msg.params.session_id}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params?.session_id ?? "all"}`, seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+    };
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      reconnect: { backoffBaseMs: 5, backoffMaxMs: 10, stableResetMs: 50 },
+      socketFactory: () => {
+        const ws = new ReconnectableWs();
+        attachHandlers(ws);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    try {
+      store.start();
+      await Bun.sleep(0);
+      sockets[0]!.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      // 1. Disconnect while session.create is in-flight -> reconnect -> retry reuses request_id
+      createMode = "hang";
+      const p1 = store.createSession({ cwd: "/repo/a", name: "Draft Thread" });
+      await Bun.sleep(5);
+      expect(createCalls.length).toBe(1);
+      const firstReqId = createCalls[0]!.request_id;
+      expect(typeof firstReqId === "string" && firstReqId.length > 0).toBe(true);
+
+      sockets[0]!.emitClose(1006, "network drop");
+      await p1;
+      await Bun.sleep(30);
+      expect(sockets.length).toBeGreaterThanOrEqual(2);
+
+      createMode = "ok";
+      sockets[1]!.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      await store.createSession({ cwd: "/repo/a", name: "Draft Thread" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(2);
+      expect(createCalls[1]!.request_id).toBe(firstReqId);
+      expect(store.activeSession()?.session_id).toBe("s-created-1");
+
+      // 2. Subsequent createSession after definitive success generates a fresh request_id
+      await store.createSession({ cwd: "/repo/a", name: "Draft Thread" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(3);
+      expect(typeof createCalls[2]!.request_id === "string" && createCalls[2]!.request_id.length > 0).toBe(true);
+      expect(createCalls[2]!.request_id).not.toBe(firstReqId);
+
+      // 3. Definitive server failure (invalid_arguments) clears request_id
+      createMode = "invalid";
+      await store.createSession({ name: "Bad" });
+      await Bun.sleep(10);
+      expect(createCalls.length).toBe(4);
+      const failedReqId = createCalls[3]!.request_id;
+      expect(typeof failedReqId === "string" && failedReqId.length > 0).toBe(true);
+
+      createMode = "ok";
+      await store.createSession({ name: "Bad" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(5);
+      expect(createCalls[4]!.request_id).not.toBe(failedReqId);
+
+      // 4. Retrying with different { cwd, name } after disconnect uses a fresh request_id
+      createMode = "hang";
+      const pDiff = store.createSession({ cwd: "/repo/b", name: "One" });
+      await Bun.sleep(5);
+      expect(createCalls.length).toBe(6);
+      const diffReqId = createCalls[5]!.request_id;
+
+      sockets[1]!.emitClose(1006, "drop again");
+      await pDiff;
+      await Bun.sleep(30);
+      expect(sockets.length).toBeGreaterThanOrEqual(3);
+      createMode = "ok";
+      sockets[2]!.open();
+      await Bun.sleep(35);
+
+      await store.createSession({ cwd: "/repo/c", name: "Two" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(7);
+      expect(createCalls[6]!.request_id).not.toBe(diffReqId);
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  test("hydrateAfterConnect passes request_id on fallback session.create, reuses it across reconnect retry, and clears it on completion or stop or definitive failure", async () => {
+    class HydrationWs implements WebSocketLike {
+      readyState = 0;
+      sent: any[] = [];
+      private listeners: MockListenerMap = new Map();
+      onSend?: (msg: any, emit: (payload: unknown) => void) => void;
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.readyState = 1;
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      emitClose(code = 1006, reason = "") {
+        this.readyState = 3;
+        this.listeners.get("close")?.forEach((fn) => fn({ code, reason }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        this.onSend?.(msg, (p) => this.emit(p));
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const sockets: HydrationWs[] = [];
+    const createCalls: Array<{ cwd?: string; name?: string; request_id?: string }> = [];
+    let createMode: "hang" | "ok" | "internal" = "hang";
+    let createSeq = 0;
+
+    const attachHandlers = (ws: HydrationWs) => {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) =>
+          queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.2",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.create",
+                "session.load",
+                "session.list",
+                "events.subscribe",
+                "ui.attach",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: null,
+          });
+        } else if (msg.method === "session.list") {
+          reply({ data: [], next_cursor: null });
+        } else if (msg.method === "session.create") {
+          createCalls.push(msg.params ?? {});
+          if (createMode === "hang") {
+            return;
+          }
+          if (createMode === "internal") {
+            queueMicrotask(() =>
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "internal failure", data: { code: "internal" } },
+              }),
+            );
+            return;
+          }
+          createSeq += 1;
+          reply({
+            session_id: `s-hyd-${createSeq}`,
+            session_epoch: `ep-h-${createSeq}`,
+            name: "",
+            cwd: "/repo",
+            loaded: true,
+          });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: `ep-${msg.params.session_id}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params?.session_id ?? "all"}`, seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+    };
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      reconnect: { backoffBaseMs: 5, backoffMaxMs: 10, stableResetMs: 50 },
+      socketFactory: () => {
+        const ws = new HydrationWs();
+        attachHandlers(ws);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    try {
+      // 1. Initial hydrateAfterConnect falls back to session.create, disconnects mid-call,
+      //    then reconnects and reuses the same request_id.
+      store.start();
+      await Bun.sleep(0);
+      sockets[0]!.open();
+      await Bun.sleep(25);
+      expect(createCalls.length).toBe(1);
+      const hydReqId = createCalls[0]!.request_id;
+      expect(typeof hydReqId === "string" && hydReqId.length > 0).toBe(true);
+
+      sockets[0]!.emitClose(1006, "drop during hydration create");
+      await Bun.sleep(30);
+      expect(sockets.length).toBeGreaterThanOrEqual(2);
+
+      createMode = "ok";
+      sockets[1]!.open();
+      await Bun.sleep(40);
+      expect(createCalls.length).toBe(2);
+      expect(createCalls[1]!.request_id).toBe(hydReqId);
+      expect(store.activeSession()?.session_id).toBe("s-hyd-1");
+
+      // 2. store.stop() clears retained request_id when aborting an in-flight session.create
+      createMode = "hang";
+      const pHang = store.createSession();
+      await Bun.sleep(10);
+      expect(createCalls.length).toBe(3);
+      const stoppedReqId = createCalls[2]!.request_id;
+      store.stop();
+      await pHang;
+      await Bun.sleep(10);
+
+      // 3. Definitive failure during hydrateAfterConnect clears request_id before reconnect retry
+      const sockets2: HydrationWs[] = [];
+      const createCalls2: Array<{ request_id?: string }> = [];
+      let mode2: "internal" | "ok" = "internal";
+      const store2 = createMareStore({
+        url: "ws://localhost/rpc",
+        reconnect: { backoffBaseMs: 5, backoffMaxMs: 10, stableResetMs: 50 },
+        socketFactory: () => {
+          const ws = new HydrationWs();
+          attachHandlers(ws);
+          const origOnSend = ws.onSend!;
+          ws.onSend = (msg, emit) => {
+            if (msg.method === "session.create") {
+              createCalls2.push(msg.params ?? {});
+              createMode = mode2;
+            }
+            origOnSend(msg, emit);
+          };
+          sockets2.push(ws);
+          return ws;
+        },
+      });
+      try {
+        store2.start();
+        await Bun.sleep(0);
+        sockets2[0]!.open();
+        await Bun.sleep(30);
+        expect(createCalls2.length).toBe(1);
+        const errReqId = createCalls2[0]!.request_id;
+        expect(typeof errReqId === "string" && errReqId.length > 0).toBe(true);
+
+        mode2 = "ok";
+        store2.reconnect();
+        await Bun.sleep(20);
+        expect(sockets2.length).toBeGreaterThanOrEqual(2);
+        sockets2[1]!.open();
+        await Bun.sleep(35);
+        expect(createCalls2.length).toBe(2);
+        expect(createCalls2[1]!.request_id).not.toBe(errReqId);
+      } finally {
+        store2.stop();
+      }
+
+      // Verify store restart after stop() also uses a fresh request_id
+      expect(stoppedReqId).toBeDefined();
+      createMode = "ok";
+      const socketsBeforeRestart = sockets.length;
+      store.start();
+      await Bun.sleep(0);
+      expect(sockets.length).toBeGreaterThan(socketsBeforeRestart);
+      sockets[sockets.length - 1]!.open();
+      await Bun.sleep(35);
+      // Note: store still had activeSession s-hyd-1 so it loads s-hyd-1; trigger createSession explicitly
+      await store.createSession();
+      await Bun.sleep(20);
+      expect(createCalls[createCalls.length - 1]!.request_id).not.toBe(stoppedReqId);
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
 });
 

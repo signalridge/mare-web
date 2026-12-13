@@ -365,6 +365,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     activePanelInstances: new Map(),
     hasLivePermission: false,
     failedPromptRetry: null,
+    pendingCreateRetry: null,
+    stopGen: 0,
     localQueueAttachments: new Map(),
     toastActivitySeq: 0,
     overlayActivitySeq: 0,
@@ -621,7 +623,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.hydratingSnapshot = false;
       runtime.recoveryRetryCount = 0;
       runtime.recoveryRetrySid = null;
+      runtime.stopGen += 1;
       runtime.failedPromptRetry = null;
+      runtime.pendingCreateRetry = null;
       runtime.localQueueAttachments.clear();
       runtime.composerDraftsMap.clear();
       runtime.fetchedPreviewSessionIds.clear();

@@ -16,6 +16,32 @@ export function nonEmptyStr(v: unknown): string | null {
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
+/** Generate a unique client-side `request_id` for idempotent RPC mutations. */
+export function makeRequestId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+/** Return true for transient transport/disconnect failures where retrying with the same `request_id` is safe. */
+export function isRetriableRpcError(err: unknown): boolean {
+  if (err instanceof RpcCallError) {
+    if (
+      err.rpcCode === "disconnected" ||
+      err.rpcCode === "cancelled" ||
+      err.rpcCode === "timeout" ||
+      err.rpcCode === "transport"
+    ) {
+      return true;
+    }
+    if (!err.rpcCode && /closed|disconnect|timeout|network|reset|abort/i.test(err.message)) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 export function escapeAttachedFileName(name: string): string {
   return name.replace(/"/g, "&quot;");
 }

@@ -2,6 +2,7 @@ import { RpcCallError } from "../rpc/client";
 import type {
   InitializeResult,
   LiveSession,
+  RpcMethods,
   SessionCloseParams,
   SessionCloseResult,
   SessionItem,
@@ -23,7 +24,9 @@ import {
   formatSessionInUseReason,
   formatSessionMutationError,
   isMethodNotFoundError,
+  isRetriableRpcError,
   isSessionAlreadyLoadingError,
+  makeRequestId,
   mergeLiveSession,
   nonEmptyStr,
   normalizeSessionSummary,
@@ -433,6 +436,41 @@ export function createSessionsSlice(ctx: StoreContext) {
     }
   }
 
+  function buildCreateRetryKey(opts?: { cwd?: string; name?: string }): string {
+    return JSON.stringify([opts?.cwd ?? null, opts?.name ?? null]);
+  }
+
+  async function callSessionCreate(opts?: { cwd?: string; name?: string }): Promise<LiveSession> {
+    const key = buildCreateRetryKey(opts);
+    const requestId =
+      runtime.pendingCreateRetry?.key === key
+        ? runtime.pendingCreateRetry.requestId
+        : makeRequestId();
+    const myStopGen = runtime.stopGen;
+    const params: RpcMethods["session.create"]["params"] = {
+      ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
+      ...(opts?.name !== undefined ? { name: opts.name } : {}),
+      request_id: requestId,
+    };
+    try {
+      const session = await rpc.call<LiveSession>("session.create", params);
+      if (
+        runtime.pendingCreateRetry?.requestId === requestId ||
+        runtime.pendingCreateRetry?.key === key
+      ) {
+        runtime.pendingCreateRetry = null;
+      }
+      return session;
+    } catch (err) {
+      if (myStopGen === runtime.stopGen && isRetriableRpcError(err)) {
+        runtime.pendingCreateRetry = { key, requestId };
+      } else {
+        runtime.pendingCreateRetry = null;
+      }
+      throw err;
+    }
+  }
+
   async function loadSessionWithRetry(sessionId: string, transGen: number): Promise<LiveSession> {
     const retryDelaysMs = [60, 150, 300];
     for (let attempt = 0; ; attempt++) {
@@ -534,17 +572,21 @@ export function createSessionsSlice(ctx: StoreContext) {
             try {
               session = await loadSessionWithRetry(target.session_id, myConnectGen);
             } catch {
+              if (myConnectGen !== runtime.sessionTransitionGen) return;
               const fallback = list.find((s) => s.session_id !== target.session_id);
               session = fallback
                 ? await loadSessionWithRetry(fallback.session_id, myConnectGen)
-                : await rpc.call<LiveSession>("session.create", {});
+                : await callSessionCreate();
             }
           } else {
-            session = await rpc.call<LiveSession>("session.create", {});
+            session = await callSessionCreate();
           }
         }
       }
       if (myConnectGen !== runtime.sessionTransitionGen) return;
+      if (session && (!prevSid || session.session_id !== prevSid)) {
+        runtime.pendingCreateRetry = null;
+      }
       if (prevSid && (!session || session.session_id !== prevSid)) {
         runtime.failedPromptRetry = null;
         clearTransientSessionUi();
@@ -866,7 +908,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     let run!: Promise<void>;
     run = (async () => {
       try {
-        const s = await rpc.call<LiveSession>("session.create", opts ?? {});
+        const s = await callSessionCreate(opts);
         if (myTransGen !== runtime.sessionTransitionGen) return;
         runtime.pendingSwitchSessionId = s.session_id;
         await finishSessionTransition(myTransGen, s, false, prevActive?.session_id);
@@ -924,6 +966,7 @@ export function createSessionsSlice(ctx: StoreContext) {
         const s = await loadSessionWithRetry(sessionId, myTransGen);
         if (myTransGen !== runtime.sessionTransitionGen) return;
         runtime.failedPromptRetry = null;
+        runtime.pendingCreateRetry = null;
         runtime.pendingSwitchSessionId = s.session_id;
         await finishSessionTransition(myTransGen, s, true, prevActive?.session_id);
         if (myTransGen !== runtime.sessionTransitionGen) return;
@@ -978,6 +1021,7 @@ export function createSessionsSlice(ctx: StoreContext) {
         ...(beforeItemId ? { before_item_id: beforeItemId } : {}),
       });
       if (myTransGen !== runtime.sessionTransitionGen) return;
+      runtime.pendingCreateRetry = null;
       setForkedSessionIds((prev) => {
         const next = new Set(prev);
         next.add(s.session_id);
