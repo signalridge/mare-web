@@ -7338,6 +7338,94 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     }
   });
 
+  test("unarchiveSession treats session.partial_failure as unarchived and shows the server's child failure message", async () => {
+    const ws = new SessionMockWs();
+    const partialMessage =
+      "unarchived parent, but 1 child session(s) failed: child-1 (session is locked by another process)";
+    let parentUnarchived = false;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+      persistTabSession: true,
+    });
+    try {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.2",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: ["session.load", "session.unarchive", "session.list", "events.subscribe", "ui.attach"],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-init", session_epoch: "ep-init", name: "Init", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.list") {
+          if (msg.params?.archived) {
+            reply({
+              data: parentUnarchived
+                ? []
+                : [{ session_id: "s-archived", name: "Archived Parent", cwd: "/repo", loaded: false, archived: true, leaf_entry_id: "l-arch" }],
+              next_cursor: null,
+            });
+          } else {
+            reply({
+              data: [
+                { session_id: "s-init", name: "Init", cwd: "/repo", loaded: true, leaf_entry_id: "l-init" },
+                ...(parentUnarchived
+                  ? [{ session_id: "s-archived", name: "Archived Parent", cwd: "/repo", loaded: false, leaf_entry_id: "l-arch" }]
+                  : []),
+              ],
+              next_cursor: null,
+            });
+          }
+        } else if (msg.method === "session.unarchive") {
+          parentUnarchived = true;
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: {
+                code: -32000,
+                message: partialMessage,
+                data: { code: "session.partial_failure", data: { failed_children: [{ session_id: "child-1" }] } },
+              },
+            }),
+          );
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: msg.params.session_id, session_epoch: "ep-init", responder: true, takeover: [], snapshot: {} });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep-init", seq: 1 });
+        } else {
+          reply({ data: [] });
+        }
+      };
+
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+
+      await store.refreshArchivedSessions();
+      expect(store.archivedSessions().map((s) => s.session_id)).toEqual(["s-archived"]);
+
+      await store.unarchiveSession("s-archived");
+      await Bun.sleep(15);
+      expect(ws.sent.some((m) => m.method === "session.unarchive" && m.params?.session_id === "s-archived")).toBe(true);
+      expect(store.toasts().some((t) => t.level === "warning" && t.text === partialMessage)).toBe(true);
+      expect(store.toasts().some((t) => t.level === "error")).toBe(false);
+      expect(store.toasts().some((t) => t.text.includes("another tab or client"))).toBe(false);
+      expect(store.archivedSessions().some((s) => s.session_id === "s-archived")).toBe(false);
+      expect(store.sessions().some((s) => s.session_id === "s-archived")).toBe(true);
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
   test("switchSession, createSession, and forkSession detach ui.detach and reset subscription even when server reports session in_use", async () => {
     const ws = new SessionMockWs();
     let createSeq = 0;
@@ -9504,6 +9592,9 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     expect(formatSessionMutationError("archive", inUseErr)).toBe(
       "Cannot archive this thread while it is open in another tab or client.",
     );
+    expect(formatSessionMutationError("unarchive", inUseErr)).toBe(
+      "Cannot unarchive this thread while it is open in another tab or client.",
+    );
     const partialErr = new RpcCallError({
       code: -32000,
       message: "archived parent, but 1 child session(s) failed: c1 (session is locked by another process)",
@@ -9511,6 +9602,14 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
     });
     expect(formatSessionMutationError("archive", partialErr)).toBe(
       "archived parent, but 1 child session(s) failed: c1 (session is locked by another process)",
+    );
+    const unarchivePartialErr = new RpcCallError({
+      code: -32000,
+      message: "unarchived parent, but 1 child session(s) failed: c1 (session is locked by another process)",
+      data: { code: "session.partial_failure" },
+    });
+    expect(formatSessionMutationError("unarchive", unarchivePartialErr)).toBe(
+      "unarchived parent, but 1 child session(s) failed: c1 (session is locked by another process)",
     );
   });
 });

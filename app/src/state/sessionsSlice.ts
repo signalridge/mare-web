@@ -1314,13 +1314,26 @@ export function createSessionsSlice(ctx: StoreContext) {
 
   async function unarchiveSession(sessionId: string): Promise<void> {
     try {
-      await rpc.call("session.unarchive", { session_id: sessionId });
+      let partialFailure: string | null = null;
+      try {
+        await rpc.call("session.unarchive", { session_id: sessionId });
+      } catch (unarchiveErr) {
+        // The parent is unarchived; only some child sessions failed.
+        if (!(unarchiveErr instanceof RpcCallError && unarchiveErr.rpcCode === "session.partial_failure")) {
+          throw unarchiveErr;
+        }
+        partialFailure = formatSessionMutationError("unarchive", unarchiveErr);
+      }
       setArchivedSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
       await Promise.all([refreshSessions(), refreshArchivedSessions()]);
       broadcastSessionSync("catalog-changed", sessionId);
-      actions.pushToast("Session restored from archive.", "success");
+      if (partialFailure) {
+        actions.pushToast(partialFailure, "warning");
+      } else {
+        actions.pushToast("Session restored from archive.", "success");
+      }
     } catch (err) {
-      actions.pushToast(err instanceof Error ? err.message : String(err), "error");
+      actions.pushToast(formatSessionMutationError("unarchive", err), "error");
     }
   }
 
