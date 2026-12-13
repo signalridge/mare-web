@@ -5221,7 +5221,12 @@ describe("Studio workbench shell & harness layout", () => {
             this.emitMsg({
               jsonrpc: "2.0",
               id: msg.id,
-              result: { "auth.api_key": "[REDACTED]", "ui.reduce_motion": false },
+              result: msg.params?.describe
+                ? {
+                    "auth.api_key": { effective: "[REDACTED]", sensitive: true, redacted: true, description: "Secret key" },
+                    "ui.reduce_motion": { effective: false, type: "boolean", source: { layer: "default" }, description: "Disable animations" },
+                  }
+                : { "auth.api_key": "[REDACTED]", "ui.reduce_motion": false },
             }),
           );
           return;
@@ -5660,7 +5665,13 @@ describe("Studio workbench shell & harness layout", () => {
             this.emitMsg({
               jsonrpc: "2.0",
               id: msg.id,
-              result: { "agent.max_steps": 12, "ui.nullable_bool": true, "agent.tags": { env: "prod" } },
+              result: msg.params?.describe
+                ? {
+                    "agent.max_steps": { effective: 12, type: "integer", description: "Max integer steps" },
+                    "ui.nullable_bool": { effective: true, type: "boolean|null", description: "Nullable bool" },
+                    "agent.tags": { effective: { env: "prod" }, type: "object", description: "Structured JSON tags" },
+                  }
+                : { "agent.max_steps": 12, "ui.nullable_bool": true, "agent.tags": { env: "prod" } },
             }),
           );
           return;
@@ -6132,12 +6143,19 @@ describe("Studio workbench shell & harness layout", () => {
             this.emitMsg({
               jsonrpc: "2.0",
               id: msg.id,
-              result: {
-                "plugins.ui.diff_fold_lines": false,
-                "logo": "ascii",
-                "ui.tool_call.spinner": true,
-                "plugins.approvals.policy": "ask",
-              },
+              result: msg.params?.describe
+                ? {
+                    "plugins.ui.diff_fold_lines": { effective: false, type: "integer|boolean" },
+                    "logo": { effective: "ascii", type: "boolean|string" },
+                    "ui.tool_call.spinner": { effective: true, type: "boolean|string|table" },
+                    "plugins.approvals.policy": { effective: "ask", type: "ask|never|untrusted|object" },
+                  }
+                : {
+                    "plugins.ui.diff_fold_lines": false,
+                    "logo": "ascii",
+                    "ui.tool_call.spinner": true,
+                    "plugins.approvals.policy": "ask",
+                  },
             }),
           );
           return;
@@ -9226,7 +9244,15 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
             warnings: [],
           });
         } else if (msg.method === "options.get") {
-          this.reply(msg.id, { "proxy.token": "abc", "auth.api_key": "[REDACTED]" });
+          this.reply(
+            msg.id,
+            msg.params?.describe
+              ? {
+                  "proxy.token": { effective: "abc", type: "string", sensitive: true, redacted: false, description: "Proxy token" },
+                  "auth.api_key": { effective: "[REDACTED]", type: "string", sensitive: true, redacted: true, description: "API Key" },
+                }
+              : { "proxy.token": "abc", "auth.api_key": "[REDACTED]" },
+          );
         } else if (msg.method === "ui.attach") {
           this.reply(msg.id, { session_id: "s1", session_epoch: "ep1", responder: true, snapshot: { widgets: [], statuses: [], overlays: [] } });
         } else if (msg.method === "events.subscribe") {

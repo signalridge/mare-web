@@ -1386,7 +1386,7 @@ test.describe("w3 regression verification", () => {
       onWsOpen: (ws) => sockets.add(ws),
       onWsClose: (ws) => sockets.delete(ws),
       onWsMessage: (ws, parsed) => {
-        const msg = parsed as { id?: number; method?: string; params?: { line?: string } };
+        const msg = parsed as { id?: number; method?: string; params?: { line?: string; describe?: boolean } };
         if (!msg.method) return;
         const reply = (result: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
         if (msg.method === "initialize") {
@@ -1489,7 +1489,14 @@ test.describe("w3 regression verification", () => {
             warnings: [],
           });
         } else if (msg.method === "options.get") {
-          reply({ "proxy.secret": "val1", "auth.token": "[REDACTED]" });
+          reply(
+            msg.params?.describe
+              ? {
+                  "proxy.secret": { effective: "val1", type: "string", sensitive: true, redacted: false, description: "Editable sensitive field" },
+                  "auth.token": { effective: "[REDACTED]", type: "string", sensitive: true, redacted: true },
+                }
+              : { "proxy.secret": "val1", "auth.token": "[REDACTED]" },
+          );
         } else if (msg.method === "webserver.list_assets") {
           reply({
             data: [
