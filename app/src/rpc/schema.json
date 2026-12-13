@@ -27811,6 +27811,36 @@
       },
       "example": null
     },
+    "session/navigated": {
+      "name": "session/navigated",
+      "mode": "emit",
+      "scope": "session",
+      "delivery": "required",
+      "ignorable": false,
+      "retain": false,
+      "on_error": "continue",
+      "public": true,
+      "doc": "Active session leaf moved via tree navigation or undo.",
+      "data_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "leaf_entry_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "example": {
+        "leaf_entry_id": "e-1",
+        "session_id": "s-1"
+      }
+    },
     "session/new": {
       "name": "session/new",
       "mode": "emit",
