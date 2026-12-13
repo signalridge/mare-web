@@ -44,10 +44,10 @@ export function CommandPalette(props: CommandPaletteProps) {
       let score = -1;
       if (title === q) {
         score = 0;
-      } else if (title.startsWith(q) || (bareCmd !== "" && bareCmd.startsWith(q))) {
+      } else if (title.startsWith(q)) {
         score = 1;
       } else if (title.includes(q)) {
-        score = item.category === "Command" ? 2.5 : 2;
+        score = item.category === "Command" && !(bareCmd !== "" && bareCmd.startsWith(q)) ? 2.5 : 2;
       } else if (shortcut.includes(q) || category.includes(q)) {
         score = 3;
       } else if (subtitle.includes(q)) {
