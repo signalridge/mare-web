@@ -368,6 +368,7 @@ test.describe("session, composer, and dialog flow verification", () => {
           );
 
           await textarea.fill("/archive");
+          await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
           await textarea.press("Enter");
           try {
             await page.waitForFunction(
@@ -477,6 +478,7 @@ test.describe("session, composer, and dialog flow verification", () => {
             { timeout: scaleTimeout(8_000) },
           );
           await textarea.fill("/clone");
+          await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
           await textarea.press("Enter");
           await page.waitForFunction(
             () =>
@@ -502,6 +504,7 @@ test.describe("session, composer, and dialog flow verification", () => {
             { timeout: scaleTimeout(10_000) },
           );
           await textarea.fill("/clone");
+          await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
           await textarea.press("Enter");
           await page.waitForFunction(
             () =>
@@ -537,6 +540,7 @@ test.describe("session, composer, and dialog flow verification", () => {
             { timeout: scaleTimeout(8_000) },
           );
           await textarea.fill("/archive");
+          await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
           await textarea.press("Enter");
           await page.waitForFunction(
             () => Array.from(document.querySelectorAll(".toast-item")).some((t) => t.textContent?.includes("Nothing saved to archive")),
