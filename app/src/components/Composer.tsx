@@ -1,0 +1,1176 @@
+import {
+  ArrowUp,
+  Check,
+  CornerDownRight,
+  FileText,
+  Paperclip,
+  Pencil,
+  Square,
+  Terminal,
+  X,
+} from "lucide-solid";
+import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
+import { focusElementSafely, isComposingKeyEvent, isWebAvailableCommand } from "../lib/utils";
+import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
+import type { SessionComposerDraft } from "../state/composerDrafts";
+import type { ComposerAttachment } from "../state/store";
+
+export interface ComposerToolbarControls {
+  attachButton: JSX.Element;
+  sendControls: JSX.Element;
+}
+
+export interface ComposerProps {
+  sessionId?: string;
+  disabled: boolean;
+  canSubmit?: boolean;
+  busy: boolean;
+  queue: QueuedInput[];
+  commands: CommandInfo[];
+  workspaceFiles?: string[];
+  onListFiles?: (dirPath?: string) => Promise<string[]>;
+  editorConfig?: UiEditorConfigParams | null;
+  editorHint?: string | null;
+  renderToolbar?: (controls: ComposerToolbarControls) => JSX.Element;
+  onSend: (text: string, mode: "prompt" | "steer", attachments?: ComposerAttachment[]) => Promise<void>;
+  onCancel: () => void;
+  onDeleteQueued: (inputId: string) => void;
+  onUpdateQueued?: (inputId: string, opts: { text?: string; lane?: "steer" | "follow_up" }) => Promise<void>;
+  canEditQueuedItem?: (item: QueuedInput) => boolean;
+  onInvalidatePromptRetry?: () => void;
+  onValidationError?: (message: string) => void;
+  onOpenHelp?: () => void;
+  onDraftChange?: (text: string) => void;
+  getSessionDraft?: (sessionId: string) => SessionComposerDraft | null;
+  saveSessionDraft?: (sessionId: string, draft: SessionComposerDraft) => void;
+  onRegisterApi?: (api: {
+    focus: () => void;
+    getDraft: () => string;
+    setDraft: (value: string) => void;
+    isEmpty: () => boolean;
+  }) => void;
+}
+
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+export const MAX_ATTACHMENT_COUNT = 16;
+export const MAX_TOTAL_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === "string" ? reader.result : "";
+      const comma = res.indexOf(",");
+      resolve(comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function readFileAsText(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read text file"));
+    reader.readAsText(file);
+  });
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+function isOnFirstLine(el: HTMLTextAreaElement): boolean {
+  const pos = el.selectionStart ?? 0;
+  return !el.value.slice(0, pos).includes("\n");
+}
+
+function isOnLastLine(el: HTMLTextAreaElement): boolean {
+  const pos = el.selectionEnd ?? el.value.length;
+  return !el.value.slice(pos).includes("\n");
+}
+
+interface MentionToken {
+  start: number;
+  end: number;
+  query: string;
+}
+
+function findActiveMention(value: string, caret: number): MentionToken | null {
+  const before = value.slice(0, caret);
+  const quotedMatch = /(^|[\s(])@"((?:[^"\\]|\\.)*)$/.exec(before);
+  if (quotedMatch) {
+    const rawQuery = quotedMatch[2] ?? "";
+    const query = rawQuery.replace(/\\(["\\])/g, "$1");
+    const atIndex = caret - rawQuery.length - 2;
+    return { start: atIndex, end: caret, query };
+  }
+  const match = /(^|[\s(])@([^\s@]*)$/.exec(before);
+  if (!match) return null;
+  const query = match[2] ?? "";
+  const atIndex = caret - query.length - 1;
+  return { start: atIndex, end: caret, query };
+}
+
+function formatMentionInsertion(path: string): string {
+  const isDir = path.endsWith("/");
+  if (/[\s"]/.test(path)) {
+    const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return isDir ? `@"${escaped}` : `@"${escaped}" `;
+  }
+  return isDir ? `@${path}` : `@${path} `;
+}
+
+function mergeDraftAttachments(
+  saved: readonly ComposerAttachment[],
+  preTyped: readonly ComposerAttachment[],
+): ComposerAttachment[] {
+  const merged: ComposerAttachment[] = [];
+  for (const att of [...saved, ...preTyped]) {
+    if (isDuplicateAttachment(att, merged)) continue;
+    merged.push(att);
+  }
+  return merged;
+}
+
+function isDuplicateAttachment(
+  candidate: ComposerAttachment,
+  existing: readonly ComposerAttachment[],
+): boolean {
+  return existing.some((a) => {
+    if (
+      a.kind !== candidate.kind ||
+      a.name !== candidate.name ||
+      a.size !== candidate.size ||
+      a.mime !== candidate.mime
+    ) {
+      return false;
+    }
+    if (a.path && candidate.path) return a.path === candidate.path;
+    if (candidate.kind === "image") return a.data === candidate.data;
+    return a.textContent === candidate.textContent;
+  });
+}
+
+export function Composer(props: ComposerProps) {
+  let textareaRef!: HTMLTextAreaElement;
+  let fileInputRef!: HTMLInputElement;
+  const [text, setText] = createSignal("");
+  const [caretPos, setCaretPos] = createSignal(0);
+  const [sending, setSending] = createSignal(false);
+  const [slashDismissed, setSlashDismissed] = createSignal(false);
+  const [slashIndex, setSlashIndex] = createSignal(0);
+  const [mentionDismissed, setMentionDismissed] = createSignal(false);
+  const [mentionIndex, setMentionIndex] = createSignal(0);
+  const [remoteFiles, setRemoteFiles] = createSignal<string[]>([]);
+  const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
+
+  const [dragActive, setDragActive] = createSignal(false);
+  const [history, setHistory] = createSignal<string[]>([]);
+  const [historyCursor, setHistoryCursor] = createSignal<number>(-1);
+  const [draftBeforeHistory, setDraftBeforeHistory] = createSignal("");
+  const [editingQueueId, setEditingQueueId] = createSignal<string | null>(null);
+  const [editingQueueText, setEditingQueueText] = createSignal("");
+
+  const localDrafts = new Map<string, SessionComposerDraft>();
+  const fetchedDirs = new Map<string, string[]>();
+  const [hasBoundSession, setHasBoundSession] = createSignal(false);
+  let prevSessionId: string | undefined;
+  let sessionGeneration = 0;
+  let reservedAttachmentCount = 0;
+  let reservedAttachmentBytes = 0;
+
+  const persistSessionDraft = (
+    sid: string | undefined,
+    draft: SessionComposerDraft,
+  ) => {
+    if (!sid) return;
+    localDrafts.set(sid, draft);
+    props.saveSessionDraft?.(sid, draft);
+  };
+
+  const persistCurrentDraft = (sid = props.sessionId) => {
+    persistSessionDraft(sid, {
+      text: untrack(text),
+      attachments: untrack(attachments),
+      history: untrack(history),
+    });
+  };
+
+  const updateDraftText = (value: string) => {
+    setText(value);
+    props.onDraftChange?.(value);
+    persistSessionDraft(props.sessionId, {
+      text: value,
+      attachments: untrack(attachments),
+      history: untrack(history),
+    });
+  };
+
+  createEffect(() => {
+    const nextSid = props.sessionId;
+    fetchedDirs.clear();
+    setRemoteFiles([]);
+    if (prevSessionId && prevSessionId !== nextSid) {
+      if (nextSid) {
+        persistCurrentDraft(prevSessionId);
+      }
+      setQueuedSubmitBeforeReady(null);
+    }
+    if (prevSessionId && !nextSid) {
+      sessionGeneration += 1;
+      reservedAttachmentCount = 0;
+      reservedAttachmentBytes = 0;
+      setSending(false);
+      setHistory([]);
+      setText("");
+      setCaretPos(0);
+      setAttachments([]);
+      setHistoryCursor(-1);
+      setDraftBeforeHistory("");
+      setSlashDismissed(false);
+      setMentionDismissed(false);
+      setEditingQueueId(null);
+      setEditingQueueText("");
+      props.onDraftChange?.("");
+      queueMicrotask(autoResize);
+    } else if (nextSid && prevSessionId !== nextSid) {
+      sessionGeneration += 1;
+      reservedAttachmentCount = 0;
+      reservedAttachmentBytes = 0;
+      setSending(false);
+      const saved = props.getSessionDraft
+        ? untrack(() => props.getSessionDraft!(nextSid))
+        : (localDrafts.get(nextSid) ?? null);
+      const isInitialBind = !untrack(hasBoundSession);
+      const preTypedText = isInitialBind ? untrack(text) : "";
+      const preTypedAtts = isInitialBind ? untrack(attachments) : [];
+      const hasPreTyped = preTypedText.length > 0 || preTypedAtts.length > 0;
+      const keptSavedText = saved?.text?.trimEnd() ?? "";
+      const nextText =
+        keptSavedText && preTypedText
+          ? `${keptSavedText}\n\n${preTypedText}`
+          : preTypedText || saved?.text || "";
+      const nextAtts = mergeDraftAttachments(saved?.attachments ?? [], preTypedAtts);
+      const nextHist = saved?.history ? [...saved.history] : [];
+      if (hasPreTyped) {
+        persistSessionDraft(nextSid, {
+          text: nextText,
+          attachments: nextAtts,
+          history: nextHist,
+        });
+      }
+      setHasBoundSession(true);
+      setHistory(nextHist);
+      setText(nextText);
+      setCaretPos(nextText.length);
+      setAttachments(nextAtts);
+      setHistoryCursor(-1);
+      setDraftBeforeHistory("");
+      setSlashDismissed(false);
+      setMentionDismissed(false);
+      setEditingQueueId(null);
+      setEditingQueueText("");
+      props.onDraftChange?.(nextText);
+      queueMicrotask(autoResize);
+    }
+    prevSessionId = nextSid;
+  });
+
+  createEffect(() => {
+    props.onRegisterApi?.({
+      focus: () => textareaRef?.focus(),
+      getDraft: () => untrack(text),
+      setDraft: (value: string) => {
+        updateDraftText(value);
+        setCaretPos(value.length);
+        setSlashDismissed(true);
+        setMentionDismissed(true);
+        textareaRef?.focus();
+        queueMicrotask(autoResize);
+      },
+      isEmpty: () =>
+        untrack(() => text().length === 0 && attachments().length === 0 && editingQueueId() === null),
+    });
+  });
+
+  const isShellMode = createMemo(() => text().trimStart().startsWith("!"));
+
+  const slashPrefix = createMemo(() => {
+    const val = text();
+    if (!val.startsWith("/") || val.includes("\n") || val.includes(" ")) return null;
+    return val.slice(1).toLowerCase();
+  });
+
+  const matchingCommands = createMemo(() => {
+    const prefix = slashPrefix();
+    if (prefix === null || slashDismissed()) return [];
+    const matches = props.commands
+      .filter((c) => isWebAvailableCommand(c) && c.name.toLowerCase().includes(prefix));
+    if (!prefix) return matches.slice(0, 12);
+    return matches
+      .map((cmd, idx) => {
+        const lower = cmd.name.toLowerCase();
+        const rank = lower === prefix ? 0 : lower.startsWith(prefix) ? 1 : 2;
+        return { cmd, rank, idx };
+      })
+      .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx))
+      .slice(0, 12)
+      .map((entry) => entry.cmd);
+  });
+
+  const activeMention = createMemo(() => {
+    if (mentionDismissed() || matchingCommands().length > 0) return null;
+    return findActiveMention(text(), caretPos());
+  });
+
+  createEffect(() => {
+    const m = activeMention();
+    const sid = props.sessionId;
+    if (!m || !props.onListFiles) return;
+    const slashIdx = m.query.lastIndexOf("/");
+    const dir = slashIdx >= 0 ? m.query.slice(0, slashIdx) : "";
+    const cached = fetchedDirs.get(dir);
+    if (cached) {
+      setRemoteFiles(cached);
+      return;
+    }
+    let cancelled = false;
+    void props.onListFiles(dir || undefined).then(
+      (entries) => {
+        if (cancelled || props.sessionId !== sid) return;
+        fetchedDirs.set(dir, entries);
+        setRemoteFiles(entries);
+      },
+      () => {},
+    );
+    onCleanup(() => {
+      cancelled = true;
+    });
+  });
+
+  const mentionCandidates = createMemo(() => {
+    const m = activeMention();
+    if (!m) return [];
+    const q = m.query.toLowerCase();
+    const pool = new Set<string>([...(props.workspaceFiles ?? []), ...remoteFiles()]);
+    return Array.from(pool)
+      .filter((p) => p.toLowerCase().includes(q))
+      .slice(0, 12);
+  });
+
+  createEffect(() => {
+    const len = matchingCommands().length;
+    if (slashIndex() >= len) setSlashIndex(0);
+  });
+
+  createEffect(() => {
+    const len = mentionCandidates().length;
+    if (mentionIndex() >= len) setMentionIndex(0);
+  });
+
+  createEffect(() => {
+    const cmds = matchingCommands();
+    if (cmds.length === 0) return;
+    const idx = slashIndex();
+    queueMicrotask(() => {
+      document.getElementById(`slash-cmd-${idx}`)?.scrollIntoView?.({ block: "nearest" });
+    });
+  });
+
+  const autoResize = () => {
+    if (!textareaRef) return;
+    textareaRef.style.height = "auto";
+    textareaRef.style.height = `${Math.min(200, Math.max(44, textareaRef.scrollHeight))}px`;
+  };
+
+  const applySlashCommand = (cmd: CommandInfo) => {
+    props.onInvalidatePromptRetry?.();
+    const next = cmd.args ? `/${cmd.name} ` : `/${cmd.name}`;
+    updateDraftText(next);
+    setCaretPos(next.length);
+    setSlashDismissed(true);
+    textareaRef?.focus();
+    queueMicrotask(autoResize);
+    if (cmd.auto_execute && !cmd.args) {
+      void submit("prompt");
+    }
+  };
+
+  const applyMention = (path: string) => {
+    const m = activeMention();
+    if (!m) return;
+    props.onInvalidatePromptRetry?.();
+    const val = text();
+    const insertion = formatMentionInsertion(path);
+    const next = val.slice(0, m.start) + insertion + val.slice(m.end);
+    const nextCaret = m.start + insertion.length;
+    updateDraftText(next);
+    setCaretPos(nextCaret);
+    setMentionDismissed(path.endsWith("/") ? false : true);
+    textareaRef?.focus();
+    queueMicrotask(() => {
+      if (textareaRef) {
+        textareaRef.selectionStart = textareaRef.selectionEnd = nextCaret;
+      }
+      autoResize();
+    });
+  };
+
+  const ingestFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    const gen = sessionGeneration;
+    const added: ComposerAttachment[] = [];
+    const rejected: string[] = [];
+    let callReservedCount = 0;
+    let callReservedBytes = 0;
+    const releaseReservation = (count: number, bytes: number) => {
+      if (gen !== sessionGeneration) return;
+      reservedAttachmentCount = Math.max(0, reservedAttachmentCount - count);
+      reservedAttachmentBytes = Math.max(0, reservedAttachmentBytes - bytes);
+    };
+    try {
+      for (const file of files) {
+        if (gen !== sessionGeneration) return;
+        const label = file.name || "file";
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          rejected.push(`${label} exceeds 8 MB limit`);
+          continue;
+        }
+        const cur = attachments();
+        const curBytes = cur.reduce((sum, a) => sum + a.size, 0);
+        if (cur.length + reservedAttachmentCount + 1 > MAX_ATTACHMENT_COUNT) {
+          rejected.push(`${label} exceeds ${MAX_ATTACHMENT_COUNT} attachment limit`);
+          continue;
+        }
+        if (curBytes + reservedAttachmentBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+          rejected.push(`${label} exceeds 32 MB total attachment limit`);
+          continue;
+        }
+        reservedAttachmentCount += 1;
+        reservedAttachmentBytes += file.size;
+        callReservedCount += 1;
+        callReservedBytes += file.size;
+        const releaseSingle = () => {
+          callReservedCount -= 1;
+          callReservedBytes -= file.size;
+          releaseReservation(1, file.size);
+        };
+        const id = `att-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+        const mime = file.type || "application/octet-stream";
+        if (mime.startsWith("image/")) {
+          try {
+            const data = await readFileAsBase64(file);
+            if (gen !== sessionGeneration) return;
+            const candidate: ComposerAttachment = {
+              id,
+              kind: "image",
+              name: file.name || "image.png",
+              mime,
+              size: file.size,
+              data,
+            };
+            if (isDuplicateAttachment(candidate, [...attachments(), ...added])) {
+              releaseSingle();
+              continue;
+            }
+            added.push(candidate);
+          } catch {
+            releaseSingle();
+            if (gen !== sessionGeneration) return;
+            rejected.push(`Could not read image ${label}`);
+          }
+        } else {
+          try {
+            const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+            if (gen !== sessionGeneration) return;
+            if (head.includes(0)) {
+              releaseSingle();
+              rejected.push(`${label} looks like a binary file (only images and text files are supported)`);
+              continue;
+            }
+            const textContent = await readFileAsText(file);
+            if (gen !== sessionGeneration) return;
+            const candidate: ComposerAttachment = {
+              id,
+              kind: "file",
+              name: file.name || "file.txt",
+              mime,
+              size: file.size,
+              textContent,
+            };
+            if (isDuplicateAttachment(candidate, [...attachments(), ...added])) {
+              releaseSingle();
+              continue;
+            }
+            added.push(candidate);
+          } catch {
+            releaseSingle();
+            if (gen !== sessionGeneration) return;
+            rejected.push(`Could not read ${label}`);
+          }
+        }
+      }
+      if (gen !== sessionGeneration) return;
+      if (added.length > 0) {
+        props.onInvalidatePromptRetry?.();
+        const nextAttachments = [...attachments(), ...added];
+        setAttachments(nextAttachments);
+        persistCurrentDraft();
+      }
+      if (rejected.length > 0) {
+        props.onValidationError?.(rejected.join("; "));
+      }
+    } finally {
+      releaseReservation(callReservedCount, callReservedBytes);
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    props.onInvalidatePromptRetry?.();
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    persistCurrentDraft();
+    queueMicrotask(() => focusElementSafely(textareaRef));
+  };
+
+  const [queuedSubmitBeforeReady, setQueuedSubmitBeforeReady] = createSignal<{
+    val: string;
+    mode: "prompt" | "steer";
+    attachments: ComposerAttachment[];
+  } | null>(null);
+
+  const dispatchSend = async (
+    val: string,
+    mode: "prompt" | "steer",
+    currentAttachments: ComposerAttachment[],
+    gen: number,
+    targetSid: string | undefined,
+  ) => {
+    setSending(true);
+    try {
+      if (currentAttachments.length > 0) {
+        await props.onSend(val, mode, currentAttachments);
+      } else {
+        await props.onSend(val, mode);
+      }
+    } catch {
+      if (gen === sessionGeneration && !text()) {
+        setText(val);
+        props.onDraftChange?.(val);
+        setCaretPos(val.length);
+        setAttachments(mergeDraftAttachments(currentAttachments, attachments()));
+        persistCurrentDraft(targetSid);
+        queueMicrotask(autoResize);
+      }
+    } finally {
+      if (gen === sessionGeneration) {
+        setSending(false);
+        queueMicrotask(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusElementSafely(textareaRef);
+          }
+        });
+      }
+    }
+  };
+
+  const canQueuePreReady = () =>
+    !props.sessionId && !hasBoundSession() && queuedSubmitBeforeReady() === null;
+
+  createEffect(() => {
+    const queued = queuedSubmitBeforeReady();
+    if (!queued) return;
+    if (props.disabled) {
+      setQueuedSubmitBeforeReady(null);
+      if (!untrack(text)) {
+        setText(queued.val);
+        props.onDraftChange?.(queued.val);
+        setCaretPos(queued.val.length);
+        setAttachments(mergeDraftAttachments(queued.attachments, untrack(attachments)));
+        queueMicrotask(autoResize);
+      }
+      return;
+    }
+    if (props.canSubmit !== false && !sending()) {
+      setQueuedSubmitBeforeReady(null);
+      void dispatchSend(
+        queued.val,
+        queued.mode,
+        queued.attachments,
+        sessionGeneration,
+        props.sessionId,
+      );
+    }
+  });
+
+  const submit = async (mode: "prompt" | "steer") => {
+    const val = text().trim();
+    const currentAttachments = attachments();
+    if ((!val && currentAttachments.length === 0) || props.disabled || sending()) return;
+    if (props.canSubmit === false && !canQueuePreReady()) return;
+    const gen = sessionGeneration;
+    const targetSid = props.sessionId;
+    if (val) {
+      setHistory((prev) => (prev[0] === val ? prev : [val, ...prev.slice(0, 49)]));
+    }
+    setHistoryCursor(-1);
+    setDraftBeforeHistory("");
+    setText("");
+    props.onDraftChange?.("");
+    setCaretPos(0);
+    setAttachments([]);
+    persistCurrentDraft(targetSid);
+    setSlashDismissed(false);
+    setMentionDismissed(false);
+    queueMicrotask(() => {
+      autoResize();
+      focusElementSafely(textareaRef);
+    });
+    if (props.canSubmit === false) {
+      setQueuedSubmitBeforeReady({ val, mode, attachments: currentAttachments });
+      return;
+    }
+    await dispatchSend(val, mode, currentAttachments, gen, targetSid);
+  };
+
+  const handlePaste = (ev: ClipboardEvent) => {
+    const items = ev.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      ev.preventDefault();
+      void ingestFiles(files);
+    }
+  };
+
+  const handleDrop = (ev: DragEvent) => {
+    ev.preventDefault();
+    setDragActive(false);
+    if (ev.dataTransfer?.files && ev.dataTransfer.files.length > 0) {
+      void ingestFiles(ev.dataTransfer.files);
+    }
+  };
+
+  const commitQueueEdit = async (inputId: string) => {
+    const nextText = editingQueueText().trim();
+    setEditingQueueId(null);
+    if (!nextText || !props.onUpdateQueued) return;
+    try {
+      await props.onUpdateQueued(inputId, { text: nextText });
+    } catch {
+      // Error toast is already pushed by store.updateQueuedInput.
+    }
+  };
+
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+
+    const cmds = matchingCommands();
+    if (cmds.length > 0 && !text().includes(" ")) {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        setSlashIndex((i) => (i + 1) % cmds.length);
+        return;
+      }
+      if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        setSlashIndex((i) => (i - 1 + cmds.length) % cmds.length);
+        return;
+      }
+      if (ev.key === "Tab") {
+        ev.preventDefault();
+        const chosen = cmds[slashIndex()];
+        if (chosen) applySlashCommand(chosen);
+        return;
+      }
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        const chosen = cmds[slashIndex()];
+        if (chosen && `/${chosen.name}` !== text().trim()) {
+          applySlashCommand(chosen);
+          return;
+        }
+      }
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setSlashDismissed(true);
+        return;
+      }
+    }
+
+    const mentions = mentionCandidates();
+    if (mentions.length > 0 && activeMention()) {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        setMentionIndex((i) => (i + 1) % mentions.length);
+        return;
+      }
+      if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        setMentionIndex((i) => (i - 1 + mentions.length) % mentions.length);
+        return;
+      }
+      if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey)) {
+        ev.preventDefault();
+        const chosen = mentions[mentionIndex()];
+        if (chosen) applyMention(chosen);
+        return;
+      }
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setMentionDismissed(true);
+        return;
+      }
+    }
+
+    // Prompt input history on first/last line
+    const hist = history();
+    if (hist.length > 0 && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (ev.key === "ArrowUp" && isOnFirstLine(textareaRef)) {
+        const cur = historyCursor();
+        if (cur === -1) {
+          setDraftBeforeHistory(text());
+        }
+        const nextIdx = Math.min(hist.length - 1, cur + 1);
+        if (nextIdx !== cur || cur === -1) {
+          ev.preventDefault();
+          const recalled = hist[nextIdx]!;
+          props.onInvalidatePromptRetry?.();
+          setHistoryCursor(nextIdx);
+          updateDraftText(recalled);
+          setCaretPos(recalled.length);
+          queueMicrotask(() => {
+            if (textareaRef) {
+              textareaRef.selectionStart = textareaRef.selectionEnd = recalled.length;
+            }
+            autoResize();
+          });
+          return;
+        }
+      }
+      if (ev.key === "ArrowDown" && historyCursor() >= 0 && isOnLastLine(textareaRef)) {
+        ev.preventDefault();
+        const nextIdx = historyCursor() - 1;
+        setHistoryCursor(nextIdx);
+        const restored = nextIdx >= 0 ? hist[nextIdx]! : draftBeforeHistory();
+        props.onInvalidatePromptRetry?.();
+        updateDraftText(restored);
+        setCaretPos(restored.length);
+        queueMicrotask(() => {
+          if (textareaRef) {
+            textareaRef.selectionStart = textareaRef.selectionEnd = restored.length;
+          }
+          autoResize();
+        });
+        return;
+      }
+    }
+
+    if (ev.key === "Escape" && props.busy) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      props.onCancel();
+      return;
+    }
+
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === "j") {
+      ev.preventDefault();
+      const start = textareaRef.selectionStart ?? text().length;
+      const end = textareaRef.selectionEnd ?? start;
+      const next = text().slice(0, start) + "\n" + text().slice(end);
+      updateDraftText(next);
+      setCaretPos(start + 1);
+      queueMicrotask(() => {
+        textareaRef.selectionStart = textareaRef.selectionEnd = start + 1;
+        autoResize();
+      });
+      return;
+    }
+
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === "s" && props.busy) {
+      ev.preventDefault();
+      void submit("steer");
+      return;
+    }
+
+    if (ev.altKey && ev.key === "Enter" && props.busy) {
+      ev.preventDefault();
+      void submit("prompt");
+      return;
+    }
+
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.altKey) {
+      ev.preventDefault();
+      void submit("prompt");
+    }
+  };
+
+  const canSend = () =>
+    !props.disabled &&
+    !sending() &&
+    (props.canSubmit !== false || canQueuePreReady()) &&
+    (Boolean(text().trim()) || attachments().length > 0);
+
+  const attachButton = (
+    <button
+      type="button"
+      class="composer-icon-btn"
+      disabled={props.disabled}
+      title="Attach image or file"
+      aria-label="Attach image or file"
+      onClick={() => fileInputRef?.click()}
+    >
+      <Paperclip size={15} aria-hidden="true" />
+    </button>
+  );
+
+  const sendControls = (
+    <Show
+      when={props.busy}
+      fallback={
+        <button
+          type="button"
+          class="composer-send-btn btn-primary"
+          disabled={!canSend()}
+          aria-label="Send"
+          title="Send (Enter)"
+          onClick={() => void submit("prompt")}
+        >
+          <ArrowUp size={16} aria-hidden="true" />
+        </button>
+      }
+    >
+      <Show when={canSend()}>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          title="Steer running turn (Ctrl+S)"
+          onClick={() => void submit("steer")}
+        >
+          <CornerDownRight size={13} aria-hidden="true" />
+          <span>Steer</span>
+        </button>
+      </Show>
+      <button
+        type="button"
+        class="composer-stop-btn"
+        aria-label="Stop"
+        title="Stop (Esc)"
+        onClick={props.onCancel}
+      >
+        <Square size={12} fill="currentColor" aria-hidden="true" />
+      </button>
+    </Show>
+  );
+
+  return (
+    <div class="composer-inner" data-component="composer">
+      <Show when={props.queue.length > 0}>
+        <div class="queue-strip" data-component="queue-strip">
+          <For each={props.queue}>
+            {(item) => {
+              const queueId = () => item.input_id ?? item.id ?? "";
+              const isEditing = () => editingQueueId() === queueId();
+              const editable = () => (props.canEditQueuedItem ? props.canEditQueuedItem(item) : true);
+              const mediaStats = () => {
+                const blocks = item.content ?? [];
+                const imgs = Math.max(
+                  item.images?.length ?? 0,
+                  blocks.filter((b) => b.type === "image").length,
+                );
+                const files = blocks.filter((b) => b.type === "file" || b.type === "mention").length;
+                return { imgs, files };
+              };
+              return (
+                <div class="queue-chip">
+                  <span class="queue-chip-lane">{item.lane === "follow_up" ? "queued" : "steer"}</span>
+                  <Show
+                    when={!isEditing()}
+                    fallback={
+                      <input
+                        type="text"
+                        class="queue-chip-edit"
+                        aria-label="Edit queued message"
+                        value={editingQueueText()}
+                        onInput={(e) => setEditingQueueText(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (isComposingKeyEvent(e)) return;
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void commitQueueEdit(queueId());
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditingQueueId(null);
+                          }
+                        }}
+                      />
+                    }
+                  >
+                    <span class="queue-chip-text" title={stripBidiControls(item.text)}>
+                      <BidiText text={item.text || (mediaStats().imgs > 0 ? "[image]" : "[attachment]")} />
+                    </span>
+                    <Show when={mediaStats().imgs > 0}>
+                      <span class="queue-chip-media" title="Includes image attachment">
+                        {mediaStats().imgs} img
+                      </span>
+                    </Show>
+                    <Show when={mediaStats().files > 0}>
+                      <span class="queue-chip-media" title="Includes file attachment">
+                        {mediaStats().files} file
+                      </span>
+                    </Show>
+                  </Show>
+                  <Show when={isEditing()} fallback={
+                    <>
+                      <Show when={props.onUpdateQueued && item.lane === "follow_up"}>
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-sm btn-icon-sm"
+                          onClick={() =>
+                            void props.onUpdateQueued?.(queueId(), { lane: "steer" }).catch(() => {})
+                          }
+                          title="Promote to steer"
+                          aria-label="Promote queued input to steer"
+                        >
+                          <CornerDownRight size={13} aria-hidden="true" />
+                        </button>
+                      </Show>
+                      <Show when={props.onUpdateQueued}>
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-sm btn-icon-sm"
+                          disabled={!editable()}
+                          onClick={() => {
+                            if (!editable()) return;
+                            setEditingQueueId(queueId());
+                            setEditingQueueText(item.text);
+                          }}
+                          title={
+                            editable()
+                              ? "Edit queued input"
+                              : item.attachmentsKnown === false
+                                ? "Attachment metadata is still syncing; promote to steer or remove."
+                                : "Text edit unavailable after reload because media bytes are held on host; promote to steer or remove."
+                          }
+                          aria-label="Edit queued input"
+                        >
+                          <Pencil size={12} aria-hidden="true" />
+                        </button>
+                      </Show>
+                    </>
+                  }>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm btn-icon-sm"
+                      onClick={() => void commitQueueEdit(queueId())}
+                      title="Save queued edit"
+                      aria-label="Save queued edit"
+                    >
+                      <Check size={13} aria-hidden="true" />
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm btn-icon-sm"
+                    onClick={() => props.onDeleteQueued(queueId())}
+                    title="Remove queued input"
+                    aria-label={item.text ? `Remove queued input: ${item.text}` : "Remove queued input"}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={matchingCommands().length > 0}>
+        <div id="composer-slash-listbox" class="slash-popup" role="listbox" aria-label="Slash commands">
+          <For each={matchingCommands()}>
+            {(cmd, idx) => (
+              <button
+                id={`slash-cmd-${idx()}`}
+                type="button"
+                role="option"
+                aria-selected={slashIndex() === idx()}
+                class={`slash-item ${slashIndex() === idx() ? "selected" : ""}`}
+                onClick={() => applySlashCommand(cmd)}
+              >
+                <span class="slash-name">
+                  /{cmd.name}
+                  {cmd.args ? ` ${cmd.args}` : ""}
+                </span>
+                <span class="slash-desc">{cmd.description ?? ""}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={mentionCandidates().length > 0}>
+        <div class="slash-popup" data-component="mention-popup" role="listbox" aria-label="Workspace files">
+          <For each={mentionCandidates()}>
+            {(filePath, idx) => (
+              <button
+                id={`mention-file-${idx()}`}
+                type="button"
+                role="option"
+                aria-selected={mentionIndex() === idx()}
+                class={`slash-item ${mentionIndex() === idx() ? "selected" : ""}`}
+                onClick={() => applyMention(filePath)}
+              >
+                <span class="slash-name">@<BidiLabel text={filePath} /></span>
+                <span class="slash-desc">{filePath.endsWith("/") ? "directory" : "file"}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <div
+        class={`composer-box ${isShellMode() ? "composer-shell-active" : ""} ${dragActive() ? "composer-drag-active" : ""}`}
+        onDragEnter={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDragActive(false);
+        }}
+        onDrop={handleDrop}
+      >
+        <Show when={isShellMode()}>
+          <div class="composer-shell-bar" data-component="shell-mode-indicator">
+            <span class="inline-flex items-center gap-1.5 font-medium">
+              <Terminal size={13} aria-hidden="true" />
+              <span>Shell prefix (! / !!)</span>
+            </span>
+            <span class="text-muted-foreground">Not supported in web client (blocked from model)</span>
+          </div>
+        </Show>
+
+        <Show when={attachments().length > 0}>
+          <div class="composer-attachments" data-component="composer-attachments">
+            <For each={attachments()}>
+              {(att) => (
+                <div class="composer-attachment-chip">
+                  <Show
+                    when={att.kind === "image" && att.data}
+                    fallback={<FileText size={14} class="text-muted-foreground shrink-0" />}
+                  >
+                    <img
+                      src={`data:${att.mime};base64,${att.data}`}
+                      alt={stripBidiControls(att.name)}
+                      class="composer-attachment-thumb"
+                    />
+                  </Show>
+                  <BidiLabel class="truncate" text={att.name} />
+                  <span class="text-dim-foreground shrink-0 tabular-nums">{formatBytes(att.size)}</span>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm composer-attachment-remove"
+                    aria-label={`Remove attachment ${stripBidiControls(att.name)}`}
+                    onClick={() => removeAttachment(att.id)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <textarea
+          ref={textareaRef}
+          id="composer-input"
+          class="composer-textarea"
+          role="combobox"
+          aria-label="Message input"
+          aria-autocomplete="list"
+          aria-controls="composer-slash-listbox"
+          aria-expanded={matchingCommands().length > 0 || mentionCandidates().length > 0}
+          aria-activedescendant={
+            matchingCommands().length > 0
+              ? `slash-cmd-${slashIndex()}`
+              : mentionCandidates().length > 0
+                ? `mention-file-${mentionIndex()}`
+                : undefined
+          }
+          placeholder={
+            props.disabled
+              ? "Connect to mare to send messages…"
+              : props.busy
+                ? props.editorConfig?.busy_placeholder || "Type to queue follow-up or steer…"
+                : props.editorConfig?.placeholder || "Message mare…"
+          }
+          disabled={props.disabled}
+          value={text()}
+          onInput={(e) => {
+            props.onInvalidatePromptRetry?.();
+            updateDraftText(e.currentTarget.value);
+            setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+            setHistoryCursor(-1);
+            setSlashDismissed(false);
+            setMentionDismissed(false);
+            autoResize();
+          }}
+          onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+          onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+          onPaste={handlePaste}
+          onKeyDown={onKeyDown}
+        />
+
+        <Show when={props.editorHint}>
+          {(hint) => (
+            <div class="composer-editor-hint" data-component="editor-hint">
+              {hint()}
+            </div>
+          )}
+        </Show>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          tabIndex={-1}
+          class="sr-only"
+          aria-label="Attach files or images"
+          onChange={(e) => {
+            if (e.currentTarget.files) {
+              void ingestFiles(e.currentTarget.files);
+              e.currentTarget.value = "";
+            }
+          }}
+        />
+
+        {props.renderToolbar ? (
+          props.renderToolbar({ attachButton, sendControls })
+        ) : (
+          <div class="composer-toolbar">
+            <div class="composer-toolbar-left">{attachButton}</div>
+            <div class="composer-toolbar-right">{sendControls}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,344 @@
+{
+  "block": {
+    "border": "rounded",
+    "border_style": "MareBorder",
+    "child": {
+      "items": [
+        "Panel content",
+        "Second row"
+      ],
+      "type": "lines"
+    },
+    "footer": "1 of 2",
+    "title": [
+      {
+        "style": "MareAccent",
+        "text": "Workflow",
+        "type": "span"
+      }
+    ],
+    "type": "block"
+  },
+  "clip": {
+    "child": {
+      "items": [
+        "row 1",
+        "row 2",
+        "row 3",
+        "row 4"
+      ],
+      "type": "lines"
+    },
+    "max": 2,
+    "tail": false,
+    "type": "clip"
+  },
+  "code": {
+    "code": "local x = 42\nprint(x)",
+    "lang": "lua",
+    "type": "code"
+  },
+  "diff_old_new": {
+    "new": "line1\nnew\n",
+    "old": "line1\nold\n",
+    "path": "src/demo.ts",
+    "type": "diff"
+  },
+  "diff_unified": {
+    "lines": 2,
+    "path": "src/a.rs",
+    "type": "diff",
+    "unified": "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-let a = 1;\n+let a = 2;\n"
+  },
+  "frames": {
+    "frames": [
+      "⠋",
+      "⠙",
+      "⠹"
+    ],
+    "ms": 80,
+    "still": "●",
+    "type": "frames"
+  },
+  "gap": {
+    "items": [
+      "Above gap",
+      {
+        "n": 2,
+        "type": "gap"
+      },
+      "Below gap"
+    ],
+    "type": "lines"
+  },
+  "image_data": {
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "image_id": 16777218,
+    "max_cols": 8,
+    "max_rows": 4,
+    "type": "image"
+  },
+  "image_resource_fallback": {
+    "fallback": {
+      "style": "MareMuted",
+      "text": "[diagram placeholder]",
+      "type": "span"
+    },
+    "image_id": 16777219,
+    "max_cols": 40,
+    "max_rows": 8,
+    "resource": {
+      "height": 8,
+      "key": "sample/key",
+      "namespace": "fixture-res",
+      "width": 16
+    },
+    "type": "image"
+  },
+  "indent": {
+    "child": {
+      "items": [
+        "First line",
+        "Second line 中文"
+      ],
+      "type": "lines"
+    },
+    "first": "▸ ",
+    "rest": "  ",
+    "type": "indent"
+  },
+  "line_wrapped_filled": {
+    "fill": "MareSelected",
+    "indent": "  ",
+    "spans": [
+      {
+        "style": "MareSuccess",
+        "text": "[OK] ",
+        "type": "span"
+      },
+      "Line item ",
+      {
+        "style": {
+          "bold": true
+        },
+        "text": "CJK宽度测试",
+        "type": "span"
+      }
+    ],
+    "type": "line",
+    "wrap": true
+  },
+  "lines_checklist": {
+    "items": [
+      {
+        "spans": [
+          {
+            "style": {
+              "bold": true
+            },
+            "text": "Checklist",
+            "type": "span"
+          }
+        ],
+        "type": "line"
+      },
+      {
+        "items": [
+          {
+            "spans": [
+              {
+                "style": "MareSuccess",
+                "text": "☒ ",
+                "type": "span"
+              },
+              {
+                "style": {
+                  "hl": "MareMuted",
+                  "strike": true
+                },
+                "text": "Completed task 完成",
+                "type": "span"
+              }
+            ],
+            "type": "line"
+          },
+          {
+            "spans": [
+              {
+                "style": "MareAccent",
+                "text": "☐ ",
+                "type": "span"
+              },
+              {
+                "style": {
+                  "bold": true
+                },
+                "text": "Active task 进行中",
+                "type": "span"
+              }
+            ],
+            "type": "line"
+          },
+          {
+            "spans": [
+              {
+                "style": "MareMuted",
+                "text": "☐ ",
+                "type": "span"
+              },
+              {
+                "text": "Pending task",
+                "type": "span"
+              }
+            ],
+            "type": "line"
+          }
+        ],
+        "type": "lines"
+      }
+    ],
+    "type": "lines"
+  },
+  "list": {
+    "focused": true,
+    "height": 4,
+    "items": [
+      {
+        "spans": [
+          "Item 1"
+        ],
+        "type": "line"
+      },
+      {
+        "spans": [
+          "项目 2"
+        ],
+        "type": "line"
+      },
+      {
+        "spans": [
+          "Item 3"
+        ],
+        "type": "line"
+      }
+    ],
+    "selected": 2,
+    "type": "list"
+  },
+  "markdown": {
+    "text": "# Heading\n\nParagraph with **bold** and `inline`.",
+    "type": "markdown"
+  },
+  "paragraph_cjk": {
+    "indent": "  ",
+    "spans": [
+      "Paragraph wrapping with ",
+      {
+        "style": "MareWarning",
+        "text": "highlighted",
+        "type": "span"
+      },
+      " and 中文测试文本。"
+    ],
+    "type": "paragraph"
+  },
+  "presented_markdown": {
+    "blocks": [
+      {
+        "end": 36,
+        "node": {
+          "spans": [
+            {
+              "style": "MareSuccess",
+              "text": "Diagram rendered",
+              "type": "span"
+            }
+          ],
+          "type": "line"
+        },
+        "start": 7
+      }
+    ],
+    "text": "Intro\n\n```mermaid\ngraph LR\nA-->B\n```",
+    "type": "presented_markdown"
+  },
+  "row": {
+    "items": [
+      {
+        "style": {
+          "bold": true
+        },
+        "text": "Left",
+        "type": "span"
+      },
+      {
+        "text": " · 中間 · ",
+        "type": "span"
+      },
+      {
+        "style": "MareMuted",
+        "text": "Right",
+        "type": "span"
+      }
+    ],
+    "type": "row"
+  },
+  "span_custom_colors": {
+    "style": {
+      "bg": "#1e293b",
+      "fg": "#e2e8f0",
+      "strike": true,
+      "underline": true
+    },
+    "text": "Styled span",
+    "type": "span"
+  },
+  "span_hl_link": {
+    "style": {
+      "bold": true,
+      "hl": "MareAccent",
+      "italic": true,
+      "link": "https://example.com/docs"
+    },
+    "text": "Click docs",
+    "type": "span"
+  },
+  "spinner": {
+    "label": "Loading workspace…",
+    "type": "spinner"
+  },
+  "split": {
+    "left": {
+      "focused": true,
+      "height": 4,
+      "items": [
+        {
+          "spans": [
+            "Step A"
+          ],
+          "type": "line"
+        },
+        {
+          "spans": [
+            "Step B"
+          ],
+          "type": "line"
+        }
+      ],
+      "selected": 1,
+      "type": "list"
+    },
+    "ratio": 0.4,
+    "right": {
+      "child": {
+        "text": "Preview **markdown** detail",
+        "type": "markdown"
+      },
+      "title": "Details",
+      "type": "block"
+    },
+    "stack_below": 84,
+    "type": "split"
+  },
+  "text_string": "Plain text line with CJK 中文日本語"
+}

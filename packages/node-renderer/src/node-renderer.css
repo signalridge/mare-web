@@ -1,0 +1,333 @@
+.mare-node-root {
+  font-family: var(--font-sans, "Geist Variable", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--mare-MareText-fg, var(--mare-fg, var(--text, currentColor)));
+  min-width: 0;
+}
+
+.mare-node-root :focus-visible {
+  outline: 2px solid var(--accent, #58a6ff);
+  outline-offset: 2px;
+}
+
+.mare-node-root .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mare-node-text-line,
+.mare-node-line {
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-size: 13px;
+  line-height: 1.48;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.mare-node-line.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mare-node-paragraph {
+  font-family: var(--font-sans, "Geist Variable", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 65ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mare-node-line.filled {
+  display: block;
+  width: 100%;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.mare-node-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mare-node-link {
+  color: var(--mare-MareLink-fg, var(--accent));
+  text-decoration: underline;
+}
+
+.mare-node-indent,
+.mare-node-indent-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+}
+
+.mare-node-indent-lines {
+  display: flex;
+  flex-direction: column;
+}
+
+.mare-node-indent-prefix {
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-size: 13px;
+  white-space: pre;
+}
+
+.mare-node-indent-body {
+  min-width: 0;
+}
+
+.mare-node-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-size: 13px;
+}
+
+.mare-node-row-cell {
+  min-width: 0;
+  white-space: pre;
+}
+
+.mare-node-clip-box {
+  overflow: hidden;
+}
+
+.mare-node-clip-box.expanded {
+  max-height: none;
+  overflow: visible;
+}
+
+.mare-node-clip-omitted {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--mare-MareDim-fg, var(--text-dim, var(--text-muted)));
+}
+
+.mare-node-elapsed {
+  font-variant-numeric: tabular-nums;
+}
+
+.mare-node-clip-toggle {
+  margin-top: 4px;
+  background: transparent;
+  border: none;
+  color: var(--mare-MareMuted-fg, var(--text-muted));
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.mare-node-clip-toggle:hover {
+  text-decoration: underline;
+}
+
+.mare-node-block {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 12px 10px;
+  background: var(--bg-surface);
+}
+
+.mare-node-block.border-double {
+  border-style: double;
+  border-width: 3px;
+}
+
+.mare-node-block.border-thick {
+  border-width: 2px;
+}
+
+.mare-node-block.border-hidden {
+  border-color: transparent;
+}
+
+.mare-node-block-title {
+  position: absolute;
+  top: -0.75em;
+  left: 10px;
+  padding: 0 6px;
+  background: var(--bg-surface, var(--bg-app));
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.mare-node-block-footer {
+  margin-top: 6px;
+  text-align: right;
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--mare-MareMuted-fg, var(--text-muted));
+}
+
+.mare-node-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mare-node-list-item {
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.mare-node-list-item.selected {
+  font-weight: 600;
+}
+
+.mare-node-list.focused .mare-node-list-item.selected {
+  background: var(--mare-MareSelection-bg, var(--accent-bg));
+}
+
+.mare-node-split {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mare-node-split.stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mare-node-split-left,
+.mare-node-split-right {
+  min-width: 0;
+}
+
+.mare-node-image img {
+  display: block;
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.mare-node-image-fallback,
+.mare-node-unknown {
+  color: var(--mare-MareMuted-fg, var(--text-muted));
+  font-style: italic;
+}
+
+.mare-node-spinner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mare-spinner-glyph {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: mare-node-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mare-spinner-glyph {
+    animation: none;
+    border-top-color: currentColor;
+  }
+}
+
+:root[data-reduce-motion="true"] .mare-spinner-glyph {
+  animation: none;
+  border-top-color: currentColor;
+}
+
+@keyframes mare-node-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mare-node-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mare-checklist-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.mare-checklist-glyph {
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace);
+  font-weight: 600;
+}
+
+.mare-checklist-row.done .mare-checklist-glyph {
+  color: var(--mare-MareSuccess-fg, var(--success));
+}
+
+.mare-checklist-row.done .mare-checklist-text {
+  color: var(--mare-MareMuted-fg, var(--text-muted));
+  text-decoration: line-through;
+}
+
+.mare-checklist-row.active .mare-checklist-glyph {
+  color: var(--mare-MareWarning-fg, var(--warning));
+}
+
+.diff-header-path {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.diff-header-dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-header-file {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.diff-header-meta {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+mark.search-highlight {
+  background: color-mix(in srgb, var(--warning, #fbbf24) 36%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+mark.search-highlight.search-highlight-current {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 44%, transparent);
+  outline: 1.5px solid var(--accent, #3b82f6);
+}

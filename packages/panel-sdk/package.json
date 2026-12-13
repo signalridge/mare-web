@@ -1,0 +1,25 @@
+{
+  "name": "@mare-web/panel-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./host": "./src/host.ts",
+    "./client": "./src/client.ts",
+    "./theme": "./src/theme.ts",
+    "./provenance": "./src/provenance.ts",
+    "./ui": "./src/ui.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "bun test --preload ../../app/test/happydom.ts ./src ./test"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^20.0.11",
+    "@types/bun": "latest",
+    "happy-dom": "^20.11.1",
+    "typescript": "^5.9.3"
+  }
+}

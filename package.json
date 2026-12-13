@@ -1,0 +1,41 @@
+{
+  "name": "mare-web-workspace",
+  "private": true,
+  "workspaces": [
+    "app",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run --cwd app dev",
+    "build": "bun run --cwd app build",
+    "build:manifest": "bun run scripts/gen-web-build-manifest.ts --generate",
+    "verify:manifest": "bun run scripts/gen-web-build-manifest.ts --verify",
+    "gen:rpc-types": "bun run scripts/gen-rpc-types.ts --generate",
+    "verify:rpc-types": "bun run scripts/gen-rpc-types.ts --verify",
+    "verify:rpc-schema": "bun run scripts/gen-rpc-types.ts --verify-against-mare",
+    "verify:panel-sdk-parity": "bun run scripts/verify-panel-sdk-parity.ts",
+    "check": "bun run --filter '*' check && bunx tsc -p tsconfig.e2e.json --noEmit",
+    "test": "bun run --sequential --filter '*' test && bun test ./scripts/gen-web-build-manifest.test.ts ./scripts/gen-rpc-types.test.ts",
+    "smoke": "playwright test e2e/smoke.spec.ts",
+    "e2e": "playwright test e2e/core.spec.ts",
+    "e2e:polish": "playwright test e2e/polish.spec.ts",
+    "e2e:plugins": "playwright test e2e/plugins.spec.ts",
+    "e2e:panels": "playwright test --project=panels",
+    "e2e:layout": "playwright test e2e/layout-and-recovery.spec.ts",
+    "e2e:flows": "playwright test e2e/session-flows.spec.ts",
+    "e2e:workbench": "playwright test e2e/workbench.spec.ts",
+    "e2e:real": "playwright test --project=real-mare",
+    "e2e:all": "playwright test"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.13",
+    "@happy-dom/global-registrator": "^20.0.11",
+    "@playwright/test": "^1.65.1",
+    "@types/bun": "latest",
+    "@types/ws": "^8.18.2",
+    "babel-preset-solid": "^1.9.19",
+    "happy-dom": "^20.11.1",
+    "typescript": "^5.9.3",
+    "ws": "^8.23.1"
+  }
+}

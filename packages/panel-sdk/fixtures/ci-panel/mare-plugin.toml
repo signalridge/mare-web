@@ -1,0 +1,6 @@
+name = "ci-fixture-panel"
+version = "0.1.0"
+description = "Minimal CI test fixture panel for sandboxed PanelHost and SDK verification."
+category = "tools"
+requires = ">=1.0.0"
+license = "MIT"

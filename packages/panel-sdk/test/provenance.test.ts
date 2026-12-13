@@ -1,0 +1,116 @@
+import { describe, expect, test } from "bun:test";
+import { formatProvenanceDisplay } from "../src/provenance";
+
+const COMMIT_A = "1111111111111111111111111111111111111111";
+const COMMIT_B = "2222222222222222222222222222222222222222";
+const SOURCE_COMMIT = "abcdef0123456789abcdef0123456789abcdef01";
+const DIGEST = `sha256:${"a".repeat(64)}`;
+
+describe("formatProvenanceDisplay", () => {
+  test("release_verified formats tag, short source OID, short digest, and full details", () => {
+    const res = formatProvenanceDisplay({
+      provenance_status: "release_verified",
+      release_tag: "v0.1.0",
+      source_commit: SOURCE_COMMIT,
+      commit: COMMIT_A,
+      locked_commit: COMMIT_A,
+      dist_digest: DIGEST,
+      branch: "release",
+      content_hash_status: "matched",
+      dirty: false,
+      local: false,
+    });
+
+    expect(res.status).toBe("release_verified");
+    expect(res.verified).toBe(true);
+    expect(res.admissible).toBe(true);
+    expect(res.lock_drift).toBe(false);
+    expect(res.badge).toBe("v0.1.0");
+    expect(res.summary).toBe("v0.1.0 · source abcdef0 · dist aaaaaaaaaaaa");
+    expect(res.details.release_tag).toBe("v0.1.0");
+    expect(res.details.source_commit).toBe(SOURCE_COMMIT);
+    expect(res.details.release_commit).toBe(COMMIT_A);
+    expect(res.details.dist_digest).toBe(DIGEST);
+  });
+
+  test("commit_pin never substitutes branch or manifest_version for release_tag", () => {
+    const res = formatProvenanceDisplay({
+      provenance_status: "commit_pin",
+      commit: COMMIT_A,
+      locked_commit: COMMIT_A,
+      dist_digest: DIGEST,
+      branch: "v9.9.9-fake-branch",
+      manifest_version: "9.9.9",
+      dirty: false,
+      local: false,
+    });
+
+    expect(res.status).toBe("commit_pin");
+    expect(res.verified).toBe(false);
+    expect(res.admissible).toBe(true);
+    expect(res.summary).toContain("commit 1111111 · no verified tag");
+    expect(res.summary).not.toContain("9.9.9");
+    expect(res.details.release_tag).toBeUndefined();
+    expect(res.details.branch).toBe("v9.9.9-fake-branch");
+  });
+
+  test("local_dev formats dirty state and handles assets_missing", () => {
+    const built = formatProvenanceDisplay({
+      provenance_status: "local_dev",
+      local: true,
+      dirty: true,
+      commit: COMMIT_A,
+      dist_digest: DIGEST,
+    });
+    expect(built.status).toBe("local_dev");
+    expect(built.verified).toBe(false);
+    expect(built.admissible).toBe(true);
+    expect(built.summary).toBe("local dev · 1111111 · dirty · dist aaaaaaaaaaaa");
+
+    const missing = formatProvenanceDisplay({
+      provenance_status: "local_dev",
+      local: true,
+      dirty: false,
+      assets_missing: true,
+    });
+    expect(missing.status).toBe("local_dev");
+    expect(missing.admissible).toBe(false);
+    expect(missing.summary).toBe("local dev · clean · assets_missing");
+  });
+
+  test("renders server-reported mismatch and unverified directly without downgrading release_verified", () => {
+    const trustedRelease = formatProvenanceDisplay({
+      provenance_status: "release_verified",
+      release_tag: "v0.1.0",
+      commit: COMMIT_A,
+      dist_digest: DIGEST,
+    });
+    expect(trustedRelease.status).toBe("release_verified");
+    expect(trustedRelease.verified).toBe(true);
+    expect(trustedRelease.admissible).toBe(true);
+    expect(trustedRelease.badge).toBe("v0.1.0");
+
+    const mismatchWithDrift = formatProvenanceDisplay({
+      provenance_status: "mismatch",
+      commit: COMMIT_A,
+      locked_commit: COMMIT_B,
+      content_hash_status: "mismatch",
+      dist_digest: DIGEST,
+    });
+    expect(mismatchWithDrift.status).toBe("mismatch");
+    expect(mismatchWithDrift.verified).toBe(false);
+    expect(mismatchWithDrift.admissible).toBe(false);
+    expect(mismatchWithDrift.lock_drift).toBe(true);
+    expect(mismatchWithDrift.summary).toContain("HEAD 1111111 != lock 2222222");
+    expect(mismatchWithDrift.summary).toContain("content_hash mismatch");
+
+    const unverified = formatProvenanceDisplay({
+      provenance_status: "unverified",
+      dist_digest: DIGEST,
+    });
+    expect(unverified.status).toBe("unverified");
+    expect(unverified.verified).toBe(false);
+    expect(unverified.admissible).toBe(false);
+    expect(unverified.summary).toBe("unverified · dist aaaaaaaaaaaa");
+  });
+});

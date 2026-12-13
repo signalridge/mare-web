@@ -1,0 +1,848 @@
+{
+  "active": "dark",
+  "appearance": "dark",
+  "component": {
+    "items": [
+      {
+        "code": "fn preview() { let value = \"theme\"; }",
+        "lang": "rust",
+        "type": "code"
+      },
+      {
+        "code": "+ added line\n- removed line",
+        "lang": "diff",
+        "type": "code"
+      },
+      {
+        "spans": [
+          {
+            "style": "MareHeading",
+            "text": "Heading",
+            "type": "span"
+          },
+          {
+            "style": "MareMuted",
+            "text": "  muted",
+            "type": "span"
+          }
+        ],
+        "type": "line"
+      },
+      {
+        "spans": [
+          {
+            "style": "MareSuccess",
+            "text": "Success",
+            "type": "span"
+          },
+          {
+            "style": "MareWarning",
+            "text": "  warning",
+            "type": "span"
+          },
+          {
+            "style": "MareError",
+            "text": "  error",
+            "type": "span"
+          }
+        ],
+        "type": "line"
+      }
+    ],
+    "type": "lines"
+  },
+  "dark": "dark",
+  "icons": {},
+  "light": "light",
+  "preference": "auto",
+  "revision": 1,
+  "styles": {
+    "MareAccent": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareAssistantMarker": {
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareBorder": {
+      "bold": false,
+      "dim": false,
+      "fg": "#707199",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareBorderActive": {
+      "bold": true,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareBorderSearch": {
+      "bold": true,
+      "dim": false,
+      "fg": "#ffa38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareCodeBlock": {
+      "bg": "#181825",
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareDiffAdd": {
+      "bg": "#323c43",
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareDiffAddText": {
+      "bold": false,
+      "dim": false,
+      "fg": "#9cd8b0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareDiffAddWord": {
+      "bg": "#465a58",
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareDiffDelete": {
+      "bg": "#402e40",
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareDiffDeleteText": {
+      "bold": false,
+      "dim": false,
+      "fg": "#f57fa0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareDiffDeleteWord": {
+      "bg": "#633d52",
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareDim": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareError": {
+      "bold": false,
+      "dim": false,
+      "fg": "#f57fa0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareFileArchive": {
+      "bold": false,
+      "dim": false,
+      "fg": "#f57fa0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareFileCode": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareFileConfig": {
+      "bold": false,
+      "dim": false,
+      "fg": "#f0d38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareFileDefault": {
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareFileDir": {
+      "bold": true,
+      "dim": false,
+      "fg": "#85c1f5",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareFileDoc": {
+      "bold": false,
+      "dim": false,
+      "fg": "#cdd6f4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareFileMedia": {
+      "bold": false,
+      "dim": false,
+      "fg": "#ffa38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareHeading": {
+      "bold": true,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareHint": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareInfo": {
+      "bold": false,
+      "dim": false,
+      "fg": "#85c1f5",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareInlineCode": {
+      "bold": false,
+      "dim": false,
+      "fg": "#ffa38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareKeyHint": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareLink": {
+      "bold": false,
+      "dim": false,
+      "fg": "#85c1f5",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareLogo": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareLogoBodyOverShadow": {
+      "bg": "#ffa38f",
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareLogoShadow": {
+      "bold": false,
+      "dim": false,
+      "fg": "#ffa38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareLogoShadowOverBody": {
+      "bg": "#a0a4ff",
+      "bold": false,
+      "dim": false,
+      "fg": "#ffa38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareMark": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareModeAuto": {
+      "bg": "#85c1f5",
+      "bold": true,
+      "dim": false,
+      "fg": "#141626",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareModeCustom": {
+      "bg": "#f0d38f",
+      "bold": true,
+      "dim": false,
+      "fg": "#141626",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareModeFull": {
+      "bg": "#f57fa0",
+      "bold": true,
+      "dim": false,
+      "fg": "#141626",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareModeReadOnly": {
+      "bg": "#9cd8b0",
+      "bold": true,
+      "dim": false,
+      "fg": "#141626",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareMuted": {
+      "bold": false,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareNotifyError": {
+      "bold": true,
+      "dim": false,
+      "fg": "#f57fa0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareNotifyInfo": {
+      "bold": true,
+      "dim": false,
+      "fg": "#9cd8b0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareNotifyWarn": {
+      "bold": true,
+      "dim": false,
+      "fg": "#f0d38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MarePopupSelected": {
+      "bold": true,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MarePopupTitle": {
+      "bold": true,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MarePrompt": {
+      "bold": true,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareQuote": {
+      "bold": false,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareReasoning": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": true,
+      "strike": false,
+      "underline": false
+    },
+    "MareScrollbar": {
+      "bold": false,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareSelection": {
+      "bg": "#3f4062",
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareSelectionInactive": {
+      "bold": true,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareSpinner": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareSpinnerGlint": {
+      "bold": false,
+      "dim": false,
+      "fg": "#ffa38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareStatus": {
+      "bold": false,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareStatusDim": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareSubtle": {
+      "bold": false,
+      "dim": false,
+      "fg": "#707388",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareSuccess": {
+      "bold": false,
+      "dim": false,
+      "fg": "#9cd8b0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareText": {
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareTitle": {
+      "bold": true,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareToolArgs": {
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareToolError": {
+      "bold": false,
+      "dim": false,
+      "fg": "#f57fa0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareToolGutter": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareToolName": {
+      "bold": true,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareToolOk": {
+      "bold": false,
+      "dim": false,
+      "fg": "#9cd8b0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareToolPending": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareToolResult": {
+      "bold": false,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareUserMessage": {
+      "bg": "#3f4062",
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareUserPrompt": {
+      "bg": "#3f4062",
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "MareWarning": {
+      "bold": false,
+      "dim": false,
+      "fg": "#f0d38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.alert_caution": {
+      "bold": false,
+      "dim": false,
+      "fg": "#f57fa0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.alert_important": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.alert_note": {
+      "bold": false,
+      "dim": false,
+      "fg": "#85c1f5",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.alert_tip": {
+      "bold": false,
+      "dim": false,
+      "fg": "#9cd8b0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.alert_warning": {
+      "bold": false,
+      "dim": false,
+      "fg": "#f0d38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.bullet": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.code": {
+      "bg": "#181825",
+      "bold": false,
+      "dim": false,
+      "fg": "#ffa38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.code_block": {
+      "bg": "#181825",
+      "bold": false,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.code_edge": {
+      "bold": false,
+      "dim": false,
+      "fg": "#181825",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.code_lang": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.code_line_nr": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.footnote": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.h1": {
+      "bold": true,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.h2": {
+      "bold": true,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.h3": {
+      "bold": true,
+      "dim": false,
+      "fg": "#cdd6f4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.h4": {
+      "bold": true,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.h5": {
+      "bold": true,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.h6": {
+      "bold": true,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.html": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.image": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.link": {
+      "bold": false,
+      "dim": false,
+      "fg": "#85c1f5",
+      "italic": false,
+      "strike": false,
+      "underline": true
+    },
+    "md.link_url": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.number": {
+      "bold": false,
+      "dim": false,
+      "fg": "#a0a4ff",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.path": {
+      "bg": "#181825",
+      "bold": false,
+      "dim": false,
+      "fg": "#ffa38f",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.quote": {
+      "bold": false,
+      "dim": false,
+      "fg": "#b2b4d4",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.quote_bar": {
+      "bold": false,
+      "dim": false,
+      "fg": "#707199",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.rule": {
+      "bold": false,
+      "dim": false,
+      "fg": "#707199",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.strike": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.table_header": {
+      "bold": true,
+      "dim": false,
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.table_rule": {
+      "bold": false,
+      "dim": false,
+      "fg": "#707199",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.task_done": {
+      "bold": false,
+      "dim": false,
+      "fg": "#9cd8b0",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    },
+    "md.task_todo": {
+      "bold": false,
+      "dim": false,
+      "fg": "#8f91b1",
+      "italic": false,
+      "strike": false,
+      "underline": false
+    }
+  },
+  "syntax": "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>settings</key><array><dict><key>settings</key><dict><key>foreground</key><string>#cdd6f4</string></dict></dict><dict><key>scope</key><string>comment, punctuation.definition.comment</string><key>settings</key><dict><key>foreground</key><string>#b2b4d4</string><key>fontStyle</key><string>italic</string></dict></dict><dict><key>scope</key><string>keyword, storage, keyword.control, keyword.operator.new, keyword.operator.expression, keyword.operator.logical, keyword.operator.word</string><key>settings</key><dict><key>foreground</key><string>#a0a4ff</string></dict></dict><dict><key>scope</key><string>keyword.operator</string><key>settings</key><dict><key>foreground</key><string>#ffa38f</string></dict></dict><dict><key>scope</key><string>punctuation.definition.tag, punctuation.separator, punctuation.terminator, punctuation.accessor, punctuation.section</string><key>settings</key><dict><key>foreground</key><string>#8f91b1</string></dict></dict><dict><key>scope</key><string>string, markup.inline.raw.string</string><key>settings</key><dict><key>foreground</key><string>#9cd8b0</string></dict></dict><dict><key>scope</key><string>string.regexp, constant.character.escape</string><key>settings</key><dict><key>foreground</key><string>#ffa38f</string></dict></dict><dict><key>scope</key><string>constant.numeric, constant.language, constant.character, support.constant</string><key>settings</key><dict><key>foreground</key><string>#f0d38f</string></dict></dict><dict><key>scope</key><string>variable.parameter</string><key>settings</key><dict><key>foreground</key><string>#f0d38f</string><key>fontStyle</key><string>italic</string></dict></dict><dict><key>scope</key><string>variable.language, variable.other.constant</string><key>settings</key><dict><key>foreground</key><string>#f57fa0</string></dict></dict><dict><key>scope</key><string>entity.name.function, support.function, meta.function-call</string><key>settings</key><dict><key>foreground</key><string>#85c1f5</string></dict></dict><dict><key>scope</key><string>entity.name.type, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.interface, entity.other.inherited-class, support.type, support.class</string><key>settings</key><dict><key>foreground</key><string>#ffa38f</string></dict></dict><dict><key>scope</key><string>entity.name.namespace, entity.name.module</string><key>settings</key><dict><key>foreground</key><string>#85c1f5</string></dict></dict><dict><key>scope</key><string>entity.name.tag, meta.tag.sgml</string><key>settings</key><dict><key>foreground</key><string>#f57fa0</string></dict></dict><dict><key>scope</key><string>entity.other.attribute-name</string><key>settings</key><dict><key>foreground</key><string>#f0d38f</string></dict></dict><dict><key>scope</key><string>invalid, invalid.deprecated</string><key>settings</key><dict><key>foreground</key><string>#f57fa0</string></dict></dict><dict><key>scope</key><string>markup.heading, entity.name.section</string><key>settings</key><dict><key>foreground</key><string>#a0a4ff</string><key>fontStyle</key><string>bold</string></dict></dict><dict><key>scope</key><string>markup.bold</string><key>settings</key><dict><key>foreground</key><string>#cdd6f4</string><key>fontStyle</key><string>bold</string></dict></dict><dict><key>scope</key><string>markup.italic</string><key>settings</key><dict><key>foreground</key><string>#cdd6f4</string><key>fontStyle</key><string>italic</string></dict></dict><dict><key>scope</key><string>markup.underline, markup.underline.link</string><key>settings</key><dict><key>foreground</key><string>#85c1f5</string><key>fontStyle</key><string>underline</string></dict></dict><dict><key>scope</key><string>markup.quote</string><key>settings</key><dict><key>foreground</key><string>#b2b4d4</string><key>fontStyle</key><string>italic</string></dict></dict><dict><key>scope</key><string>markup.raw, markup.inline.raw</string><key>settings</key><dict><key>foreground</key><string>#9cd8b0</string></dict></dict><dict><key>scope</key><string>markup.list</string><key>settings</key><dict><key>foreground</key><string>#a0a4ff</string></dict></dict><dict><key>scope</key><string>markup.inserted, diff.inserted</string><key>settings</key><dict><key>foreground</key><string>#9cd8b0</string></dict></dict><dict><key>scope</key><string>markup.deleted, diff.deleted</string><key>settings</key><dict><key>foreground</key><string>#f57fa0</string></dict></dict><dict><key>scope</key><string>markup.changed, diff.changed</string><key>settings</key><dict><key>foreground</key><string>#f0d38f</string></dict></dict><dict><key>scope</key><string>meta.diff.range, meta.diff.header</string><key>settings</key><dict><key>foreground</key><string>#a0a4ff</string></dict></dict></array></dict></plist>"
+}

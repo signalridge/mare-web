@@ -1,0 +1,5 @@
+node_modules/
+plugins/web-ui/dist/
+plugins/web-ui/web-build.json
+playwright-report/
+test-results/

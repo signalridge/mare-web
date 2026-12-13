@@ -1,0 +1,4 @@
+name = "signalridge/mare-web"
+version = "1.0.0"
+description = "Browser UI for mare, served by `mare --web`."
+requires = ">=1.1.0"
