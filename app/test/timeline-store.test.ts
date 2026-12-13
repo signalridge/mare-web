@@ -10015,5 +10015,604 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes (#
       sessionStorage.clear();
     }
   });
+
+  test("#123: session/navigated resyncs active timeline to target branch (baseline snapshot), appends subsequent turn C, clears at root, and ignores other sessions", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+
+    const ws = new SessionMockWs();
+    let currentLeaf: string | null = "e-a2";
+    let serverSeq = 5;
+    let baselineSeq = 1;
+    let sessionListCalls = 0;
+    let subscribeCalls = 0;
+
+    const journalEntries = () => [
+      {
+        type: "message",
+        entry_id: "e-u1",
+        message: { role: "user", content: [{ type: "text", text: "Turn A prompt" }] },
+      },
+      {
+        type: "message",
+        entry_id: "e-a1",
+        parent_entry_id: "e-u1",
+        message: { role: "assistant", content: [{ type: "text", text: "Turn A answer" }] },
+      },
+      {
+        type: "message",
+        entry_id: "e-u2",
+        parent_entry_id: "e-a1",
+        message: { role: "user", content: [{ type: "text", text: "Turn B prompt" }] },
+      },
+      {
+        type: "message",
+        entry_id: "e-a2",
+        parent_entry_id: "e-u2",
+        message: { role: "assistant", content: [{ type: "text", text: "Turn B answer" }] },
+      },
+    ];
+
+    ws.onSend = (msg, emit) => {
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.2",
+          server: { name: "mare", version: "1.0.0" },
+          capabilities: {
+            methods: [
+              "session.list",
+              "session.load",
+              "session.list_items",
+              "baseline.read",
+              "ui.attach",
+              "events.subscribe",
+              "llm.get_model",
+              "agent.get",
+              "usage.get",
+              "status.get",
+            ],
+            callbacks: { callbacks: true, ui: true, approvals: true },
+          },
+          session: {
+            session_id: "s1",
+            session_epoch: "ep-s1",
+            name: "Nav Session",
+            cwd: "/repo",
+            loaded: true,
+            leaf_entry_id: currentLeaf ?? undefined,
+          },
+        });
+        return;
+      }
+      if (msg.method === "session.list") {
+        sessionListCalls += 1;
+        reply({
+          data: [
+            {
+              session_id: "s1",
+              name: "Nav Session",
+              cwd: "/repo",
+              loaded: true,
+              updated_at_ms: 1000 + sessionListCalls,
+              ...(currentLeaf ? { leaf_entry_id: currentLeaf } : {}),
+            },
+          ],
+        });
+        return;
+      }
+      if (msg.method === "ui.attach") {
+        reply({ session_id: "s1", session_epoch: "ep-s1", responder: true, snapshot: { widgets: [], statuses: [], overlays: [] } });
+        return;
+      }
+      if (msg.method === "events.subscribe") {
+        if (msg.params?.scope === "all") {
+          reply({ mode: "live", session_epoch: "ep-s1", seq: serverSeq + 1 });
+          return;
+        }
+        subscribeCalls += 1;
+        const bId = `b-${baselineSeq++}`;
+        const cutSeq = serverSeq;
+        reply({ mode: "baseline", session_epoch: "ep-s1", seq: cutSeq + 1 });
+        queueMicrotask(() => {
+          emit({
+            jsonrpc: "2.0",
+            method: "snapshot",
+            params: {
+              session_id: "s1",
+              session_epoch: "ep-s1",
+              seq: cutSeq,
+              baseline_id: bId,
+              parts: ["entries", "active_items"],
+              retained: {
+                state: "idle",
+                leaf_entry_id: currentLeaf,
+                queue: { steer: [], follow_up: [] },
+              },
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "baseline.read") {
+        if (msg.params?.part === "entries") {
+          reply({ data: journalEntries() });
+        } else {
+          reply({ data: [] });
+        }
+        return;
+      }
+      reply({ data: [] });
+    };
+
+    const timelineSummary = (entries: TimelineEntry[]) =>
+      entries.map((e) =>
+        e.kind === "user"
+          ? `u:${e.text}`
+          : e.kind === "assistant"
+            ? `a:${e.blocks.map((b) => (b.type === "text" ? b.text : b.type)).join("")}`
+            : e.kind,
+      );
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+    });
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      expect(store.syncState()).toBe("live");
+      expect(timelineSummary(store.timeline())).toEqual([
+        "u:Turn A prompt",
+        "a:Turn A answer",
+        "u:Turn B prompt",
+        "a:Turn B answer",
+      ]);
+      expect(store.activeSession()?.leaf_entry_id).toBe("e-a2");
+
+      // 1. session/navigated for an inactive session (with envelope session_id AND without envelope session_id) must NOT disturb s1
+      const subBeforeOther = subscribeCalls;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 900,
+          type: "session/navigated",
+          session_id: "s-other",
+          session_epoch: "ep-other",
+          data: { session_id: "s-other", leaf_entry_id: "e-other" },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 901,
+          type: "session/navigated",
+          data: { session_id: "s-other", leaf_entry_id: "e-other-2" },
+        },
+      });
+      await Bun.sleep(30);
+      expect(subscribeCalls).toBe(subBeforeOther);
+      expect(timelineSummary(store.timeline())).toEqual([
+        "u:Turn A prompt",
+        "a:Turn A answer",
+        "u:Turn B prompt",
+        "a:Turn B answer",
+      ]);
+
+      // 2. Active session navigates back to Turn A (e.g. /undo) -> drops Turn B, refreshes sessions
+      const listCallsBeforeUndo = sessionListCalls;
+      currentLeaf = "e-a1";
+      serverSeq = 6;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 6,
+          type: "session/navigated",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { session_id: "s1", leaf_entry_id: "e-a1" },
+        },
+      });
+      await Bun.sleep(40);
+
+      expect(store.syncState()).toBe("live");
+      expect(store.activeSession()?.leaf_entry_id).toBe("e-a1");
+      expect(sessionListCalls).toBeGreaterThan(listCallsBeforeUndo);
+      expect(timelineSummary(store.timeline())).toEqual([
+        "u:Turn A prompt",
+        "a:Turn A answer",
+      ]);
+
+      // 3. Subsequent Turn C streams cleanly on the new branch after Turn A
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 7,
+          type: "turn/started",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { turn_id: "t-c" },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 8,
+          type: "item/completed",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: {
+            item_id: "e-u3",
+            item: {
+              type: "user_message",
+              entry_id: "e-u3",
+              message: { role: "user", content: [{ type: "text", text: "Turn C prompt" }] },
+            },
+          },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 9,
+          type: "item/started",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: {
+            item_id: "e-a3",
+            item: { type: "assistant_message", entry_id: "e-a3", message: { role: "assistant", content: [] } },
+          },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 10,
+          type: "item/delta",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { item_id: "e-a3", kind: "text", delta: "Turn C answer", offset: 0 },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 11,
+          type: "item/completed",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: {
+            item_id: "e-a3",
+            item: {
+              type: "assistant_message",
+              entry_id: "e-a3",
+              message: { role: "assistant", content: [{ type: "text", text: "Turn C answer" }] },
+            },
+          },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 12,
+          type: "turn/completed",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { turn_id: "t-c", status: "completed" },
+        },
+      });
+      await Bun.sleep(20);
+
+      expect(timelineSummary(store.timeline())).toEqual([
+        "u:Turn A prompt",
+        "a:Turn A answer",
+        "u:Turn C prompt",
+        "a:Turn C answer",
+      ]);
+
+      // 4. Navigating to root (leaf_entry_id omitted) clears the timeline to []
+      currentLeaf = null;
+      serverSeq = 13;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 13,
+          type: "session/navigated",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { session_id: "s1" },
+        },
+      });
+      await Bun.sleep(40);
+
+      expect(store.syncState()).toBe("live");
+      expect(store.activeSession()?.leaf_entry_id).toBeUndefined();
+      expect(store.timeline()).toEqual([]);
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  test("#123: session/navigated over mode=live resyncs via session.list_items, buffers concurrent /retry turn events, and handles navigation buffered during hydration", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+
+    const ws = new SessionMockWs();
+    let serverSeq = 1;
+    let currentItems = [
+      {
+        item_id: "u1",
+        entry_id: "e-u1",
+        type: "user_message",
+        message: { role: "user", content: [{ type: "text", text: "A prompt" }] },
+      },
+      {
+        item_id: "a1",
+        entry_id: "e-a1",
+        type: "assistant_message",
+        message: { role: "assistant", content: [{ type: "text", text: "A reply" }] },
+      },
+      {
+        item_id: "u2",
+        entry_id: "e-u2",
+        type: "user_message",
+        message: { role: "user", content: [{ type: "text", text: "B prompt" }] },
+      },
+      {
+        item_id: "a2",
+        entry_id: "e-a2",
+        type: "assistant_message",
+        message: { role: "assistant", content: [{ type: "text", text: "B reply" }] },
+      },
+    ];
+    let holdNextListItems = false;
+    let releaseListItems: (() => void) | null = null;
+
+    ws.onSend = (msg, emit) => {
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.2",
+          server: { name: "mare", version: "1.0.0" },
+          capabilities: {
+            methods: [
+              "session.list",
+              "session.load",
+              "session.list_items",
+              "ui.attach",
+              "events.subscribe",
+              "llm.get_model",
+              "agent.get",
+              "usage.get",
+              "status.get",
+            ],
+            callbacks: { callbacks: true, ui: true, approvals: true },
+          },
+          session: { session_id: "s1", session_epoch: "ep-s1", name: "Live Nav", cwd: "/repo", loaded: true },
+        });
+        return;
+      }
+      if (msg.method === "session.list") {
+        reply({ data: [{ session_id: "s1", name: "Live Nav", cwd: "/repo", loaded: true }] });
+        return;
+      }
+      if (msg.method === "ui.attach") {
+        reply({ session_id: "s1", session_epoch: "ep-s1", responder: true, snapshot: { widgets: [], statuses: [], overlays: [] } });
+        return;
+      }
+      if (msg.method === "events.subscribe") {
+        reply({ mode: "live", session_epoch: "ep-s1", seq: serverSeq + 1 });
+        return;
+      }
+      if (msg.method === "session.list_items") {
+        const snapshotItems = currentItems.slice();
+        if (holdNextListItems) {
+          holdNextListItems = false;
+          releaseListItems = () => reply({ data: snapshotItems });
+          return;
+        }
+        reply({ data: snapshotItems });
+        return;
+      }
+      reply({ data: [] });
+    };
+
+    const timelineSummary = (entries: TimelineEntry[]) =>
+      entries.map((e) =>
+        e.kind === "user"
+          ? `u:${e.text}`
+          : e.kind === "assistant"
+            ? `a:${e.blocks.map((b) => (b.type === "text" ? b.text : b.type)).join("")}`
+            : e.kind,
+      );
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+    });
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(40);
+
+      expect(timelineSummary(store.timeline())).toEqual([
+        "u:A prompt",
+        "a:A reply",
+        "u:B prompt",
+        "a:B reply",
+      ]);
+
+      // 1. Simulate /retry: session/navigated triggers resync, and while session.list_items is in flight,
+      // Turn C begins streaming immediately. Buffered events must replay cleanly onto [A].
+      currentItems = currentItems.slice(0, 2);
+      holdNextListItems = true;
+      serverSeq = 2;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 2,
+          type: "session/navigated",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { session_id: "s1", leaf_entry_id: "e-a1" },
+        },
+      });
+      await Bun.sleep(20);
+      expect(releaseListItems).not.toBeNull();
+      expect(store.syncState()).toBe("syncing");
+
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 3,
+          type: "turn/started",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { turn_id: "t-retry" },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 4,
+          type: "item/completed",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: {
+            item_id: "u3",
+            item: {
+              type: "user_message",
+              entry_id: "e-u3",
+              message: { role: "user", content: [{ type: "text", text: "B prompt retried" }] },
+            },
+          },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 5,
+          type: "item/started",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: {
+            item_id: "a3",
+            item: { type: "assistant_message", entry_id: "e-a3", message: { role: "assistant", content: [] } },
+          },
+        },
+      });
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 6,
+          type: "item/delta",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { item_id: "a3", kind: "text", delta: "Retried", offset: 0 },
+        },
+      });
+
+      const releaseFirst = releaseListItems!;
+      releaseListItems = null;
+      releaseFirst();
+      await Bun.sleep(30);
+
+      expect(store.syncState()).toBe("live");
+      expect(store.busy()).toBe(true);
+      expect(timelineSummary(store.timeline())).toEqual([
+        "u:A prompt",
+        "a:A reply",
+        "u:B prompt retried",
+        "a:Retried",
+      ]);
+
+      // Subsequent delta continues streaming seamlessly after resync finishes
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 7,
+          type: "item/delta",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { item_id: "a3", kind: "text", delta: " reply!", offset: 7 },
+        },
+      });
+      await Bun.sleep(15);
+      expect(timelineSummary(store.timeline())).toEqual([
+        "u:A prompt",
+        "a:A reply",
+        "u:B prompt retried",
+        "a:Retried reply!",
+      ]);
+
+      // 2. Rapid second session/navigated (to root) arriving WHILE first navigation resync is hydrating
+      // must be replayed after commit and trigger a clean follow-up resync to [].
+      holdNextListItems = true;
+      serverSeq = 8;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 8,
+          type: "session/navigated",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { session_id: "s1", leaf_entry_id: "e-a1" },
+        },
+      });
+      await Bun.sleep(20);
+      expect(releaseListItems).not.toBeNull();
+
+      // While resync #1 (for e-a1) is in flight, user undoes again to root!
+      currentItems = [];
+      serverSeq = 9;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          seq: 9,
+          type: "session/navigated",
+          session_id: "s1",
+          session_epoch: "ep-s1",
+          data: { session_id: "s1" },
+        },
+      });
+
+      const releaseSecond = releaseListItems!;
+      releaseListItems = null;
+      releaseSecond();
+      await Bun.sleep(40);
+
+      expect(store.syncState()).toBe("live");
+      expect(store.activeSession()?.leaf_entry_id).toBeUndefined();
+      expect(store.timeline()).toEqual([]);
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
 });
 

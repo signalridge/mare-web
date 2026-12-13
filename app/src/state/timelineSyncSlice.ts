@@ -446,6 +446,19 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     void subscribeToSession(sid, undefined, true, transGen);
   }
 
+  function resolveNavigatedSessionId(ev: AgentEventEnvelope): string | undefined {
+    if (typeof ev.session_id === "string" && ev.session_id.length > 0) return ev.session_id;
+    const dataSid = ev.data?.session_id;
+    return typeof dataSid === "string" && dataSid.length > 0 ? dataSid : undefined;
+  }
+
+  function isBlockedBySessionSwitch(targetSid: string): boolean {
+    return (
+      runtime.switchingSession ||
+      (runtime.pendingSwitchSessionId !== null && runtime.pendingSwitchSessionId !== targetSid)
+    );
+  }
+
   function commitHydratedTimeline(
     entries: TimelineEntry[],
     nextSeq: number | null,
@@ -472,31 +485,45 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     pending.sort((a, b) => a.seq - b.seq);
     let resolvedSeq = nextSeq;
     let mismatch = false;
+    let navigated = false;
     for (const ev of pending) {
       if (resolvedSeq !== null && ev.seq <= resolvedSeq) continue;
       resolvedSeq = ev.seq;
       const res = applyTimelineEvent(entries, ev);
-      applySideEffects(ev);
+      applySideEffects(ev, { deferNavigationResync: true });
+      if (ev.type === "session/navigated" && resolveNavigatedSessionId(ev) === sessionId) {
+        navigated = true;
+      }
       if (res.offsetMismatch) {
         mismatch = true;
         break;
       }
     }
 
+    const shouldResyncAfterNav =
+      !mismatch && navigated && !isBlockedBySessionSwitch(sessionId);
+
     runtime.lastSeq = resolvedSeq;
     runtime.hydratingBaseline = false;
     runtime.hydratingSnapshot = false;
-    setTimeline(entries);
-    actions.extractPreviewFromTimeline(sessionId, entries);
-    setSyncState("live");
+    if (!shouldResyncAfterNav) {
+      setTimeline(entries);
+      actions.extractPreviewFromTimeline(sessionId, entries);
+      setSyncState("live");
+    }
 
     if (mismatch) {
       triggerRecoverySubscribe(sessionId, myTransGen);
+    } else if (shouldResyncAfterNav) {
+      void subscribeToSession(sessionId, undefined, true, myTransGen);
     }
     return true;
   }
 
-  function applySideEffects(ev: AgentEventEnvelope): void {
+  function applySideEffects(
+    ev: AgentEventEnvelope,
+    opts?: { deferNavigationResync?: boolean },
+  ): void {
     const data = ev.data ?? {};
     if (ev.type === "turn/started") {
       runtime.agentTurnSeq += 1;
@@ -681,6 +708,23 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
         actions.broadcastSessionSync("session-renamed", targetSid, { name: nextName });
       }
       void actions.refreshSessions();
+    } else if (ev.type === "session/navigated") {
+      const targetSid = resolveNavigatedSessionId(ev);
+      const active = activeSession();
+      if (!active || !targetSid || targetSid !== active.session_id || isBlockedBySessionSwitch(targetSid)) {
+        return;
+      }
+      const nextLeaf =
+        typeof data.leaf_entry_id === "string" && data.leaf_entry_id.length > 0
+          ? data.leaf_entry_id
+          : undefined;
+      setActiveSession((cur) =>
+        cur && cur.session_id === active.session_id ? { ...cur, leaf_entry_id: nextLeaf } : cur,
+      );
+      void actions.refreshSessions();
+      if (!opts?.deferNavigationResync) {
+        void subscribeToSession(active.session_id, undefined, true, runtime.sessionTransitionGen);
+      }
     } else if (
       ev.type === "session/new" ||
       ev.type === "session/deleted" ||
@@ -847,6 +891,10 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       const active = activeSession();
       if (!active) return;
       if (ev.session_id && ev.session_id !== active.session_id) return;
+      if (ev.type === "session/navigated") {
+        const navSid = resolveNavigatedSessionId(ev);
+        if (navSid && navSid !== active.session_id) return;
+      }
       if (ev.session_epoch && runtime.subscribedEpoch && ev.session_epoch !== runtime.subscribedEpoch) {
         return;
       }
