@@ -35,6 +35,7 @@ import {
 } from "./storeHelpers";
 import {
   HOST_CATALOG_KEY,
+  PENDING_CREATE_RETRY_TTL_MS,
   SESSION_SYNC_CHANNEL_NAME,
   SESSION_SYNC_STORAGE_KEY,
   TAB_SESSION_STORAGE_KEY,
@@ -442,10 +443,18 @@ export function createSessionsSlice(ctx: StoreContext) {
 
   async function callSessionCreate(opts?: { cwd?: string; name?: string }): Promise<LiveSession> {
     const key = buildCreateRetryKey(opts);
-    const requestId =
-      runtime.pendingCreateRetry?.key === key
-        ? runtime.pendingCreateRetry.requestId
-        : makeRequestId();
+    const pending = runtime.pendingCreateRetry;
+    const now = Date.now();
+    const canReusePending =
+      pending !== null &&
+      pending.key === key &&
+      pending.stopGen === runtime.stopGen &&
+      pending.reconnectsRemaining >= 0 &&
+      now - pending.createdAt <= PENDING_CREATE_RETRY_TTL_MS;
+    if (!canReusePending && pending !== null) {
+      runtime.pendingCreateRetry = null;
+    }
+    const requestId = canReusePending ? pending.requestId : makeRequestId();
     const myStopGen = runtime.stopGen;
     const params: RpcMethods["session.create"]["params"] = {
       ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
@@ -463,7 +472,13 @@ export function createSessionsSlice(ctx: StoreContext) {
       return session;
     } catch (err) {
       if (myStopGen === runtime.stopGen && isRetriableRpcError(err)) {
-        runtime.pendingCreateRetry = { key, requestId };
+        runtime.pendingCreateRetry = {
+          key,
+          requestId,
+          createdAt: Date.now(),
+          stopGen: myStopGen,
+          reconnectsRemaining: 1,
+        };
       } else {
         runtime.pendingCreateRetry = null;
       }
@@ -584,8 +599,13 @@ export function createSessionsSlice(ctx: StoreContext) {
         }
       }
       if (myConnectGen !== runtime.sessionTransitionGen) return;
-      if (session && (!prevSid || session.session_id !== prevSid)) {
+      if (!session || !prevSid || session.session_id !== prevSid) {
         runtime.pendingCreateRetry = null;
+      } else if (runtime.pendingCreateRetry) {
+        runtime.pendingCreateRetry.reconnectsRemaining -= 1;
+        if (runtime.pendingCreateRetry.reconnectsRemaining < 0) {
+          runtime.pendingCreateRetry = null;
+        }
       }
       if (prevSid && (!session || session.session_id !== prevSid)) {
         runtime.failedPromptRetry = null;
@@ -956,6 +976,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     const prevPending = prevActive ? actions.hasPendingInteractiveForSession(prevActive.session_id) : false;
     const prevRunningSubagents = subagents().some((sa) => sa.status === "running");
     const myTransGen = beginSessionTransition();
+    runtime.pendingCreateRetry = null;
     runtime.pendingSwitchSessionId = sessionId;
     setSessionLoading(true);
     let run!: Promise<void>;
@@ -1013,6 +1034,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     const myTransGen = beginSessionTransition();
     runtime.pendingSwitchSessionId = "__forking__";
     runtime.failedPromptRetry = null;
+    runtime.pendingCreateRetry = null;
     clearTransientSessionUi();
     setSessionLoading(true);
     try {

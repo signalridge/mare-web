@@ -325,10 +325,14 @@ export function createQueueSlice(ctx: StoreContext) {
       retryKey && runtime.failedPromptRetry?.key === retryKey
         ? runtime.failedPromptRetry.requestId
         : makeRequestId();
+    const isNewOrClearSlash = isSlash && /^\/(?:new|clear)(?:\s|$)/.test(trimmed);
+    if (!isNewOrClearSlash) {
+      runtime.pendingCreateRetry = null;
+    }
 
     try {
       if (isSlash) {
-        if (/^\/(?:new|clear)(?:\s|$)/.test(trimmed)) {
+        if (isNewOrClearSlash) {
           runtime.failedPromptRetry = null;
           if (busy()) {
             const turnId = nonEmptyStr(activeTurnId());
