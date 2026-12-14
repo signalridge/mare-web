@@ -11015,5 +11015,273 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
       sessionStorage.clear();
     }
   });
+
+  test("pendingCreateRetry expires after 60s TTL, clears on second reconnect or moving on in prevSid, and resets across stopGen", async () => {
+    class ScopedRetryWs implements WebSocketLike {
+      readyState = 0;
+      sent: any[] = [];
+      private listeners: MockListenerMap = new Map();
+      onSend?: (msg: any, emit: (payload: unknown) => void) => void;
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      open() {
+        this.readyState = 1;
+        this.listeners.get("open")?.forEach((fn) => fn({}));
+      }
+      emit(msg: unknown) {
+        this.listeners.get("message")?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      emitClose(code = 1006, reason = "") {
+        this.readyState = 3;
+        this.listeners.get("close")?.forEach((fn) => fn({ code, reason }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        this.sent.push(msg);
+        this.onSend?.(msg, (p) => this.emit(p));
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const sockets: ScopedRetryWs[] = [];
+    const createCalls: Array<{ cwd?: string; name?: string; request_id?: string }> = [];
+    let createMode: "hang" | "ok" = "ok";
+    let createSeq = 0;
+
+    const attachHandlers = (ws: ScopedRetryWs) => {
+      ws.onSend = (msg, emit) => {
+        if (!msg.method) return;
+        const reply = (result: unknown) =>
+          queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.2",
+            server: { name: "mare", version: "1.4.0" },
+            capabilities: {
+              methods: [
+                "session.create",
+                "session.load",
+                "session.list",
+                "session.fork",
+                "events.subscribe",
+                "ui.attach",
+                "agent.prompt",
+              ],
+              callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+            },
+            session: { session_id: "s-orig", session_epoch: "ep-orig", name: "Orig", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "session.create") {
+          createCalls.push(msg.params ?? {});
+          if (createMode === "hang") return;
+          createSeq += 1;
+          reply({
+            session_id: `s-created-${createSeq}`,
+            session_epoch: `ep-c-${createSeq}`,
+            name: msg.params?.name ?? "",
+            cwd: msg.params?.cwd ?? "/repo",
+            loaded: true,
+          });
+        } else if (msg.method === "session.load") {
+          const sid = msg.params.session_id;
+          reply({ session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.list") {
+          reply({
+            data: [
+              { session_id: "s-orig", name: "Orig", cwd: "/repo", loaded: true },
+              { session_id: "s-other", name: "Other", cwd: "/repo", loaded: true },
+            ],
+            next_cursor: null,
+          });
+        } else if (msg.method === "ui.attach") {
+          reply({
+            session_id: msg.params.session_id,
+            session_epoch: `ep-${msg.params.session_id}`,
+            responder: true,
+            takeover: [],
+            snapshot: { widgets: [], statuses: [], overlays: [] },
+          });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: `ep-${msg.params?.session_id ?? "all"}`, seq: 1 });
+        } else if (msg.method === "agent.prompt") {
+          reply({ status: "queued", input_id: "inp-1" });
+        } else {
+          reply({ data: [] });
+        }
+      };
+    };
+
+    const origDateNow = Date.now;
+    let fakeNow = 1_700_000_000_000;
+    Date.now = () => fakeNow;
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      reconnect: { backoffBaseMs: 5, backoffMaxMs: 10, stableResetMs: 50 },
+      socketFactory: () => {
+        const ws = new ScopedRetryWs();
+        attachHandlers(ws);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    try {
+      store.start();
+      await Bun.sleep(0);
+      sockets[0]!.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      // 1. TTL expiry (>60s) ignores stale pendingCreateRetry and uses a fresh request_id
+      createMode = "hang";
+      const pTtl = store.createSession({ cwd: "/repo/ttl", name: "TTL Thread" });
+      await Bun.sleep(5);
+      expect(createCalls.length).toBe(1);
+      const ttlReqId = createCalls[0]!.request_id;
+      sockets[0]!.emitClose(1006, "drop 1");
+      await pTtl;
+      await Bun.sleep(30);
+      expect(sockets.length).toBeGreaterThanOrEqual(2);
+
+      createMode = "ok";
+      sockets[1]!.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      fakeNow += 61_000;
+      await store.createSession({ cwd: "/repo/ttl", name: "TTL Thread" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(2);
+      expect(createCalls[1]!.request_id).not.toBe(ttlReqId);
+
+      // Reset back to s-orig for remaining scenarios
+      await store.switchSession("s-orig");
+      await Bun.sleep(20);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      // 2. Second reconnect cycle onto prevSid clears pendingCreateRetry
+      createMode = "hang";
+      const pReconn = store.createSession({ cwd: "/repo/reconn", name: "Reconn Thread" });
+      await Bun.sleep(5);
+      expect(createCalls.length).toBe(3);
+      const reconnReqId = createCalls[2]!.request_id;
+      const wsBeforeFirstDrop = sockets[sockets.length - 1]!;
+      wsBeforeFirstDrop.emitClose(1006, "drop A");
+      await pReconn;
+      await Bun.sleep(30);
+
+      const wsFirstReconnect = sockets[sockets.length - 1]!;
+      wsFirstReconnect.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      // Second disconnect + reconnect onto prevSid without retrying createSession
+      wsFirstReconnect.emitClose(1006, "drop B");
+      await Bun.sleep(30);
+      const wsSecondReconnect = sockets[sockets.length - 1]!;
+      expect(wsSecondReconnect).not.toBe(wsFirstReconnect);
+      createMode = "ok";
+      wsSecondReconnect.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      await store.createSession({ cwd: "/repo/reconn", name: "Reconn Thread" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(4);
+      expect(createCalls[3]!.request_id).not.toBe(reconnReqId);
+
+      await store.switchSession("s-orig");
+      await Bun.sleep(20);
+
+      // 3. Moving on in recovered prevSid (sendPrompt) clears pendingCreateRetry
+      createMode = "hang";
+      const pPrompt = store.createSession({ cwd: "/repo/prompt", name: "Prompt Thread" });
+      await Bun.sleep(5);
+      expect(createCalls.length).toBe(5);
+      const promptMoveReqId = createCalls[4]!.request_id;
+      sockets[sockets.length - 1]!.emitClose(1006, "drop C");
+      await pPrompt;
+      await Bun.sleep(30);
+
+      createMode = "ok";
+      sockets[sockets.length - 1]!.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      await store.sendPrompt("continue working in s-orig");
+      await Bun.sleep(10);
+
+      await store.createSession({ cwd: "/repo/prompt", name: "Prompt Thread" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(6);
+      expect(createCalls[5]!.request_id).not.toBe(promptMoveReqId);
+
+      await store.switchSession("s-orig");
+      await Bun.sleep(20);
+
+      // 4. Moving on via switchSession clears pendingCreateRetry even after switching back
+      createMode = "hang";
+      const pSwitch = store.createSession({ cwd: "/repo/sw", name: "Switch Thread" });
+      await Bun.sleep(5);
+      expect(createCalls.length).toBe(7);
+      const switchMoveReqId = createCalls[6]!.request_id;
+      sockets[sockets.length - 1]!.emitClose(1006, "drop D");
+      await pSwitch;
+      await Bun.sleep(30);
+
+      createMode = "ok";
+      sockets[sockets.length - 1]!.open();
+      await Bun.sleep(35);
+      expect(store.activeSession()?.session_id).toBe("s-orig");
+
+      await store.switchSession("s-other");
+      await Bun.sleep(20);
+      expect(store.activeSession()?.session_id).toBe("s-other");
+
+      await store.createSession({ cwd: "/repo/sw", name: "Switch Thread" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(8);
+      expect(createCalls[7]!.request_id).not.toBe(switchMoveReqId);
+
+      await store.switchSession("s-orig");
+      await Bun.sleep(20);
+
+      // 5. Changing stopGen via stop() + start() does not reuse prior request_id
+      createMode = "hang";
+      const pStop = store.createSession({ cwd: "/repo/stop", name: "Stop Thread" });
+      await Bun.sleep(5);
+      expect(createCalls.length).toBe(9);
+      const stopReqId = createCalls[8]!.request_id;
+      sockets[sockets.length - 1]!.emitClose(1006, "drop before stop");
+      await pStop;
+      await Bun.sleep(30);
+
+      store.stop();
+      createMode = "ok";
+      const socketsBeforeRestart = sockets.length;
+      store.start();
+      await Bun.sleep(0);
+      expect(sockets.length).toBeGreaterThan(socketsBeforeRestart);
+      sockets[sockets.length - 1]!.open();
+      await Bun.sleep(35);
+
+      await store.createSession({ cwd: "/repo/stop", name: "Stop Thread" });
+      await Bun.sleep(20);
+      expect(createCalls.length).toBe(10);
+      expect(createCalls[9]!.request_id).not.toBe(stopReqId);
+    } finally {
+      Date.now = origDateNow;
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
 });
 
