@@ -14,12 +14,15 @@ import {
   applyReduceMotion,
 } from "./storeHelpers";
 import {
+  MAX_BUFFERED_HYDRATION_EVENTS,
   MAX_RECOVERY_RETRIES,
   MAX_STALE_PAGINATION_RETRIES,
   SESSION_LIST_ITEMS_PAGE_LIMIT,
   type StoreContext,
   type ToastNotice,
 } from "./storeTypes";
+
+export { MAX_BUFFERED_HYDRATION_EVENTS };
 import {
   applyTimelineEvent,
   applyTimelineEventImmutable,
@@ -35,6 +38,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     activeSession,
     setActiveSession,
     setSessions,
+    syncState,
     setSyncState,
     timeline,
     setTimeline,
@@ -437,6 +441,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     }
     runtime.recoveryRetryCount += 1;
     if (runtime.recoveryRetryCount > MAX_RECOVERY_RETRIES) {
+      runtime.subscribeGeneration += 1;
       runtime.hydratingBaseline = false;
       runtime.hydratingSnapshot = false;
       setSyncState("error");
@@ -510,6 +515,9 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       setTimeline(entries);
       actions.extractPreviewFromTimeline(sessionId, entries);
       setSyncState("live");
+      if (!mismatch) {
+        runtime.recoveryRetryCount = 0;
+      }
     }
 
     if (mismatch) {
@@ -901,8 +909,20 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
 
       if (runtime.hydratingBaseline) {
         if (ev.seq >= runtime.baselineCutSeq + 1) {
+          if (runtime.bufferedEvents.length >= MAX_BUFFERED_HYDRATION_EVENTS) {
+            runtime.bufferedEvents = [];
+            runtime.hydratingBaseline = false;
+            runtime.hydratingSnapshot = false;
+            runtime.subscribeGeneration += 1;
+            triggerRecoverySubscribe(active.session_id, runtime.sessionTransitionGen);
+            return;
+          }
           runtime.bufferedEvents.push(ev);
         }
+        return;
+      }
+
+      if (syncState() === "syncing" || syncState() === "error") {
         return;
       }
 
