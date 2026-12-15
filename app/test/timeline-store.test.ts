@@ -268,6 +268,7 @@ describe("timeline state reducer", () => {
 import { createRoot } from "solid-js";
 import { aggregateTimelineFileChanges } from "../src/components/tool-registry";
 import { createMareStore } from "../src/state/store";
+import { MAX_BUFFERED_HYDRATION_EVENTS } from "../src/state/timelineSyncSlice";
 import type { WebSocketLike } from "../src/rpc/client";
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
@@ -4249,8 +4250,8 @@ describe("createMareStore baseline + callbacks", () => {
         const subBeforeStreamFail = sent.filter((m) => m.method === "events.subscribe" && m.params?.session_id === "s-b").length;
         for (let i = 0; i < 4; i++) {
           ws.emit({ jsonrpc: "2.0", method: "stream.failed", params: { error: `drop-${i}` } });
-          await Bun.sleep(10);
         }
+        await Bun.sleep(20);
         const subAfterStreamFail = sent.filter((m) => m.method === "events.subscribe" && m.params?.session_id === "s-b").length;
         expect(subAfterStreamFail - subBeforeStreamFail).toBe(3);
         expect(store.syncState()).toBe("error");
@@ -11278,6 +11279,305 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
       expect(createCalls[9]!.request_id).not.toBe(stopReqId);
     } finally {
       Date.now = origDateNow;
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  test("#146: resets recoveryRetryCount after clean snapshot recovery so 4 sequential dropped recoveries stay live", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+
+    const ws = new SessionMockWs();
+    let subscribeCalls = 0;
+    let injectMismatchOnBaselineRead = false;
+
+    ws.onSend = (msg, emit) => {
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.2",
+          server: { name: "mare", version: "1.0.0" },
+          capabilities: { methods: ["session.list", "events.subscribe"], callbacks: { callbacks: true, ui: true, approvals: true } },
+          session: { session_id: "s-drop", session_epoch: "ep-drop", name: "Drop Recovery", cwd: "/repo", loaded: true },
+        });
+        return;
+      }
+      if (msg.method === "session.list") {
+        reply({ data: [{ session_id: "s-drop", name: "Drop Recovery", cwd: "/repo", loaded: true }] });
+        return;
+      }
+      if (msg.method === "events.subscribe" && msg.params?.session_id === "s-drop") {
+        subscribeCalls += 1;
+        const n = subscribeCalls;
+        queueMicrotask(() => {
+          emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-drop", seq: n } });
+          emit({
+            jsonrpc: "2.0",
+            method: "snapshot",
+            params: {
+              session_id: "s-drop",
+              session_epoch: "ep-drop",
+              seq: n,
+              baseline_id: `b-${n}`,
+              retained: { state: "idle" },
+              parts: ["entries"],
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "baseline.read") {
+        const baselineId = String(msg.params?.baseline_id ?? "");
+        const seqNum = Number(baselineId.replace("b-", "")) || 1;
+        if (injectMismatchOnBaselineRead) {
+          queueMicrotask(() => {
+            emit({
+              jsonrpc: "2.0",
+              method: "event",
+              params: {
+                seq: seqNum + 1,
+                type: "item/delta",
+                session_id: "s-drop",
+                session_epoch: "ep-drop",
+                data: { item_id: "a-shared", kind: "text", delta: "gap", offset: 99 },
+              },
+            });
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  {
+                    type: "message",
+                    entry_id: "a-shared",
+                    message: { role: "assistant", content: [{ type: "text", text: "partial" }] },
+                  },
+                ],
+              },
+            });
+          });
+          return;
+        }
+        reply({
+          data: [
+            {
+              type: "message",
+              entry_id: `u-${baselineId}`,
+              message: { role: "user", content: [{ type: "text", text: `Recovered ${baselineId}` }] },
+            },
+          ],
+        });
+        return;
+      }
+      reply({ data: [] });
+    };
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+    });
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(30);
+
+      expect(subscribeCalls).toBe(1);
+      expect(store.syncState()).toBe("live");
+
+      // 4 sequential dropped notifications without any intervening live event
+      for (let i = 1; i <= 4; i++) {
+        ws.emit({
+          jsonrpc: "2.0",
+          method: "dropped",
+          params: { count: 3, session_id: "s-drop", session_epoch: "ep-drop" },
+        });
+        await Bun.sleep(30);
+        expect(subscribeCalls).toBe(1 + i);
+        expect(store.syncState()).toBe("live");
+      }
+
+      expect(store.toasts().some((t) => /repeated retries/i.test(t.text))).toBe(false);
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Recovered b-5")).toBe(true);
+
+      // Conversely, offsetMismatch during commitHydratedTimeline must NOT reset recoveryRetryCount
+      injectMismatchOnBaselineRead = true;
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "dropped",
+        params: { count: 1, session_id: "s-drop", session_epoch: "ep-drop" },
+      });
+      await Bun.sleep(60);
+      expect(subscribeCalls).toBe(8);
+      expect(store.syncState()).toBe("error");
+      expect(store.toasts().some((t) => /repeated retries/i.test(t.text))).toBe(true);
+    } finally {
+      store.stop();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
+  test("#147: bounds bufferedEvents during baseline pagination, discards stalled hydration, and triggers coalesced resubscribe", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+
+    const maxBuffered = MAX_BUFFERED_HYDRATION_EVENTS;
+    expect(maxBuffered).toBe(2048);
+    const ws = new SessionMockWs();
+    let subscribeCalls = 0;
+    const baselineReadCalls: Array<{ baseline_id?: string; cursor?: string }> = [];
+    let releaseStalledPage1: (() => void) | null = null;
+
+    ws.onSend = (msg, emit) => {
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.2",
+          server: { name: "mare", version: "1.0.0" },
+          capabilities: { methods: ["session.list", "events.subscribe"], callbacks: { callbacks: true, ui: true, approvals: true } },
+          session: { session_id: "s-buf", session_epoch: "ep-buf", name: "Buffered Overflow", cwd: "/repo", loaded: true },
+        });
+        return;
+      }
+      if (msg.method === "session.list") {
+        reply({ data: [{ session_id: "s-buf", name: "Buffered Overflow", cwd: "/repo", loaded: true }] });
+        return;
+      }
+      if (msg.method === "events.subscribe" && msg.params?.session_id === "s-buf") {
+        subscribeCalls += 1;
+        const subIndex = subscribeCalls;
+        queueMicrotask(() => {
+          const seq = subIndex === 1 ? 1 : 3000;
+          const baselineId = subIndex === 1 ? "b-stalled" : `b-fresh-${subIndex}`;
+          emit({ jsonrpc: "2.0", id: msg.id, result: { mode: "snapshot", session_epoch: "ep-buf", seq } });
+          emit({
+            jsonrpc: "2.0",
+            method: "snapshot",
+            params: {
+              session_id: "s-buf",
+              session_epoch: "ep-buf",
+              seq,
+              baseline_id: baselineId,
+              retained: { state: "idle" },
+              parts: ["entries"],
+            },
+          });
+        });
+        return;
+      }
+      if (msg.method === "baseline.read") {
+        const baselineId = msg.params?.baseline_id;
+        baselineReadCalls.push({ baseline_id: baselineId, cursor: msg.params?.cursor });
+        if (baselineId === "b-stalled") {
+          releaseStalledPage1 = () =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                data: [
+                  {
+                    type: "message",
+                    entry_id: "u-stalled",
+                    message: { role: "user", content: [{ type: "text", text: "Stale stalled entry" }] },
+                  },
+                ],
+                next_cursor: "page-2",
+              },
+            });
+          return;
+        }
+        reply({
+          data: [
+            {
+              type: "message",
+              entry_id: "u-fresh",
+              message: { role: "user", content: [{ type: "text", text: "Fresh recovered entry" }] },
+            },
+          ],
+        });
+        return;
+      }
+      reply({ data: [] });
+    };
+
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+    });
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(20);
+
+      expect(subscribeCalls).toBe(1);
+      expect(releaseStalledPage1).not.toBeNull();
+      expect(store.syncState()).toBe("syncing");
+
+      // Emit up to MAX_BUFFERED_HYDRATION_EVENTS: still buffered without resubscribing
+      for (let i = 1; i <= maxBuffered; i++) {
+        ws.emit({
+          jsonrpc: "2.0",
+          method: "event",
+          params: {
+            seq: 1 + i,
+            type: "item/completed",
+            session_id: "s-buf",
+            session_epoch: "ep-buf",
+            data: {
+              item_id: `buf-${i}`,
+              item: {
+                type: "user_message",
+                entry_id: `e-buf-${i}`,
+                message: { role: "user", content: [{ type: "text", text: `Buffered event ${i}` }] },
+              },
+            },
+          },
+        });
+      }
+      expect(subscribeCalls).toBe(1);
+
+      // Exceeding MAX_BUFFERED_HYDRATION_EVENTS (plus extra trailing burst events) discards stalled hydration
+      // and triggers a single coalesced recovery resubscribe (not one per trailing event).
+      for (let extra = 1; extra <= 25; extra++) {
+        ws.emit({
+          jsonrpc: "2.0",
+          method: "event",
+          params: {
+            seq: 1 + maxBuffered + extra,
+            type: "item/completed",
+            session_id: "s-buf",
+            session_epoch: "ep-buf",
+            data: {
+              item_id: `buf-extra-${extra}`,
+              item: {
+                type: "user_message",
+                entry_id: `e-buf-extra-${extra}`,
+                message: { role: "user", content: [{ type: "text", text: `Buffered extra ${extra}` }] },
+              },
+            },
+          },
+        });
+      }
+
+      // Let the coalesced resubscribe + fresh snapshot hydration finish BEFORE stalled page 1 even resolves
+      await Bun.sleep(30);
+      expect(subscribeCalls).toBe(2);
+      expect(store.syncState()).toBe("live");
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Fresh recovered entry")).toBe(true);
+      expect(store.timeline().some((e) => e.kind === "user" && /Buffered/.test(e.text))).toBe(false);
+
+      // Resolving the stale stalled baseline.read must NOT fetch page-2 or overwrite the recovered timeline
+      releaseStalledPage1!();
+      await Bun.sleep(20);
+      expect(baselineReadCalls.filter((c) => c.baseline_id === "b-stalled").length).toBe(1);
+      expect(store.syncState()).toBe("live");
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Stale stalled entry")).toBe(false);
+      expect(store.timeline().some((e) => e.kind === "user" && e.text === "Fresh recovered entry")).toBe(true);
+    } finally {
       store.stop();
       localStorage.clear();
       sessionStorage.clear();

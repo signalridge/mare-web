@@ -168,6 +168,7 @@ export const MAX_QUEUED_TOASTS = 64;
 export const DEFAULT_TOAST_TIMEOUT_MS = 5_000;
 export const ERROR_TOAST_TIMEOUT_MS = 10_000;
 export const MAX_RECOVERY_RETRIES = 3;
+export const MAX_BUFFERED_HYDRATION_EVENTS = 2048;
 export const PENDING_CREATE_RETRY_TTL_MS = 60_000;
 export const HOST_CATALOG_KEY = "__host__";
 export const COMPACTION_CORE_NOTICE_RE = /^Compaction (?:skipped|failed):/i;
