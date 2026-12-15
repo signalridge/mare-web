@@ -152,6 +152,7 @@ export type ModelParameterOption = {
 export type ModelInfo = {
   available: boolean;
   context_window?: number;
+  context_window_measured?: boolean;
   cost?: {
     cache_read?: number;
     cache_write?: number;
@@ -2522,6 +2523,7 @@ export interface RpcMethods {
     result: {
     available: boolean;
     context_window?: number;
+    context_window_measured?: boolean;
     cost?: {
       cache_read?: number;
       cache_write?: number;
@@ -2578,6 +2580,7 @@ export interface RpcMethods {
     data: Array<{
       available: boolean;
       context_window?: number;
+      context_window_measured?: boolean;
       cost?: {
         cache_read?: number;
         cache_write?: number;
@@ -2730,6 +2733,7 @@ export interface RpcMethods {
     result: {
     available: boolean;
     context_window?: number;
+    context_window_measured?: boolean;
     cost?: {
       cache_read?: number;
       cache_write?: number;
