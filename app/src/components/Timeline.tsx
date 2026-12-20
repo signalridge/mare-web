@@ -39,7 +39,7 @@ import {
   type ToolCallView,
 } from "../state/timeline";
 import { MareLogoMark } from "./MareLogoMark";
-import { Markdown } from "./Markdown";
+import { Markdown, renderMermaidCodeBlock } from "./Markdown";
 import {
   aggregateEntryFileChanges,
   getToolRenderedHighlightTexts,
@@ -195,7 +195,7 @@ function PresentedTextBlock(props: {
       when={activeNode()}
       fallback={<Markdown text={props.text} streaming={props.streaming} />}
     >
-      {(node) => <NodeView node={node()} widthCols={props.widthCols} />}
+      {(node) => <NodeView node={node()} widthCols={props.widthCols} renderCodeBlock={renderMermaidCodeBlock} />}
     </Show>
   );
 }

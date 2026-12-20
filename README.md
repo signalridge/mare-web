@@ -1,6 +1,6 @@
 # mare-web
 
-Official browser UI workbench plugin and Panel SDK for [mare](https://github.com/signalridge/mare) (`1.0.0`, requires Mare `>= 1.1.0`).
+Official browser UI workbench plugin and Panel SDK for [mare](https://github.com/signalridge/mare) (`1.0.0`, requires Mare `>= 1.1.1`).
 
 `mare-web` provides the browser workbench served at `/ui` by `mare --web` / `mare --web-listen`, along with the shared wire-node renderer (`@mare-web/node-renderer`) and sandboxed plugin panel SDK (`@mare-web/panel-sdk`).
 

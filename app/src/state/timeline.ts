@@ -644,7 +644,9 @@ function customEntryToTimelineEntry(
   raw: Record<string, unknown>,
 ): TimelineEntry | null {
   if (raw.display === false) return null;
-  const customType = typeof raw.custom_type === "string" ? raw.custom_type : undefined;
+  // Persisted `ui.card(..., { persist = true })` records carry `kind: "ui/card"` and no `custom_type`.
+  const customType =
+    typeof raw.custom_type === "string" ? raw.custom_type : raw.kind === "ui/card" ? "ui/card" : undefined;
   const hasVisibleCopy =
     typeof raw.title === "string" ||
     typeof raw.snippet === "string" ||

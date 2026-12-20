@@ -49,6 +49,7 @@ import {
 } from "./components/tool-registry";
 import { resolveSessionDisplayTitle } from "./state/composerDrafts";
 import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
+import { APPEARANCE_STORAGE_KEY } from "./state/storeHelpers";
 import {
   focusElementSafely,
   isComposingKeyEvent,
@@ -61,7 +62,6 @@ import { measureViewport } from "./surfaces/viewport";
 import { WidgetArea } from "./surfaces/WidgetArea";
 
 const SHELL_THEME_STORAGE_KEY = "mare:shell-theme";
-const APPEARANCE_STORAGE_KEY = "mare:appearance-override";
 
 const LIGHT_PANEL_FALLBACK_STYLES = {
   Normal: { fg: "#141413", bg: "#ffffff" },
