@@ -34,6 +34,8 @@ import {
 
 /** Chunk size for `session.get_item` reads; matches the server's inline item limit. */
 const GET_ITEM_CHUNK_BYTES = 64 * 1024;
+/** Full restarts allowed when corpus_revision changes mid-read. */
+const GET_ITEM_MAX_ATTEMPTS = 3;
 
 export function createTimelineSyncSlice(ctx: StoreContext) {
   const { rpc, signals, runtime, actions } = ctx;
@@ -492,10 +494,12 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     let resolvedSeq = nextSeq;
     let mismatch = false;
     let navigated = false;
+    const boundedCompletions: AgentEventEnvelope[] = [];
     for (const ev of pending) {
       if (resolvedSeq !== null && ev.seq <= resolvedSeq) continue;
       resolvedSeq = ev.seq;
       const res = applyTimelineEvent(entries, ev);
+      if (ev.type === "item/completed" && isBoundedCompletion(ev)) boundedCompletions.push(ev);
       applySideEffects(ev, { deferNavigationResync: true });
       if (ev.type === "session/navigated" && resolveNavigatedSessionId(ev) === sessionId) {
         navigated = true;
@@ -512,6 +516,11 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     runtime.lastSeq = resolvedSeq;
     runtime.hydratingBaseline = false;
     runtime.hydratingSnapshot = false;
+    if (!mismatch && !navigated) {
+      runtime.baselineInvalidated = false;
+    } else if (mismatch) {
+      runtime.baselineInvalidated = true;
+    }
     if (!shouldResyncAfterNav) {
       setTimeline(entries);
       actions.extractPreviewFromTimeline(sessionId, entries);
@@ -525,6 +534,9 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       triggerRecoverySubscribe(sessionId, myTransGen);
     } else if (shouldResyncAfterNav) {
       void subscribeToSession(sessionId, undefined, true, myTransGen);
+    } else if (boundedCompletions.length > 0 && serverMethods().includes("session.get_item")) {
+      // Bounded completions buffered during hydration still need their canonical items.
+      for (const ev of boundedCompletions) void hydrateBoundedItem(sessionId, ev);
     }
     return true;
   }
@@ -722,6 +734,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       if (!active || !targetSid || targetSid !== active.session_id || isBlockedBySessionSwitch(targetSid)) {
         return;
       }
+      runtime.baselineInvalidated = true;
       const nextLeaf =
         typeof data.leaf_entry_id === "string" && data.leaf_entry_id.length > 0
           ? data.leaf_entry_id
@@ -759,30 +772,40 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     const data = ev.data ?? {};
     const itemId = typeof data.item_id === "string" ? data.item_id : "";
     if (!itemId) return;
+    // Fence on the live subscription, not the transition counter: a failed switch that stays on
+    // this session keeps the same subscription, while a real switch or resubscribe changes it.
     const subGen = runtime.subscribeGeneration;
-    const transGen = runtime.sessionTransitionGen;
+    const epoch = runtime.subscribedEpoch;
     const isCurrent = () =>
       subGen === runtime.subscribeGeneration &&
-      transGen === runtime.sessionTransitionGen &&
+      runtime.subscribedEpoch === epoch &&
       activeSession()?.session_id === sessionId;
-    let encoded = "";
-    let offset = 0;
-    let revision: string | undefined;
-    let item: SessionItem;
+    let item: SessionItem | undefined;
     try {
-      while (true) {
-        const res = await rpc.call<{ chunk?: string; next_offset?: number; corpus_revision?: string }>(
-          "session.get_item",
-          { session_id: sessionId, item_id: itemId, offset, max_bytes: GET_ITEM_CHUNK_BYTES },
-        );
-        if (!isCurrent()) return;
-        if (revision !== undefined && res?.corpus_revision !== revision) return;
-        revision = res?.corpus_revision;
-        encoded += res?.chunk ?? "";
-        if (typeof res?.next_offset !== "number" || res.next_offset <= offset) break;
-        offset = res.next_offset;
+      // corpus_revision digests the whole session, so any append between chunk reads changes it.
+      // Never mix chunks across revisions: restart from offset 0, a bounded number of times.
+      for (let attempt = 0; attempt < GET_ITEM_MAX_ATTEMPTS && !item; attempt++) {
+        let encoded = "";
+        let offset = 0;
+        let revision: string | undefined;
+        let restarted = false;
+        while (true) {
+          const res = await rpc.call<{ chunk?: string; next_offset?: number; corpus_revision?: string }>(
+            "session.get_item",
+            { session_id: sessionId, item_id: itemId, offset, max_bytes: GET_ITEM_CHUNK_BYTES },
+          );
+          if (!isCurrent()) return;
+          if (revision !== undefined && res?.corpus_revision !== revision) {
+            restarted = true;
+            break;
+          }
+          revision = res?.corpus_revision;
+          encoded += res?.chunk ?? "";
+          if (typeof res?.next_offset !== "number" || res.next_offset <= offset) break;
+          offset = res.next_offset;
+        }
+        if (!restarted) item = JSON.parse(encoded) as SessionItem;
       }
-      item = JSON.parse(encoded) as SessionItem;
     } catch {
       return;
     }
@@ -811,6 +834,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       actions.extractPreviewFromTimeline(sid, res.next);
     }
     if (res.offsetMismatch && sid) {
+      runtime.baselineInvalidated = true;
       triggerRecoverySubscribe(sid, runtime.sessionTransitionGen);
     } else if (!res.offsetMismatch && !runtime.hydratingBaseline) {
       runtime.recoveryRetryCount = 0;
@@ -826,7 +850,11 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     const myGen = ++runtime.subscribeGeneration;
     runtime.hydratingSnapshot = false;
     const canResume =
-      !resetCursor && epoch && runtime.subscribedEpoch === epoch && runtime.lastSeq !== null;
+      !resetCursor &&
+      !runtime.baselineInvalidated &&
+      epoch &&
+      runtime.subscribedEpoch === epoch &&
+      runtime.lastSeq !== null;
     if (resetCursor) {
       setSyncState("syncing");
     }
@@ -857,7 +885,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     if (res?.mode === "replay") {
       // The server replays retained events from last_seq + 1 without a snapshot, so the
       // retained local timeline and cursor are the baseline. Without them, re-baseline.
-      if (canResume && timeline().length > 0 && runtime.lastSeq !== null) {
+      if (canResume && !runtime.baselineInvalidated && timeline().length > 0 && runtime.lastSeq !== null) {
         if (typeof res.session_epoch === "string" && res.session_epoch) {
           runtime.subscribedEpoch = res.session_epoch;
         }
@@ -889,7 +917,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
         }
       }
       const snapSeq = typeof res.seq === "number" ? (res.seq > 0 ? res.seq - 1 : 0) : runtime.lastSeq;
-      if (resetCursor || timeline().length === 0) {
+      if (resetCursor || timeline().length === 0 || runtime.baselineInvalidated) {
         runtime.hydratingBaseline = true;
         runtime.baselineCutSeq = snapSeq ?? 0;
         runtime.bufferedEvents = [];

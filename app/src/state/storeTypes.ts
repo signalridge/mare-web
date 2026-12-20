@@ -224,6 +224,8 @@ export interface StoreRuntime {
   bufferedEvents: AgentEventEnvelope[];
   recoveryRetryCount: number;
   recoveryRetrySid: string | null;
+  /** The retained timeline no longer matches the server branch (navigation / offset gap) until rebuilt. */
+  baselineInvalidated: boolean;
   sessionTransitionGen: number;
   subscribeGeneration: number;
   attachGeneration: number;

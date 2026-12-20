@@ -338,6 +338,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     bufferedEvents: [],
     recoveryRetryCount: 0,
     recoveryRetrySid: null,
+    baselineInvalidated: false,
     sessionTransitionGen: 0,
     subscribeGeneration: 0,
     attachGeneration: 0,
@@ -447,6 +448,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.bufferedEvents = [];
       runtime.recoveryRetryCount = 0;
       runtime.recoveryRetrySid = null;
+      runtime.baselineInvalidated = false;
       runtime.lastSeq = null;
       runtime.subscribedEpoch = null;
       runtime.panelsFetchGenHost += 1;
@@ -615,6 +617,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.hydratingSnapshot = false;
       runtime.recoveryRetryCount = 0;
       runtime.recoveryRetrySid = null;
+      runtime.baselineInvalidated = false;
       runtime.stopGen += 1;
       runtime.failedPromptRetry = null;
       runtime.pendingCreateRetry = null;
