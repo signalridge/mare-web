@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createRoot } from "solid-js";
 import type { WebSocketLike } from "../src/rpc/client";
 import { createMareStore } from "../src/state/store";
+import { applyTimelineEvent, type TimelineEntry } from "../src/state/timeline";
 import {
   addMockListener,
   removeMockListener,
@@ -275,6 +276,88 @@ describe("events.subscribe replay mode (#150)", () => {
         expect(subscribeParams).toHaveLength(4);
         expect(subscribeParams[3]).toMatchObject({ session_id: "s1", last_seq: 0 });
         expect(store.syncState()).toBe("live");
+      },
+    );
+  });
+});
+
+describe("bounded item/completed events (#151)", () => {
+  test("an omitted denied tool completion renders as denied, not completed", () => {
+    const entries: TimelineEntry[] = [];
+    applyTimelineEvent(entries, {
+      type: "item/started",
+      seq: 1,
+      data: { item_id: "tc1", item: { item_id: "tc1", type: "tool_call", call_id: "c1", name: "write" } },
+    });
+    applyTimelineEvent(entries, {
+      type: "item/completed",
+      seq: 2,
+      data: { item_id: "tc1", status: "denied", item_omitted: true },
+    });
+    const tc = entries.find((e) => e.id === "tc1");
+    expect(tc?.kind === "tool_call" && tc.tool.status).toBe("denied");
+  });
+
+  test("hydrates omitted items through chunked session.get_item reads", async () => {
+    const big = "x".repeat(150_000);
+    const canonical = JSON.stringify({
+      item_id: "tc1",
+      type: "tool_call",
+      call_id: "c1",
+      name: "read",
+      arguments: { path: "/repo/big.txt" },
+      status: "completed",
+      message: { role: "tool_result", tool_call_id: "c1", content: [{ type: "text", text: big }] },
+    });
+    const getItemCalls: any[] = [];
+    await withStore(
+      (msg) => {
+        if (msg.method === "initialize") {
+          return {
+            result: initResult(["events.subscribe", "session.list_items", "session.get_item", "ui.attach"], {
+              session_id: "s1",
+              session_epoch: "ep1",
+            }),
+          };
+        }
+        if (msg.method === "events.subscribe" && msg.params?.session_id) {
+          return { result: { mode: "live", session_epoch: "ep1", seq: 1 } };
+        }
+        if (msg.method === "session.get_item") {
+          getItemCalls.push(msg.params);
+          const off = msg.params.offset ?? 0;
+          const end = Math.min(canonical.length, off + msg.params.max_bytes);
+          return {
+            result: {
+              session_id: "s1",
+              item_id: msg.params.item_id,
+              corpus_revision: "r1",
+              seq: 3,
+              neighbors: [],
+              chunk: canonical.slice(off, end),
+              chunk_offset: off,
+              total_bytes: canonical.length,
+              ...(end < canonical.length ? { next_offset: end } : {}),
+            },
+          };
+        }
+        return undefined;
+      },
+      async (store, ws) => {
+        await Bun.sleep(30);
+        expect(store.syncState()).toBe("live");
+        const ev = (seq: number, type: string, data: unknown) =>
+          ws.notify("event", { type, session_id: "s1", session_epoch: "ep1", seq, data });
+        ev(1, "item/started", { item_id: "tc1", item: { item_id: "tc1", type: "tool_call", call_id: "c1", name: "read" } });
+        ev(2, "item/completed", { item_id: "tc1", status: "completed", item_omitted: true });
+        await Bun.sleep(20);
+
+        expect(getItemCalls.map((p) => p.offset)).toEqual([0, 65536, 131072]);
+        expect(getItemCalls.every((p) => p.session_id === "s1" && p.item_id === "tc1")).toBe(true);
+        const tc = store.timeline().find((e) => e.id === "tc1");
+        expect(tc?.kind === "tool_call" && tc.tool.resultText).toBe(big);
+        expect(tc?.kind === "tool_call" && tc.tool.arguments).toEqual({ path: "/repo/big.txt" });
+        expect(tc?.kind === "tool_call" && tc.tool.status).toBe("completed");
       },
     );
   });

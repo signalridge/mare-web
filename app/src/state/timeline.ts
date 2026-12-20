@@ -301,7 +301,7 @@ function applyToolResultToView(
     itemStatus === "persist_failed";
   const isError = Boolean(msg?.is_error || resultMeta?.is_error || isPersistFailed);
   const status =
-    resultStatus === "denied"
+    resultStatus === "denied" || itemStatus === "denied"
       ? "denied"
       : resultStatus === "cancelled" || itemStatus === "cancelled"
         ? "cancelled"

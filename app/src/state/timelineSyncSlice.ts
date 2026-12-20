@@ -32,6 +32,9 @@ import {
   type TimelineEntry,
 } from "./timeline";
 
+/** Chunk size for `session.get_item` reads; matches the server's inline item limit. */
+const GET_ITEM_CHUNK_BYTES = 64 * 1024;
+
 export function createTimelineSyncSlice(ctx: StoreContext) {
   const { rpc, signals, runtime, actions } = ctx;
   const {
@@ -744,11 +747,69 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     }
   }
 
+  function isBoundedCompletion(ev: AgentEventEnvelope): boolean {
+    const data = ev.data ?? {};
+    const item = data.item as { truncated?: unknown; message?: { truncated?: unknown } } | undefined;
+    return Boolean(data.item_omitted || data.truncated || item?.truncated || item?.message?.truncated);
+  }
+
+  /**
+   * Bounded `item/completed` events (`item_omitted` / `truncated`) carry a projection of an
+   * item larger than the wire budget. Fetch the canonical item via chunked `session.get_item`
+   * reads (oversized items always exceed its inline limit) and merge it into the timeline.
+   */
+  async function hydrateBoundedItem(sessionId: string, ev: AgentEventEnvelope): Promise<void> {
+    const data = ev.data ?? {};
+    const itemId = typeof data.item_id === "string" ? data.item_id : "";
+    if (!itemId) return;
+    const subGen = runtime.subscribeGeneration;
+    const transGen = runtime.sessionTransitionGen;
+    const isCurrent = () =>
+      subGen === runtime.subscribeGeneration &&
+      transGen === runtime.sessionTransitionGen &&
+      activeSession()?.session_id === sessionId;
+    let encoded = "";
+    let offset = 0;
+    let revision: string | undefined;
+    let item: SessionItem;
+    try {
+      while (true) {
+        const res = await rpc.call<{ chunk?: string; next_offset?: number; corpus_revision?: string }>(
+          "session.get_item",
+          { session_id: sessionId, item_id: itemId, offset, max_bytes: GET_ITEM_CHUNK_BYTES },
+        );
+        if (!isCurrent()) return;
+        if (revision !== undefined && res?.corpus_revision !== revision) return;
+        revision = res?.corpus_revision;
+        encoded += res?.chunk ?? "";
+        if (typeof res?.next_offset !== "number" || res.next_offset <= offset) break;
+        offset = res.next_offset;
+      }
+      item = JSON.parse(encoded) as SessionItem;
+    } catch {
+      return;
+    }
+    if (!item || typeof item !== "object" || (item.item_id && item.item_id !== itemId)) return;
+    const res = applyTimelineEventImmutable(timeline(), {
+      ...ev,
+      data: { ...data, item, item_omitted: false, truncated: false },
+    });
+    setTimeline(res.next);
+  }
+
   function applyLiveEvent(ev: AgentEventEnvelope): void {
     applySideEffects(ev);
     const res = applyTimelineEventImmutable(timeline(), ev);
     setTimeline(res.next);
     const sid = activeSession()?.session_id;
+    if (
+      sid &&
+      ev.type === "item/completed" &&
+      isBoundedCompletion(ev) &&
+      serverMethods().includes("session.get_item")
+    ) {
+      void hydrateBoundedItem(sid, ev);
+    }
     if (sid && (ev.type === "item/started" || ev.type === "item/completed")) {
       actions.extractPreviewFromTimeline(sid, res.next);
     }
