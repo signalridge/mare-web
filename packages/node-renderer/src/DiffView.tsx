@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { applyPatch, createTwoFilesPatch, parsePatch, reversePatch } from "diff";
-import { BidiText, SplitHighlightPath } from "./BidiText";
+import { BidiText, SplitHighlightPath, useSearchHighlight } from "./BidiText";
 import { stripBidiControls } from "./core/bidi";
 
 /** Apply a unified diff patch to `text`, returning the patched string or `null` if it fails to apply. */
@@ -38,6 +38,11 @@ export interface DiffViewProps {
   path?: string;
   hideHeader?: boolean;
   onFullDiffViewed?: () => void;
+  /**
+   * Identifies the review request. A new key resets the review state even when the diff text is
+   * identical (cached diff lines keep the same reference, so `lines` alone would not change).
+   */
+  reviewKey?: string | number;
 }
 
 interface DiffLine {
@@ -153,7 +158,21 @@ export function countDiffLines(diff: {
 export function DiffView(props: DiffViewProps) {
   const lines = createMemo<readonly DiffLine[]>(() => extractDiffLines(props));
   const [showAll, setShowAll] = createSignal(false);
-  const truncated = () => !showAll() && lines().length > DIFF_PREVIEW_LINES;
+  const searchQuery = useSearchHighlight();
+  // Expand when the active transcript search matches a row past the preview, so the match the
+  // search counter reports can be displayed and highlighted. Review-gated diffs never auto-expand.
+  const hiddenRowMatchesSearch = createMemo(() => {
+    if (props.onFullDiffViewed) return false;
+    const all = lines();
+    if (all.length <= DIFF_PREVIEW_LINES) return false;
+    const q = searchQuery().trim().toLowerCase();
+    if (!q) return false;
+    for (let i = DIFF_PREVIEW_LINES; i < all.length; i++) {
+      if (all[i]!.text.toLowerCase().includes(q)) return true;
+    }
+    return false;
+  });
+  const truncated = () => !showAll() && !hiddenRowMatchesSearch() && lines().length > DIFF_PREVIEW_LINES;
   const visibleLines = createMemo(() => (truncated() ? lines().slice(0, DIFF_PREVIEW_LINES) : lines()));
 
   const stats = createMemo(() => {
@@ -200,6 +219,7 @@ export function DiffView(props: DiffViewProps) {
 
   createEffect(() => {
     void lines();
+    void props.reviewKey;
     setReviewed(false);
     setShowAll(false);
     const raf = requestAnimationFrame(() => checkScrollCompletion());

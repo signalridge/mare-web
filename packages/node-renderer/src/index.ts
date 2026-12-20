@@ -10,6 +10,7 @@ export {
   type SplitSearchHighlightSegment,
 } from "./BidiText";
 export {
+  DIFF_PREVIEW_LINES,
   DiffView,
   applyUnifiedPatch,
   countDiffLines,

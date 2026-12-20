@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { render } from "solid-js/web";
+import { SearchHighlightProvider } from "../src/BidiText";
 import {
   MAX_HIGHLIGHT_CODE_CHARS,
   MAX_HIGHLIGHT_CODE_LINES,
@@ -145,5 +146,29 @@ describe("DiffView large diffs (#153)", () => {
     expect(root.querySelectorAll(".diff-line")).toHaveLength(
       DIFF_PREVIEW_LINES,
     );
+  });
+});
+
+describe("DiffView search expansion vs review gate (#153 review)", () => {
+  test("a search match past the preview never expands or reviews a review-gated diff", async () => {
+    let viewed = 0;
+    const unified = bigDiff(DIFF_PREVIEW_LINES + 50);
+    const root = mount(() => (
+      <SearchHighlightProvider query={`line ${DIFF_PREVIEW_LINES + 20}`}>
+        <DiffView unified={unified} path="big.ts" onFullDiffViewed={() => (viewed += 1)} />
+        <div class="ungated">
+          <DiffView unified={unified} path="big.ts" />
+        </div>
+      </SearchHighlightProvider>
+    ));
+    const gatedLines = root.querySelector(".diff-lines") as HTMLElement;
+    fitInViewport(gatedLines);
+    await nextFrame();
+    gatedLines.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(gatedLines.querySelectorAll(".diff-line")).toHaveLength(DIFF_PREVIEW_LINES);
+    expect(viewed).toBe(0);
+    // the same diff without a review gate expands to show the match
+    expect(root.querySelectorAll(".ungated .diff-line").length).toBe(DIFF_PREVIEW_LINES + 51);
   });
 });

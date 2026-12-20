@@ -342,6 +342,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             unified={p().diff!}
             path={diffPath()}
             onFullDiffViewed={() => setDiffReviewed(true)}
+            reviewKey={props.approval.rpcId}
           />
           <Show when={approvalBlocked()}>
             <div id={blockNoticeId} style={{ "font-size": "13px", color: "var(--warning)" }}>
