@@ -678,7 +678,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (ev.isComposing || ev.keyCode === 229) return;
+    if (isComposingKeyEvent(ev)) return;
 
     const cmds = matchingCommands();
     if (cmds.length > 0 && !text().includes(" ")) {

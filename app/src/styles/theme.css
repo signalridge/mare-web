@@ -183,7 +183,6 @@
   --radius-lg: 14px;
   --ease-studio: cubic-bezier(0.2, 0, 0, 1);
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
-  --ease-out-expo: cubic-bezier(0.2, 0, 0, 1);
 }
 
 @layer base {
@@ -858,12 +857,6 @@
   font-size: var(--text-sm);
 }
 
-.btn-active {
-  background: var(--bg-active);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
 .btn-icon-sm {
   min-width: 26px;
   min-height: 26px;
@@ -1345,14 +1338,6 @@
 .tool-disclosure[data-expanded] {
   border-color: var(--border);
   background: var(--bg-surface);
-}
-
-.collapsible-card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  overflow: hidden;
-  transition: border-color 130ms var(--ease-studio);
 }
 
 .collapsible-trigger {
@@ -2193,7 +2178,6 @@
   flex-wrap: wrap;
 }
 
-.status-meta,
 .status-telemetry-item {
   display: inline-flex;
   align-items: center;
@@ -3120,10 +3104,6 @@
 .rich-tool-panel .code-block pre {
   max-height: 360px;
   overflow-y: auto;
-}
-
-.file-card .diff-header {
-  display: none;
 }
 
 .file-card-bar {

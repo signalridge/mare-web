@@ -368,8 +368,6 @@ export interface StoreSignals {
   setFlags: Setter<Record<string, boolean>>;
   keymapRevision: Accessor<number>;
   setKeymapRevision: Setter<number>;
-  lastKeymapChange: Accessor<Record<string, unknown> | null>;
-  setLastKeymapChange: Setter<Record<string, unknown> | null>;
   uiResponder: Accessor<boolean>;
   setUiResponder: Setter<boolean>;
   viewport: Accessor<UiViewport>;

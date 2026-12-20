@@ -801,7 +801,6 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
     rpc.onNotification<UiStatusParams>("ui.status", upsertStatusSegment);
     rpc.onNotification<UiOverlayParams>("ui.overlay", applyOverlayState);
     rpc.onNotification<UiResponderChangedParams>("ui.responder_changed", handleResponderChanged);
-    rpc.onNotification<UiResponderChangedParams>("ui/responder-changed", handleResponderChanged);
     rpc.onNotification<UiEditorStateParams>("ui.editor_state", (params) => {
       if (!params || !isActiveSessionTarget(params.session_id)) return;
       applyEditorStateNotification(params);
@@ -853,10 +852,6 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
     });
     rpc.onNotification<MarkdownPresentationSnapshot>(
       "ui.markdown_changed",
-      handleMarkdownChangedNotification,
-    );
-    rpc.onNotification<MarkdownPresentationSnapshot>(
-      "ui/markdown-changed",
       handleMarkdownChangedNotification,
     );
     rpc.onNotification<UiComponentUpdateParams>("ui.component.update", handleComponentUpdate);

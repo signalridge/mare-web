@@ -1,11 +1,10 @@
 import { Collapsible } from "@kobalte/core/collapsible";
 import type { JSX } from "solid-js";
-import { cn, runViewTransition } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 
 export interface AppCollapsibleProps {
   open: boolean;
   onOpenChange: (next: boolean) => void;
-  useViewTransition?: boolean;
   variant?: "card" | "inline" | "tool";
   class?: string;
   dataComponent?: string;
@@ -19,18 +18,10 @@ const VARIANT_CLASSES = {
 } as const;
 
 export function AppCollapsible(props: AppCollapsibleProps) {
-  const handleChange = (next: boolean) => {
-    if (props.useViewTransition) {
-      runViewTransition(() => props.onOpenChange(next));
-      return;
-    }
-    props.onOpenChange(next);
-  };
-
   return (
     <Collapsible
       open={props.open}
-      onOpenChange={handleChange}
+      onOpenChange={(next) => props.onOpenChange(next)}
       class={cn(VARIANT_CLASSES[props.variant ?? "card"], props.class)}
       data-component={props.dataComponent}
     >

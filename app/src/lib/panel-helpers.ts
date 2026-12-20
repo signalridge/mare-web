@@ -189,10 +189,6 @@ export function formatUnavailableReason(
   }
 }
 
-export function panelKeyString(key: { plugin: string; panel_id: string }): string {
-  return `${key.plugin}\u0000${key.panel_id}`;
-}
-
 const utf8Encoder = new TextEncoder();
 
 export function compareUtf8Strings(a: string, b: string): number {

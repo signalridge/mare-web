@@ -26,7 +26,7 @@ import { McpView, PluginsView, SettingsView } from "./components/ManagementViews
 import { MareLogoMark } from "./components/MareLogoMark";
 import { PanelHost } from "./components/PanelHost";
 import { PanelIcon, PanelMetadataBadges } from "./components/PanelProvenance";
-import { resolvePanelProvenance } from "./components/panel-helpers";
+import { resolvePanelProvenance } from "./lib/panel-helpers";
 import { Sidebar, type StudioView } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
@@ -55,10 +55,11 @@ import {
   isComposingKeyEvent,
   isUsableFocusElement,
   isWebAvailableCommand,
+  workspaceBasename,
 } from "./lib/utils";
 import { CommandPalette, type PaletteItem } from "./surfaces/CommandPalette";
 import { OverlaySurface } from "./surfaces/OverlaySurface";
-import { measureViewport } from "./surfaces/viewport";
+import { measureViewport } from "./lib/viewport";
 import { WidgetArea } from "./surfaces/WidgetArea";
 
 const SHELL_THEME_STORAGE_KEY = "mare:shell-theme";
@@ -154,11 +155,6 @@ function readStoredShellTheme(): "studio" | "tui" {
   return "studio";
 }
 
-function workspaceBasename(cwd: string): string {
-  const clean = stripBidiControls(cwd);
-  const parts = clean.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] || clean;
-}
 
 export interface AppProps {
   store?: MareStore;
@@ -1019,7 +1015,7 @@ export function App(props: AppProps) {
       }
     };
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || isComposingKeyEvent(e)) return;
       const target = e.target instanceof Element ? e.target : null;
       const inTextInput = Boolean(
         target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'),

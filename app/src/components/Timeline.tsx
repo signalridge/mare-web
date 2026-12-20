@@ -28,7 +28,7 @@ import {
 } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
-import { focusElementSafely, formatErrorText, isComposingKeyEvent } from "../lib/utils";
+import { focusElementSafely, formatErrorText, isComposingKeyEvent, workspaceBasename } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
 import {
   canForkTimelineEntry,
@@ -57,12 +57,6 @@ import {
   AppDialogTitle,
 } from "./ui/dialog";
 
-function workspaceBasename(cwd?: string): string | undefined {
-  if (!cwd) return undefined;
-  const clean = stripBidiControls(cwd);
-  const parts = clean.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] || clean;
-}
 
 function splitFileLabel(path: string): { basename: string; ext?: string } {
   const clean = stripBidiControls(path);
@@ -1197,7 +1191,7 @@ export function Timeline(props: {
     activeCancelSearchScroll?.();
   };
 
-  const workspaceLabel = createMemo(() => workspaceBasename(props.workspaceCwd));
+  const workspaceLabel = createMemo(() => (props.workspaceCwd ? workspaceBasename(props.workspaceCwd) : undefined));
   const firstCompletedIdx = createMemo(() => firstCompletedTurnIndex(props.entries));
   const activeSearchQuery = createMemo(() => (props.searchOpen ? searchQuery().trim() : ""));
 

@@ -130,7 +130,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const [editorConfig, setEditorConfig] = createSignal<UiEditorConfigParams | null>(null);
   const [flags, setFlags] = createSignal<Record<string, boolean>>({});
   const [keymapRevision, setKeymapRevision] = createSignal(0);
-  const [lastKeymapChange, setLastKeymapChange] = createSignal<Record<string, unknown> | null>(null);
   const [uiResponder, setUiResponder] = createSignal(false);
   const [viewport, setViewport] = createSignal<UiViewport>(measureViewport(null));
   const [markdownPresenters, setMarkdownPresenters] = createSignal<MarkdownPresenterInfo[]>([]);
@@ -275,8 +274,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     setFlags,
     keymapRevision,
     setKeymapRevision,
-    lastKeymapChange,
-    setLastKeymapChange,
     uiResponder,
     setUiResponder,
     viewport,
@@ -482,7 +479,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       setArchivedSessions([]);
       setArchivedSessionsCursor(null);
       setSubagents([]);
-      setSessionLoading(false);
       actions.clearUiSurfaces(false);
       actions.clearPendingInteractiveCallbacks(false);
       clientOptions.onDisconnected?.(reason);
@@ -571,7 +567,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     editorConfig,
     flags,
     keymapRevision,
-    lastKeymapChange,
     hasMoreSessions,
     loadingMoreSessions,
     hasMoreArchivedSessions,
@@ -731,7 +726,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     describeConfig: managementSlice.describeConfig,
     getOptions: managementSlice.getOptions,
     setOptions: managementSlice.setOptions,
-    getSubagent: managementSlice.getSubagent,
     fetchSubagentDetail: managementSlice.fetchSubagentDetail,
     steerSubagent: managementSlice.steerSubagent,
     cancelSubagent: managementSlice.cancelSubagent,

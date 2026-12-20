@@ -50,7 +50,6 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     setQueue,
     setPermission,
     setKeymapRevision,
-    setLastKeymapChange,
     serverMethods,
     panelsSupported,
   } = signals;
@@ -196,7 +195,6 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     }
     if (retained.events?.["ui/keymap-changed"]) {
       setKeymapRevision((n) => n + 1);
-      setLastKeymapChange(retained.events["ui/keymap-changed"] as Record<string, unknown>);
     }
 
     try {
@@ -687,7 +685,6 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       actions.handleWebCatalogChanged("assets", data as unknown as WebCatalogChangedEvent);
     } else if (ev.type === "ui/keymap-changed") {
       setKeymapRevision((n) => n + 1);
-      setLastKeymapChange(data);
     } else if (ev.type === "session/changed") {
       const changedSid =
         typeof data.session_id === "string"
