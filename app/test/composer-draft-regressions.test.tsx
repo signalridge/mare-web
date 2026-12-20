@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { render } from "solid-js/web";
 import { Composer } from "../src/components/Composer";
 import { loadPersistedComposerDraft, savePersistedComposerDraft } from "../src/state/composerDrafts";
-import type { ComposerAttachment } from "../src/state/store";
+import { createMareStore, type ComposerAttachment } from "../src/state/store";
 
 let cleanupFns: Array<() => void> = [];
 
@@ -79,7 +79,8 @@ describe("persisted composer drafts under quota (#154)", () => {
       expect(b?.text).toBe("draft B");
       expect(b?.attachments).toEqual([]);
       const raw = JSON.parse(window.localStorage.getItem(DRAFTS_KEY)!);
-      expect(raw.B.droppedLargeAttachments).toEqual(shots.map((s) => s.name));
+      expect(raw.B.droppedQuotaAttachments).toEqual(shots.map((s) => s.name));
+      expect(raw.B.droppedLargeAttachments).toBeUndefined();
     });
   });
 
@@ -142,5 +143,35 @@ describe("Composer failed send rollback (#154)", () => {
 
     expect(ta.value).toBe("first prompt\n\nnew words");
     expect(root.textContent).toContain("notes.txt");
+  });
+});
+
+describe("draft restore toast after quota eviction (#154 review)", () => {
+  test("quota-evicted attachments are not blamed on the 512 KB per-file limit", () => {
+    withQuotaStorage(200_000, () => {
+      const socketFactory = () => ({
+        readyState: 0,
+        send() {},
+        close() {},
+        addEventListener() {},
+        removeEventListener() {},
+      });
+      const store = createMareStore({ url: "ws://localhost/rpc", socketFactory, persistTabSession: true });
+      const shots = Array.from({ length: 3 }, (_, i) => imageAtt(`shot-${i}.png`, 75_000));
+      store.saveComposerDraft("s-quota", { text: "keep me", attachments: shots, history: [] });
+
+      // Fresh store sharing storage, as after a reload.
+      const reloaded = createMareStore({ url: "ws://localhost/rpc", socketFactory, persistTabSession: true });
+      expect(reloaded.getComposerDraft("s-quota")?.text).toBe("keep me");
+      const warnings = reloaded.toasts().filter((t) => t.level === "warning").map((t) => t.text);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("shot-0.png");
+      expect(warnings[0]).toContain("browser draft storage");
+      expect(warnings[0]).not.toContain("512 KB");
+      // consumed once
+      expect(reloaded.getComposerDraft("s-quota")?.text).toBe("keep me");
+      store.stop();
+      reloaded.stop();
+    });
   });
 });

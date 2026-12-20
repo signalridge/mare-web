@@ -18,6 +18,8 @@ const MAX_HISTORY_ENTRIES = 50;
 interface StoredDraftEntry extends SessionComposerDraft {
   updatedAt: number;
   droppedLargeAttachments?: string[];
+  /** Attachments dropped because browser storage quota could not hold them (not the per-file cap). */
+  droppedQuotaAttachments?: string[];
 }
 
 interface StoredPreviewEntry {
@@ -91,14 +93,14 @@ function writeBoundedRecord<T extends { updatedAt: number }>(
   if (smaller) tryWriteNewestFirst(storage, key, [[newestKey, smaller], ...trimmed.slice(1)]);
 }
 
-/** Drop attachment payloads from an oversized draft, remembering their names for the user. */
+/** Drop attachment payloads from a draft that exceeds storage quota, remembering their names for the user. */
 function dropDraftAttachments(entry: StoredDraftEntry): StoredDraftEntry | null {
   if (entry.attachments.length === 0) return null;
   const names = entry.attachments.map((att) => att.name).filter((n): n is string => typeof n === "string" && n.length > 0);
   return {
     ...entry,
     attachments: [],
-    droppedLargeAttachments: [...(entry.droppedLargeAttachments ?? []), ...names],
+    droppedQuotaAttachments: [...(entry.droppedQuotaAttachments ?? []), ...names],
   };
 }
 
@@ -166,15 +168,30 @@ export function loadPersistedComposerDraft(sessionId: string): SessionComposerDr
   return isDraftEmpty(norm) ? null : norm;
 }
 
+export interface DroppedDraftAttachments {
+  /** Over the 512 KB per-attachment draft cap. */
+  tooLarge: string[];
+  /** Evicted because browser draft storage was full. */
+  quota: string[];
+}
+
+const nameList = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((n): n is string => typeof n === "string" && n.length > 0) : [];
+
 export function consumeDroppedLargeAttachmentNames(sessionId: string): string[] {
+  return consumeDroppedDraftAttachments(sessionId).tooLarge;
+}
+
+export function consumeDroppedDraftAttachments(sessionId: string): DroppedDraftAttachments {
   const map = readJsonRecord<StoredDraftEntry>(DRAFTS_STORAGE_KEY);
   const entry = map[sessionId];
-  if (!entry || !Array.isArray(entry.droppedLargeAttachments) || entry.droppedLargeAttachments.length === 0) {
-    return [];
+  const dropped = {
+    tooLarge: nameList(entry?.droppedLargeAttachments),
+    quota: nameList(entry?.droppedQuotaAttachments),
+  };
+  if (!entry || (dropped.tooLarge.length === 0 && dropped.quota.length === 0)) {
+    return { tooLarge: [], quota: [] };
   }
-  const names = entry.droppedLargeAttachments.filter(
-    (n): n is string => typeof n === "string" && n.length > 0,
-  );
   const norm = normalizeDraft(entry);
   if (isDraftEmpty(norm)) {
     delete map[sessionId];
@@ -187,7 +204,7 @@ export function consumeDroppedLargeAttachmentNames(sessionId: string): string[] 
     };
   }
   writeDraftRecord(map);
-  return names;
+  return dropped;
 }
 
 export function savePersistedComposerDraft(sessionId: string, draft: SessionComposerDraft): void {
