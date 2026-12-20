@@ -796,6 +796,21 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       return;
     }
     if (!isCurrent()) return;
+    if (res?.mode === "replay") {
+      // The server replays retained events from last_seq + 1 without a snapshot, so the
+      // retained local timeline and cursor are the baseline. Without them, re-baseline.
+      if (canResume && timeline().length > 0 && runtime.lastSeq !== null) {
+        if (typeof res.session_epoch === "string" && res.session_epoch) {
+          runtime.subscribedEpoch = res.session_epoch;
+        }
+        runtime.hydratingBaseline = false;
+        runtime.bufferedEvents = [];
+        setSyncState("live");
+      } else {
+        await subscribeToSession(sessionId, undefined, true, transGen);
+      }
+      return;
+    }
     if (res?.mode === "live") {
       if (typeof res.session_epoch === "string" && res.session_epoch) {
         runtime.subscribedEpoch = res.session_epoch;

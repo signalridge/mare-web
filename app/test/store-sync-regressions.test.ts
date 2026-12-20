@@ -1,0 +1,281 @@
+import { describe, expect, test } from "bun:test";
+import { createRoot } from "solid-js";
+import type { WebSocketLike } from "../src/rpc/client";
+import { createMareStore } from "../src/state/store";
+import {
+  addMockListener,
+  removeMockListener,
+  type MockListenerMap,
+} from "./mock-listeners";
+
+type RpcMsg = { id?: number; method?: string; params?: any };
+type Reply = {
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+};
+/** Return a reply, `undefined` to fall through to defaults, or `null` to leave the call pending. */
+type Handler = (msg: RpcMsg, ws: MockServerWs) => Reply | null | undefined;
+
+class MockServerWs implements WebSocketLike {
+  readyState = 1;
+  sent: RpcMsg[] = [];
+  private listeners: MockListenerMap = new Map();
+  constructor(private handler: Handler) {}
+  addEventListener(type: string, fn: (ev: any) => void) {
+    addMockListener(this.listeners, type, fn);
+  }
+  removeEventListener(type: string, fn: (ev: any) => void) {
+    removeMockListener(this.listeners, type, fn);
+  }
+  close() {
+    this.readyState = 3;
+  }
+  emitOpen() {
+    this.listeners.get("open")?.forEach((fn) => fn({}));
+  }
+  emit(msg: unknown) {
+    const data = JSON.stringify(msg);
+    this.listeners.get("message")?.forEach((fn) => fn({ data }));
+  }
+  notify(method: string, params: unknown) {
+    this.emit({ jsonrpc: "2.0", method, params });
+  }
+  reply(id: number | undefined, reply: Reply) {
+    this.emit({ jsonrpc: "2.0", id, ...reply });
+  }
+  send(raw: string) {
+    const msg = JSON.parse(raw) as RpcMsg;
+    this.sent.push(msg);
+    if (!msg.method || msg.id === undefined) return;
+    queueMicrotask(() => {
+      const custom = this.handler(msg, this);
+      if (custom === null) return;
+      this.reply(msg.id, custom ?? defaultReply(msg));
+    });
+  }
+}
+
+function defaultReply(msg: RpcMsg): Reply {
+  switch (msg.method) {
+    case "status.get":
+      return { result: { state: "idle", message: "", cwd: "/repo", seq: 1 } };
+    case "agent.get":
+      return { result: { busy: false, queued: 0 } };
+    case "usage.get":
+      return {
+        result: {
+          context_tokens: 0,
+          totals: { input: 0, output: 0, cost: 0 },
+          rate_limits: {},
+        },
+      };
+    case "ui.attach":
+      return {
+        result: {
+          session_id: msg.params?.session_id,
+          responder: true,
+          takeover: [],
+          snapshot: { widgets: [], statuses: [], overlays: [] },
+        },
+      };
+    default:
+      return { result: { data: [] } };
+  }
+}
+
+function initResult(methods: string[], session: Record<string, unknown>) {
+  return {
+    protocol_version: "3.1",
+    server: { name: "mare", version: "1.2.1" },
+    capabilities: {
+      methods,
+      callbacks: {
+        callbacks: true,
+        ui: true,
+        approvals: true,
+        elicitation: true,
+      },
+    },
+    session: {
+      cwd: "/repo",
+      loaded: true,
+      created_at_ms: 1,
+      updated_at_ms: 1,
+      ...session,
+    },
+  };
+}
+
+async function withStore(
+  handler: Handler,
+  body: (
+    store: ReturnType<typeof createMareStore>,
+    ws: MockServerWs,
+  ) => Promise<void>,
+): Promise<void> {
+  let ws!: MockServerWs;
+  await createRoot(async (cleanup) => {
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => (ws = new MockServerWs(handler)),
+    });
+    store.start();
+    await Bun.sleep(0);
+    ws.emitOpen();
+    try {
+      await body(store, ws);
+    } finally {
+      store.stop();
+      cleanup();
+    }
+  });
+}
+
+const printText = (store: ReturnType<typeof createMareStore>) =>
+  store
+    .timeline()
+    .filter((e) => e.kind === "print")
+    .map((e) => (e.kind === "print" ? e.text : ""));
+
+describe("events.subscribe replay mode (#150)", () => {
+  test("resuming from error with mode=replay applies replayed and subsequent live events", async () => {
+    let subscribeCount = 0;
+    const subscribeParams: any[] = [];
+    await withStore(
+      (msg) => {
+        if (msg.method === "initialize") {
+          return {
+            result: initResult([], {
+              session_id: "s1",
+              session_epoch: "ep1",
+              name: "One",
+            }),
+          };
+        }
+        if (msg.method === "session.list") {
+          return {
+            result: {
+              data: [{ session_id: "s1", cwd: "/repo", loaded: true }],
+              next_cursor: null,
+            },
+          };
+        }
+        if (msg.method === "session.list_items") {
+          return {
+            result: {
+              data: [
+                {
+                  type: "user_message",
+                  item_id: "u1",
+                  message: {
+                    role: "user",
+                    content: [{ type: "text", text: "hi" }],
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (msg.method === "session.load") {
+          return { error: { code: -32000, message: "no such session" } };
+        }
+        if (msg.method === "events.subscribe" && msg.params?.session_id) {
+          subscribeCount += 1;
+          subscribeParams.push(msg.params);
+          if (subscribeCount === 1)
+            return { result: { mode: "live", session_epoch: "ep1", seq: 41 } };
+          if (subscribeCount === 2)
+            return { error: { code: -32000, message: "transient" } };
+          return { result: { mode: "replay", session_epoch: "ep1", seq: 42 } };
+        }
+        return undefined;
+      },
+      async (store, ws) => {
+        await Bun.sleep(30);
+        expect(store.syncState()).toBe("live");
+        ws.notify("event", {
+          type: "ui/print",
+          session_id: "s1",
+          session_epoch: "ep1",
+          seq: 41,
+          data: { text: "p41" },
+        });
+        await Bun.sleep(5);
+        expect(printText(store)).toEqual(["p41"]);
+
+        // Recovery resubscribe fails: the slice parks in "error" with the retained cursor (41).
+        ws.notify("dropped", {
+          session_id: "s1",
+          session_epoch: "ep1",
+          count: 1,
+        });
+        await Bun.sleep(10);
+        expect(store.syncState()).toBe("error");
+
+        // A failed transition recovers the previous session through a resumptive subscribe.
+        await store.switchSession("s-missing");
+        await Bun.sleep(10);
+        expect(subscribeParams[2]).toMatchObject({
+          session_id: "s1",
+          session_epoch: "ep1",
+          last_seq: 41,
+        });
+
+        ws.notify("event", {
+          type: "ui/print",
+          session_id: "s1",
+          session_epoch: "ep1",
+          seq: 42,
+          data: { text: "p42" },
+        });
+        ws.notify("event", {
+          type: "ui/print",
+          session_id: "s1",
+          session_epoch: "ep1",
+          seq: 43,
+          data: { text: "p43" },
+        });
+        await Bun.sleep(5);
+        expect(store.syncState()).toBe("live");
+        expect(printText(store)).toEqual(["p41", "p42", "p43"]);
+        expect(subscribeCount).toBe(3);
+      },
+    );
+  });
+
+  test("mode=replay without a retained timeline falls back to a full baseline subscribe", async () => {
+    const subscribeParams: any[] = [];
+    await withStore(
+      (msg) => {
+        if (msg.method === "initialize") {
+          return { result: initResult([], { session_id: "s1", session_epoch: "ep1" }) };
+        }
+        if (msg.method === "session.load") return { error: { code: -32000, message: "nope" } };
+        if (msg.method === "events.subscribe" && msg.params?.session_id) {
+          subscribeParams.push(msg.params);
+          const n = subscribeParams.length;
+          if (n === 2) return { error: { code: -32000, message: "transient" } };
+          if (n === 3) return { result: { mode: "replay", session_epoch: "ep1", seq: 6 } };
+          return { result: { mode: "live", session_epoch: "ep1", seq: n === 1 ? 1 : 6 } };
+        }
+        return undefined;
+      },
+      async (store, ws) => {
+        await Bun.sleep(30);
+        expect(store.timeline()).toEqual([]);
+        ws.notify("event", { type: "status/changed", session_id: "s1", session_epoch: "ep1", seq: 5, data: { state: "idle" } });
+        await Bun.sleep(5);
+        ws.notify("dropped", { session_id: "s1", session_epoch: "ep1" });
+        await Bun.sleep(10);
+        expect(store.syncState()).toBe("error");
+        await store.switchSession("s-missing");
+        await Bun.sleep(20);
+        expect(subscribeParams[2]).toMatchObject({ session_id: "s1", session_epoch: "ep1", last_seq: 5 });
+        // replay arrived with an empty local timeline -> re-baseline with last_seq 0
+        expect(subscribeParams).toHaveLength(4);
+        expect(subscribeParams[3]).toMatchObject({ session_id: "s1", last_seq: 0 });
+        expect(store.syncState()).toBe("live");
+      },
+    );
+  });
+});
