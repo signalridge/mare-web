@@ -17,7 +17,7 @@ import {
 import { Show } from "solid-js";
 import { shortDigest, type ProvenanceDisplay } from "@mare-web/panel-sdk";
 import type { PanelView } from "../rpc/types";
-import { isSupportedPanelSlot, resolveMountGeneration } from "./panel-helpers";
+import { isSupportedPanelSlot, resolveMountGeneration } from "../lib/panel-helpers";
 
 export function PanelIcon(props: { icon?: string; size?: number }) {
   const size = () => props.size ?? 14;

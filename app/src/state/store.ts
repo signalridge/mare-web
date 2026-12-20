@@ -130,7 +130,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const [editorConfig, setEditorConfig] = createSignal<UiEditorConfigParams | null>(null);
   const [flags, setFlags] = createSignal<Record<string, boolean>>({});
   const [keymapRevision, setKeymapRevision] = createSignal(0);
-  const [lastKeymapChange, setLastKeymapChange] = createSignal<Record<string, unknown> | null>(null);
   const [uiResponder, setUiResponder] = createSignal(false);
   const [viewport, setViewport] = createSignal<UiViewport>(measureViewport(null));
   const [markdownPresenters, setMarkdownPresenters] = createSignal<MarkdownPresenterInfo[]>([]);
@@ -275,8 +274,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     setFlags,
     keymapRevision,
     setKeymapRevision,
-    lastKeymapChange,
-    setLastKeymapChange,
     uiResponder,
     setUiResponder,
     viewport,
@@ -341,6 +338,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     bufferedEvents: [],
     recoveryRetryCount: 0,
     recoveryRetrySid: null,
+    baselineInvalidated: false,
     sessionTransitionGen: 0,
     subscribeGeneration: 0,
     attachGeneration: 0,
@@ -354,7 +352,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     panelsFetchGenHost: 0,
     panelsFetchGenSession: 0,
     assetsFetchGen: 0,
-    servicesFetchGen: 0,
     serviceCatalogs: new Map(),
     inflightServicesByTarget: new Map(),
     lastPanelsChangeRevision: -1,
@@ -420,7 +417,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       setServerMethods(methods);
       setPanelsSupported(methods.includes("webserver.list_panels"));
       setPanelsError(null);
-      runtime.servicesFetchGen += 1;
       runtime.inflightServicesByTarget.clear();
       runtime.serviceCatalogs.clear();
       runtime.inflightModelUsage.clear();
@@ -452,12 +448,12 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.bufferedEvents = [];
       runtime.recoveryRetryCount = 0;
       runtime.recoveryRetrySid = null;
+      runtime.baselineInvalidated = false;
       runtime.lastSeq = null;
       runtime.subscribedEpoch = null;
       runtime.panelsFetchGenHost += 1;
       runtime.panelsFetchGenSession += 1;
       runtime.assetsFetchGen += 1;
-      runtime.servicesFetchGen += 1;
       runtime.inflightServicesByTarget.clear();
       runtime.serviceCatalogs.clear();
       runtime.inflightModelUsage.clear();
@@ -485,7 +481,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       setArchivedSessions([]);
       setArchivedSessionsCursor(null);
       setSubagents([]);
-      setSessionLoading(false);
       actions.clearUiSurfaces(false);
       actions.clearPendingInteractiveCallbacks(false);
       clientOptions.onDisconnected?.(reason);
@@ -574,7 +569,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     editorConfig,
     flags,
     keymapRevision,
-    lastKeymapChange,
     hasMoreSessions,
     loadingMoreSessions,
     hasMoreArchivedSessions,
@@ -623,6 +617,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.hydratingSnapshot = false;
       runtime.recoveryRetryCount = 0;
       runtime.recoveryRetrySid = null;
+      runtime.baselineInvalidated = false;
       runtime.stopGen += 1;
       runtime.failedPromptRetry = null;
       runtime.pendingCreateRetry = null;
@@ -634,7 +629,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.panelsFetchGenHost += 1;
       runtime.panelsFetchGenSession += 1;
       runtime.assetsFetchGen += 1;
-      runtime.servicesFetchGen += 1;
       runtime.agentTurnSeq += 1;
       runtime.effortChangeSeq += 1;
       runtime.inflightServicesByTarget.clear();
@@ -735,7 +729,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     describeConfig: managementSlice.describeConfig,
     getOptions: managementSlice.getOptions,
     setOptions: managementSlice.setOptions,
-    getSubagent: managementSlice.getSubagent,
     fetchSubagentDetail: managementSlice.fetchSubagentDetail,
     steerSubagent: managementSlice.steerSubagent,
     cancelSubagent: managementSlice.cancelSubagent,

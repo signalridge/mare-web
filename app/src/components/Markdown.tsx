@@ -11,6 +11,15 @@ import { MermaidDiagram } from "./MermaidDiagram";
 
 export { CodeBlock, isSafeHref };
 
+/** Render Mermaid fences as diagrams; other languages fall through to the default code block. */
+export function renderMermaidCodeBlock(code: string, lang: string | undefined, defer: boolean): JSX.Element | undefined {
+  const lower = (lang ?? "").trim().toLowerCase();
+  if (lower === "mermaid" || lower === "mmd") {
+    return <MermaidDiagram source={code} streaming={defer} />;
+  }
+  return undefined;
+}
+
 export function Markdown(props: {
   text: string;
   streaming?: boolean;
@@ -19,15 +28,6 @@ export function Markdown(props: {
   renderNode?: (node: WireNode) => JSX.Element;
 }) {
   return (
-    <BaseMarkdown
-      {...props}
-      renderCodeBlock={(code, lang, defer) => {
-        const lower = (lang ?? "").trim().toLowerCase();
-        if (lower === "mermaid" || lower === "mmd") {
-          return <MermaidDiagram source={code} streaming={defer} />;
-        }
-        return undefined;
-      }}
-    />
+    <BaseMarkdown {...props} renderCodeBlock={renderMermaidCodeBlock} />
   );
 }

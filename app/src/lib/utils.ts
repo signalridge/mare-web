@@ -14,30 +14,6 @@ export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
 
-/** Returns true when motion should be reduced by OS setting or mare's `reduce_motion` option. */
-export function prefersReducedMotion(): boolean {
-  if (typeof document !== "undefined" && document.documentElement.dataset.reduceMotion === "true") {
-    return true;
-  }
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
-  return false;
-}
-
-/** Run a DOM state transition inside `document.startViewTransition` when permitted. */
-export function runViewTransition(update: () => void): void {
-  if (
-    typeof document !== "undefined" &&
-    typeof document.startViewTransition === "function" &&
-    !prefersReducedMotion()
-  ) {
-    document.startViewTransition(update);
-    return;
-  }
-  update();
-}
-
 export function formatCompactNum(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
@@ -56,13 +32,16 @@ export function formatWindowLabel(minutes: number): string {
   return short ? `${short} window` : "";
 }
 
-export function isApplePlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const plat =
-    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
-    navigator.platform ??
-    "";
-  return /mac|iphone|ipad|ipod/i.test(plat);
+/** Narrow an unknown value to a plain (non-array) object record. */
+export function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+/** Last path segment of a workspace cwd, with bidi controls stripped. */
+export function workspaceBasename(cwd: string): string {
+  const clean = stripBidiControls(cwd);
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
 }
 
 export function splitMultiFileDiff(

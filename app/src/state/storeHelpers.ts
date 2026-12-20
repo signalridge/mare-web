@@ -552,10 +552,13 @@ export function isSessionAlreadyLoadingError(err: unknown): boolean {
   return /session is already loading/i.test(msg);
 }
 
+/** localStorage key for the user's "dark" | "light" appearance override. */
+export const APPEARANCE_STORAGE_KEY = "mare:appearance-override";
+
 export function resolvePersistedAppearanceOverride(snap: ThemeSnapshot): "dark" | "light" | undefined {
   if (typeof localStorage === "undefined") return undefined;
   try {
-    const saved = localStorage.getItem("mare:shell-theme");
+    const saved = localStorage.getItem(APPEARANCE_STORAGE_KEY);
     if ((saved === "dark" || saved === "light") && saved !== snap.appearance) {
       return saved;
     }

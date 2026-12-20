@@ -10,7 +10,7 @@ import type {
   UiAttachResult,
 } from "../rpc/types";
 import {
-  consumeDroppedLargeAttachmentNames,
+  consumeDroppedDraftAttachments,
   formatSessionPreviewText,
   loadPersistedComposerDraft,
   removePersistedComposerDraft,
@@ -106,13 +106,20 @@ export function createSessionsSlice(ctx: StoreContext) {
     if (mem) return mem;
     if (!persistTabSession) return null;
     const loaded = loadPersistedComposerDraft(sid);
-    const droppedNames = consumeDroppedLargeAttachmentNames(sid);
-    if (droppedNames.length > 0) {
-      const preview =
-        droppedNames.slice(0, 3).join(", ") +
-        (droppedNames.length > 3 ? ` (+${droppedNames.length - 3})` : "");
+    const dropped = consumeDroppedDraftAttachments(sid);
+    const describe = (names: string[]) =>
+      `Unsent attachment${names.length > 1 ? "s" : ""} (${names.slice(0, 3).join(", ")}${
+        names.length > 3 ? ` (+${names.length - 3})` : ""
+      })`;
+    if (dropped.tooLarge.length > 0) {
       actions.pushToast(
-        `Unsent attachment${droppedNames.length > 1 ? "s" : ""} (${preview}) exceeded the 512 KB draft limit and must be re-attached.`,
+        `${describe(dropped.tooLarge)} exceeded the 512 KB draft limit and must be re-attached.`,
+        "warning",
+      );
+    }
+    if (dropped.quota.length > 0) {
+      actions.pushToast(
+        `${describe(dropped.quota)} could not be saved in browser draft storage and must be re-attached.`,
         "warning",
       );
     }

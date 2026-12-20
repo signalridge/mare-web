@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup,
 import { BidiLabel, NodeView, type WireNode } from "@mare-web/node-renderer";
 import { Button } from "../components/ui/button";
 import type { KeymapActionInfo, KeymapSnapshot, UiOverlayParams } from "../rpc/types";
+import { overlayMatchesTarget } from "../state/storeHelpers";
 import { keyboardEventToMareKey } from "./keymap";
 
 export interface OverlayCloseTarget {
@@ -193,22 +194,7 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
       title: ov.title,
       opening_id: ov.opening_id,
     };
-    const nonEmpty = (v: unknown): string | null =>
-      typeof v === "string" && v.trim() ? v.trim() : null;
-    const stillMatchesCurrent = () => {
-      const cur = active();
-      if (!cur) return false;
-      const targetSid = nonEmpty(target.session_id);
-      const curSid = nonEmpty(cur.session_id ?? props.activeSessionId);
-      if (targetSid && curSid && targetSid !== curSid) return false;
-      const targetOpeningId = nonEmpty(target.opening_id);
-      const curOpeningId = nonEmpty(cur.opening_id);
-      if (targetOpeningId && curOpeningId && targetOpeningId !== curOpeningId) return false;
-      const targetTitle = nonEmpty(target.title);
-      const curTitle = nonEmpty(cur.title);
-      if (targetTitle && curTitle && targetTitle !== curTitle) return false;
-      return true;
-    };
+    const stillMatchesCurrent = () => overlayMatchesTarget(active(), target, props.activeSessionId);
     if (ov.context && props.onCallKeymap && props.uiResponder !== false) {
       void props.onCallKeymap({
         context: ov.context,

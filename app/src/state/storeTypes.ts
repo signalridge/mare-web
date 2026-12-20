@@ -224,6 +224,8 @@ export interface StoreRuntime {
   bufferedEvents: AgentEventEnvelope[];
   recoveryRetryCount: number;
   recoveryRetrySid: string | null;
+  /** The retained timeline no longer matches the server branch (navigation / offset gap) until rebuilt. */
+  baselineInvalidated: boolean;
   sessionTransitionGen: number;
   subscribeGeneration: number;
   attachGeneration: number;
@@ -237,7 +239,6 @@ export interface StoreRuntime {
   panelsFetchGenHost: number;
   panelsFetchGenSession: number;
   assetsFetchGen: number;
-  servicesFetchGen: number;
   serviceCatalogs: Map<string, Map<string, ServiceDescriptorMeta>>;
   inflightServicesByTarget: Map<string, { promise: Promise<void>; token: object; queued: boolean }>;
   lastPanelsChangeRevision: number;
@@ -369,8 +370,6 @@ export interface StoreSignals {
   setFlags: Setter<Record<string, boolean>>;
   keymapRevision: Accessor<number>;
   setKeymapRevision: Setter<number>;
-  lastKeymapChange: Accessor<Record<string, unknown> | null>;
-  setLastKeymapChange: Setter<Record<string, unknown> | null>;
   uiResponder: Accessor<boolean>;
   setUiResponder: Setter<boolean>;
   viewport: Accessor<UiViewport>;

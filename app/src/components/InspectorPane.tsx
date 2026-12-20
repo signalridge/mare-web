@@ -28,6 +28,7 @@ import {
   type PanelCallContext,
 } from "@mare-web/panel-sdk";
 import {
+  asRecord,
   formatCompactNum,
   formatErrorText,
   formatWindowLabel,
@@ -49,7 +50,7 @@ import type {
   WebAssetInfo,
 } from "../rpc/types";
 import type { ModelTargetScope, PermissionState } from "../state/store";
-import type { TimelineEntry } from "../state/timeline";
+import type { TimelineEntry, ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
 import { PanelHost } from "./PanelHost";
 import { PanelIcon, PanelMetadataBadges, ProvenanceBadge } from "./PanelProvenance";
@@ -57,13 +58,14 @@ import {
   formatUnavailableReason,
   isSupportedPanelSlot,
   resolvePanelProvenance,
-} from "./panel-helpers";
+} from "../lib/panel-helpers";
 import {
   type AggregatedFileChange,
-  aggregateTimelineFileChanges,
+  aggregateFileChangesFromTools,
   collectTimelineToolCalls,
   parseToolDetailsRecord,
   reconcileAggregatedFileChanges,
+  sameToolCallList,
 } from "./tool-registry";
 import { Button } from "./ui/button";
 
@@ -87,6 +89,10 @@ export interface InspectorPaneProps {
   onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
   onCancelSubagent?: (subagentId: string) => Promise<void>;
   entries: TimelineEntry[];
+  /** Precomputed `collectTimelineToolCalls(entries)`; derived locally when omitted. */
+  toolCalls?: ToolCallView[];
+  /** Precomputed file changes for `entries`; derived locally when omitted. */
+  fileChanges?: AggregatedFileChange[];
   subagents: SubagentSummary[];
   pendingApprovalsCount: number;
   usage: UsageSnapshot | null;
@@ -150,9 +156,6 @@ interface ExtractedAgentRow {
   endedAtMs?: number;
 }
 
-function asRecord(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-}
 
 const formatSubagentError = formatErrorText;
 
@@ -241,7 +244,9 @@ export function InspectorPane(props: InspectorPaneProps) {
     });
   });
   const tabRefs: Partial<Record<InspectorTab, HTMLSpanElement>> = {};
-  const allTools = createMemo(() => collectTimelineToolCalls(props.entries));
+  const allTools = createMemo(() => props.toolCalls ?? collectTimelineToolCalls(props.entries), [], {
+    equals: sameToolCallList,
+  });
 
   createEffect(() => {
     const target = props.focusFilePath;
@@ -252,10 +257,8 @@ export function InspectorPane(props: InspectorPaneProps) {
 
   const fileChanges = createMemo<AggregatedFileChange[]>(
     (prev) =>
-      reconcileAggregatedFileChanges(
-        prev ?? [],
-        aggregateTimelineFileChanges(props.entries, props.session?.cwd),
-      ),
+      props.fileChanges ??
+      reconcileAggregatedFileChanges(prev, aggregateFileChangesFromTools(allTools(), props.session?.cwd)),
     [],
   );
 

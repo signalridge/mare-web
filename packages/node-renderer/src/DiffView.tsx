@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { applyPatch, createTwoFilesPatch, parsePatch, reversePatch } from "diff";
-import { BidiText, SplitHighlightPath } from "./BidiText";
+import { BidiText, SplitHighlightPath, useSearchHighlight } from "./BidiText";
 import { stripBidiControls } from "./core/bidi";
 
 /** Apply a unified diff patch to `text`, returning the patched string or `null` if it fails to apply. */
@@ -38,6 +38,11 @@ export interface DiffViewProps {
   path?: string;
   hideHeader?: boolean;
   onFullDiffViewed?: () => void;
+  /**
+   * Identifies the review request. A new key resets the review state even when the diff text is
+   * identical (cached diff lines keep the same reference, so `lines` alone would not change).
+   */
+  reviewKey?: string | number;
 }
 
 interface DiffLine {
@@ -80,26 +85,48 @@ function parseUnifiedDiff(unified: string): DiffLine[] {
   return out;
 }
 
+/** `DiffView`, `countDiffLines` and `getDiffLineTexts` often parse the same diff back to back. */
+const MAX_DIFF_LINES_CACHE = 32;
+const diffLinesCache = new Map<string, readonly DiffLine[]>();
+const EMPTY_DIFF_LINES: readonly DiffLine[] = [];
+
+function computeDiffLines(diff: { unified?: string; oldText?: string; newText?: string; path?: string }): DiffLine[] {
+  if (diff.unified) {
+    return parseUnifiedDiff(diff.unified);
+  }
+  const patch = createTwoFilesPatch(diff.path ?? "file", diff.path ?? "file", diff.oldText ?? "", diff.newText ?? "");
+  return parseUnifiedDiff(patch);
+}
+
 function extractDiffLines(diff: {
   unified?: string;
   oldText?: string;
   newText?: string;
   path?: string;
-}): DiffLine[] {
-  if (diff.unified) {
-    return parseUnifiedDiff(diff.unified);
+}): readonly DiffLine[] {
+  if (!diff.unified && diff.oldText === undefined && diff.newText === undefined) {
+    return EMPTY_DIFF_LINES;
   }
-  if (diff.oldText !== undefined || diff.newText !== undefined) {
-    const patch = createTwoFilesPatch(
-      diff.path ?? "file",
-      diff.path ?? "file",
-      diff.oldText ?? "",
-      diff.newText ?? "",
-    );
-    return parseUnifiedDiff(patch);
+  const key = diff.unified
+    ? `u\u0000${diff.unified}`
+    : `t\u0000${diff.path ?? ""}\u0000${diff.oldText ?? ""}\u0000${diff.newText ?? ""}`;
+  const cached = diffLinesCache.get(key);
+  if (cached) {
+    diffLinesCache.delete(key);
+    diffLinesCache.set(key, cached);
+    return cached;
   }
-  return [];
+  const lines = computeDiffLines(diff);
+  diffLinesCache.set(key, lines);
+  if (diffLinesCache.size > MAX_DIFF_LINES_CACHE) {
+    const oldest = diffLinesCache.keys().next().value;
+    if (oldest !== undefined) diffLinesCache.delete(oldest);
+  }
+  return lines;
 }
+
+/** Large diffs render this many lines until "Show all" is pressed. */
+export const DIFF_PREVIEW_LINES = 400;
 
 /** Return the ordered line text strings rendered inside `<DiffView>` for search matching. */
 export function getDiffLineTexts(diff: {
@@ -129,7 +156,24 @@ export function countDiffLines(diff: {
 }
 
 export function DiffView(props: DiffViewProps) {
-  const lines = createMemo<DiffLine[]>(() => extractDiffLines(props));
+  const lines = createMemo<readonly DiffLine[]>(() => extractDiffLines(props));
+  const [showAll, setShowAll] = createSignal(false);
+  const searchQuery = useSearchHighlight();
+  // Expand when the active transcript search matches a row past the preview, so the match the
+  // search counter reports can be displayed and highlighted. Review-gated diffs never auto-expand.
+  const hiddenRowMatchesSearch = createMemo(() => {
+    if (props.onFullDiffViewed) return false;
+    const all = lines();
+    if (all.length <= DIFF_PREVIEW_LINES) return false;
+    const q = searchQuery().trim().toLowerCase();
+    if (!q) return false;
+    for (let i = DIFF_PREVIEW_LINES; i < all.length; i++) {
+      if (all[i]!.text.toLowerCase().includes(q)) return true;
+    }
+    return false;
+  });
+  const truncated = () => !showAll() && !hiddenRowMatchesSearch() && lines().length > DIFF_PREVIEW_LINES;
+  const visibleLines = createMemo(() => (truncated() ? lines().slice(0, DIFF_PREVIEW_LINES) : lines()));
 
   const stats = createMemo(() => {
     let adds = 0;
@@ -160,7 +204,8 @@ export function DiffView(props: DiffViewProps) {
   };
 
   const checkScrollCompletion = () => {
-    if (!linesRef || reviewed()) return;
+    // A truncated preview never counts as viewing the full diff; "Mark reviewed" stays explicit.
+    if (!linesRef || reviewed() || truncated()) return;
     const fitsInDom = linesRef.clientHeight > 0 && linesRef.scrollHeight <= linesRef.clientHeight + 4;
     const shortInHeadless = linesRef.clientHeight === 0 && lines().length <= 15;
     if (fitsInDom || shortInHeadless) {
@@ -174,7 +219,9 @@ export function DiffView(props: DiffViewProps) {
 
   createEffect(() => {
     void lines();
+    void props.reviewKey;
     setReviewed(false);
+    setShowAll(false);
     const raf = requestAnimationFrame(() => checkScrollCompletion());
     onCleanup(() => cancelAnimationFrame(raf));
   });
@@ -219,7 +266,7 @@ export function DiffView(props: DiffViewProps) {
           aria-label={`Diff lines for ${stripBidiControls(props.path ?? "file")}`}
           onScroll={checkScrollCompletion}
         >
-          <For each={lines()}>
+          <For each={visibleLines()}>
             {(line) => (
               <div class={`diff-line ${line.kind}`}>
                 <span class="diff-gutter">{line.gutter}</span>
@@ -228,6 +275,18 @@ export function DiffView(props: DiffViewProps) {
             )}
           </For>
         </div>
+        <Show when={truncated()}>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm diff-show-all"
+            onClick={() => {
+              setShowAll(true);
+              requestAnimationFrame(() => checkScrollCompletion());
+            }}
+          >
+            Show all {lines().length} lines ({lines().length - DIFF_PREVIEW_LINES} more)
+          </button>
+        </Show>
       </div>
     </Show>
   );

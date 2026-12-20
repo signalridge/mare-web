@@ -26,7 +26,7 @@ import { McpView, PluginsView, SettingsView } from "./components/ManagementViews
 import { MareLogoMark } from "./components/MareLogoMark";
 import { PanelHost } from "./components/PanelHost";
 import { PanelIcon, PanelMetadataBadges } from "./components/PanelProvenance";
-import { resolvePanelProvenance } from "./components/panel-helpers";
+import { resolvePanelProvenance } from "./lib/panel-helpers";
 import { Sidebar, type StudioView } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
@@ -40,25 +40,29 @@ import {
   AppDialogTitle,
 } from "./components/ui/dialog";
 import {
-  aggregateTimelineFileChanges,
+  type AggregatedFileChange,
+  aggregateFileChangesFromTools,
   collectTimelineToolCalls,
+  reconcileAggregatedFileChanges,
+  sameToolCallList,
   summarizeFileChangeTotals,
 } from "./components/tool-registry";
 import { resolveSessionDisplayTitle } from "./state/composerDrafts";
 import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
+import { APPEARANCE_STORAGE_KEY } from "./state/storeHelpers";
 import {
   focusElementSafely,
   isComposingKeyEvent,
   isUsableFocusElement,
   isWebAvailableCommand,
+  workspaceBasename,
 } from "./lib/utils";
 import { CommandPalette, type PaletteItem } from "./surfaces/CommandPalette";
 import { OverlaySurface } from "./surfaces/OverlaySurface";
-import { measureViewport } from "./surfaces/viewport";
+import { measureViewport } from "./lib/viewport";
 import { WidgetArea } from "./surfaces/WidgetArea";
 
 const SHELL_THEME_STORAGE_KEY = "mare:shell-theme";
-const APPEARANCE_STORAGE_KEY = "mare:appearance-override";
 
 const LIGHT_PANEL_FALLBACK_STYLES = {
   Normal: { fg: "#141413", bg: "#ffffff" },
@@ -151,11 +155,6 @@ function readStoredShellTheme(): "studio" | "tui" {
   return "studio";
 }
 
-function workspaceBasename(cwd: string): string {
-  const clean = stripBidiControls(cwd);
-  const parts = clean.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] || clean;
-}
 
 export interface AppProps {
   store?: MareStore;
@@ -615,9 +614,18 @@ export function App(props: AppProps) {
   const hasInlineApproval = () =>
     !elevatedApproval() && Boolean(visibleApproval());
 
-  const activeThreadToolCalls = createMemo(() => collectTimelineToolCalls(store.timeline()));
-  const activeThreadFileChanges = createMemo(() =>
-    aggregateTimelineFileChanges(store.timeline(), store.activeSession()?.cwd),
+  // Shared with InspectorPane. Text deltas keep every tool view's identity, so the tool list
+  // (and the Myers diffs behind file changes) only recompute when a tool actually changes.
+  const activeThreadToolCalls = createMemo(() => collectTimelineToolCalls(store.timeline()), [], {
+    equals: sameToolCallList,
+  });
+  const activeThreadFileChanges = createMemo<AggregatedFileChange[]>(
+    (prev) =>
+      reconcileAggregatedFileChanges(
+        prev,
+        aggregateFileChangesFromTools(activeThreadToolCalls(), store.activeSession()?.cwd),
+      ),
+    [],
   );
   const activeThreadDiffStats = createMemo(() =>
     summarizeFileChangeTotals(activeThreadFileChanges()),
@@ -1007,7 +1015,7 @@ export function App(props: AppProps) {
       }
     };
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || isComposingKeyEvent(e)) return;
       const target = e.target instanceof Element ? e.target : null;
       const inTextInput = Boolean(
         target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'),
@@ -1892,6 +1900,8 @@ export function App(props: AppProps) {
               onSteerSubagent={(id, text) => store.steerSubagent(id, text)}
               onCancelSubagent={(id) => store.cancelSubagent(id)}
               entries={store.timeline()}
+              toolCalls={activeThreadToolCalls()}
+              fileChanges={activeThreadFileChanges()}
               subagents={store.subagents()}
               pendingApprovalsCount={store.pendingApprovals().length}
               usage={store.usage()}

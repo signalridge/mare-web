@@ -1,7 +1,7 @@
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
 import { createMemo, For, Show, type JSX } from "solid-js";
-import { countDiffLines, formatWorkspaceRelativePath, getDiffLineTexts } from "../../lib/utils";
+import { asRecord, countDiffLines, formatWorkspaceRelativePath, getDiffLineTexts } from "../../lib/utils";
 import type { ToolCallView } from "../../state/timeline";
 import { DiffView, type DiffViewProps } from "../DiffView";
 import { CodeBlock, isSafeHref, Markdown } from "../Markdown";
@@ -20,9 +20,6 @@ export function parseToolPayload(tool: ToolCallView): unknown {
   }
 }
 
-function asRecord(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-}
 
 export function parseToolDetailsRecord(tool: ToolCallView): Record<string, unknown> | null {
   return asRecord(parseToolPayload(tool));

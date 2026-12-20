@@ -52,12 +52,20 @@ import {
   type RichRenderers,
 } from "./kinds";
 
+/** Optional override for fenced/code blocks (e.g. Mermaid); return `undefined` for the default. */
+export type CodeBlockRenderer = (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
+
 export interface NodeViewProps {
   node: WireNode;
   theme?: ThemeSnapshot | null;
   appearance?: ThemeAppearance;
   widthCols?: number;
   class?: string;
+  renderCodeBlock?: CodeBlockRenderer;
+}
+
+interface InnerNodeProps extends Omit<NodeViewProps, "node" | "class" | "renderCodeBlock"> {
+  renderers: RichRenderers;
 }
 
 const RICH_RENDERERS: RichRenderers = {
@@ -82,10 +90,25 @@ const RICH_RENDERERS: RichRenderers = {
   ),
 };
 
-function renderInnerNode(
-  node: WireNode,
-  props: Omit<NodeViewProps, "node" | "class">,
-): JSX.Element {
+function createRichRenderers(renderCodeBlock?: CodeBlockRenderer): RichRenderers {
+  if (!renderCodeBlock) return RICH_RENDERERS;
+  return {
+    ...RICH_RENDERERS,
+    renderMarkdown: (opts) => (
+      <Markdown
+        text={opts.text}
+        appearance={opts.appearance}
+        presentedBlocks={opts.presentedBlocks}
+        renderNode={opts.renderNode}
+        renderCodeBlock={renderCodeBlock}
+      />
+    ),
+    renderCodeBlock: (opts) =>
+      renderCodeBlock(opts.code, opts.lang, false) ?? RICH_RENDERERS.renderCodeBlock(opts),
+  };
+}
+
+function renderInnerNode(node: WireNode, props: InnerNodeProps): JSX.Element {
   if (node === null || node === undefined) {
     return null;
   }
@@ -125,7 +148,7 @@ function renderInnerNode(
         <MarkdownNodeView
           node={node as WireMarkdownNode}
           appearance={props.appearance}
-          renderers={RICH_RENDERERS}
+          renderers={props.renderers}
         />
       );
     case "presented_markdown":
@@ -134,7 +157,7 @@ function renderInnerNode(
           node={node as WirePresentedMarkdownNode}
           appearance={props.appearance}
           renderNode={recurse}
-          renderers={RICH_RENDERERS}
+          renderers={props.renderers}
         />
       );
     case "code":
@@ -142,11 +165,11 @@ function renderInnerNode(
         <CodeNodeView
           node={node as WireCodeNode}
           appearance={props.appearance}
-          renderers={RICH_RENDERERS}
+          renderers={props.renderers}
         />
       );
     case "diff":
-      return <DiffNodeView node={node as WireDiffNode} renderers={RICH_RENDERERS} />;
+      return <DiffNodeView node={node as WireDiffNode} renderers={props.renderers} />;
     case "indent":
       return <IndentView node={node as WireIndentNode} theme={props.theme} renderNode={recurse} />;
     case "gap":
@@ -236,6 +259,7 @@ export function NodeView(props: NodeViewProps) {
           theme: props.theme,
           appearance: resolvedAppearance(),
           widthCols: props.widthCols,
+          renderers: createRichRenderers(props.renderCodeBlock),
         })}
       </div>
     </Show>

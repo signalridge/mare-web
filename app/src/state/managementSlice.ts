@@ -584,27 +584,6 @@ export function createManagementSlice(ctx: StoreContext) {
     return true;
   }
 
-  async function getSubagent(subagentId: string): Promise<SubagentSummary | null> {
-    const sid = activeSession()?.session_id;
-    if (!sid) return null;
-    const gen = runtime.sessionTransitionGen;
-    const res = await rpc.call<SubagentSummary>("subagent.get", {
-      session_id: sid,
-      subagent_id: subagentId,
-    });
-    if (gen !== runtime.sessionTransitionGen || activeSession()?.session_id !== sid) return null;
-    if (res && res.subagent_id) {
-      setSubagents((prev) => {
-        const idx = prev.findIndex((x) => x.subagent_id === res.subagent_id);
-        if (idx === -1) return [res, ...prev];
-        const next = prev.slice();
-        next[idx] = { ...next[idx], ...res };
-        return next;
-      });
-    }
-    return res ?? null;
-  }
-
   async function fetchSubagentDetail(subagentId: string): Promise<{
     summary: SubagentSummary | null;
     wait: SubagentWaitResult | null;
@@ -759,7 +738,6 @@ export function createManagementSlice(ctx: StoreContext) {
     describeConfig,
     getOptions,
     setOptions,
-    getSubagent,
     fetchSubagentDetail,
     steerSubagent,
     cancelSubagent,

@@ -28,7 +28,7 @@ import {
 } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
-import { focusElementSafely, formatErrorText, isComposingKeyEvent } from "../lib/utils";
+import { focusElementSafely, formatErrorText, isComposingKeyEvent, workspaceBasename } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
 import {
   canForkTimelineEntry,
@@ -39,7 +39,7 @@ import {
   type ToolCallView,
 } from "../state/timeline";
 import { MareLogoMark } from "./MareLogoMark";
-import { Markdown } from "./Markdown";
+import { Markdown, renderMermaidCodeBlock } from "./Markdown";
 import {
   aggregateEntryFileChanges,
   getToolRenderedHighlightTexts,
@@ -57,12 +57,6 @@ import {
   AppDialogTitle,
 } from "./ui/dialog";
 
-function workspaceBasename(cwd?: string): string | undefined {
-  if (!cwd) return undefined;
-  const clean = stripBidiControls(cwd);
-  const parts = clean.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] || clean;
-}
 
 function splitFileLabel(path: string): { basename: string; ext?: string } {
   const clean = stripBidiControls(path);
@@ -195,7 +189,7 @@ function PresentedTextBlock(props: {
       when={activeNode()}
       fallback={<Markdown text={props.text} streaming={props.streaming} />}
     >
-      {(node) => <NodeView node={node()} widthCols={props.widthCols} />}
+      {(node) => <NodeView node={node()} widthCols={props.widthCols} renderCodeBlock={renderMermaidCodeBlock} />}
     </Show>
   );
 }
@@ -1197,7 +1191,7 @@ export function Timeline(props: {
     activeCancelSearchScroll?.();
   };
 
-  const workspaceLabel = createMemo(() => workspaceBasename(props.workspaceCwd));
+  const workspaceLabel = createMemo(() => (props.workspaceCwd ? workspaceBasename(props.workspaceCwd) : undefined));
   const firstCompletedIdx = createMemo(() => firstCompletedTurnIndex(props.entries));
   const activeSearchQuery = createMemo(() => (props.searchOpen ? searchQuery().trim() : ""));
 
@@ -1671,16 +1665,11 @@ export function Timeline(props: {
                     <div
                       data-index={vRow.index}
                       ref={(el) => {
+                        // measureElement also registers the row with the virtualizer's shared
+                        // border-box ResizeObserver, which handles later size changes.
                         queueMicrotask(() => {
                           if (el.isConnected) virtualizer.measureElement(el);
                         });
-                        if (typeof ResizeObserver !== "undefined") {
-                          const ro = new ResizeObserver(() => {
-                            if (el.isConnected) virtualizer.measureElement(el);
-                          });
-                          ro.observe(el);
-                          onCleanup(() => ro.disconnect());
-                        }
                       }}
                       class={`entry-row ${isCurrentMatch() ? "entry-search-current" : isMatch() ? "entry-search-match" : ""}`}
                       style={{

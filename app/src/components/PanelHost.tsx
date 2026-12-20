@@ -18,7 +18,7 @@ import {
   formatUnavailableReason,
   resolveMountGeneration,
   resolvePanelAllowedMethods,
-} from "./panel-helpers";
+} from "../lib/panel-helpers";
 
 export interface PanelHostProps {
   panel: PanelView;

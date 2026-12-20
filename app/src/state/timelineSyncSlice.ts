@@ -32,6 +32,11 @@ import {
   type TimelineEntry,
 } from "./timeline";
 
+/** Chunk size for `session.get_item` reads; matches the server's inline item limit. */
+const GET_ITEM_CHUNK_BYTES = 64 * 1024;
+/** Full restarts allowed when corpus_revision changes mid-read. */
+const GET_ITEM_MAX_ATTEMPTS = 3;
+
 export function createTimelineSyncSlice(ctx: StoreContext) {
   const { rpc, signals, runtime, actions } = ctx;
   const {
@@ -47,7 +52,6 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     setQueue,
     setPermission,
     setKeymapRevision,
-    setLastKeymapChange,
     serverMethods,
     panelsSupported,
   } = signals;
@@ -193,7 +197,6 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     }
     if (retained.events?.["ui/keymap-changed"]) {
       setKeymapRevision((n) => n + 1);
-      setLastKeymapChange(retained.events["ui/keymap-changed"] as Record<string, unknown>);
     }
 
     try {
@@ -491,10 +494,12 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     let resolvedSeq = nextSeq;
     let mismatch = false;
     let navigated = false;
+    const boundedCompletions: AgentEventEnvelope[] = [];
     for (const ev of pending) {
       if (resolvedSeq !== null && ev.seq <= resolvedSeq) continue;
       resolvedSeq = ev.seq;
       const res = applyTimelineEvent(entries, ev);
+      if (ev.type === "item/completed" && isBoundedCompletion(ev)) boundedCompletions.push(ev);
       applySideEffects(ev, { deferNavigationResync: true });
       if (ev.type === "session/navigated" && resolveNavigatedSessionId(ev) === sessionId) {
         navigated = true;
@@ -511,6 +516,11 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     runtime.lastSeq = resolvedSeq;
     runtime.hydratingBaseline = false;
     runtime.hydratingSnapshot = false;
+    if (!mismatch && !navigated) {
+      runtime.baselineInvalidated = false;
+    } else if (mismatch) {
+      runtime.baselineInvalidated = true;
+    }
     if (!shouldResyncAfterNav) {
       setTimeline(entries);
       actions.extractPreviewFromTimeline(sessionId, entries);
@@ -524,6 +534,9 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       triggerRecoverySubscribe(sessionId, myTransGen);
     } else if (shouldResyncAfterNav) {
       void subscribeToSession(sessionId, undefined, true, myTransGen);
+    } else if (boundedCompletions.length > 0 && serverMethods().includes("session.get_item")) {
+      // Bounded completions buffered during hydration still need their canonical items.
+      for (const ev of boundedCompletions) void hydrateBoundedItem(sessionId, ev);
     }
     return true;
   }
@@ -684,7 +697,6 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       actions.handleWebCatalogChanged("assets", data as unknown as WebCatalogChangedEvent);
     } else if (ev.type === "ui/keymap-changed") {
       setKeymapRevision((n) => n + 1);
-      setLastKeymapChange(data);
     } else if (ev.type === "session/changed") {
       const changedSid =
         typeof data.session_id === "string"
@@ -722,6 +734,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       if (!active || !targetSid || targetSid !== active.session_id || isBlockedBySessionSwitch(targetSid)) {
         return;
       }
+      runtime.baselineInvalidated = true;
       const nextLeaf =
         typeof data.leaf_entry_id === "string" && data.leaf_entry_id.length > 0
           ? data.leaf_entry_id
@@ -744,15 +757,84 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     }
   }
 
+  function isBoundedCompletion(ev: AgentEventEnvelope): boolean {
+    const data = ev.data ?? {};
+    const item = data.item as { truncated?: unknown; message?: { truncated?: unknown } } | undefined;
+    return Boolean(data.item_omitted || data.truncated || item?.truncated || item?.message?.truncated);
+  }
+
+  /**
+   * Bounded `item/completed` events (`item_omitted` / `truncated`) carry a projection of an
+   * item larger than the wire budget. Fetch the canonical item via chunked `session.get_item`
+   * reads (oversized items always exceed its inline limit) and merge it into the timeline.
+   */
+  async function hydrateBoundedItem(sessionId: string, ev: AgentEventEnvelope): Promise<void> {
+    const data = ev.data ?? {};
+    const itemId = typeof data.item_id === "string" ? data.item_id : "";
+    if (!itemId) return;
+    // Fence on the live subscription, not the transition counter: a failed switch that stays on
+    // this session keeps the same subscription, while a real switch or resubscribe changes it.
+    const subGen = runtime.subscribeGeneration;
+    const epoch = runtime.subscribedEpoch;
+    const isCurrent = () =>
+      subGen === runtime.subscribeGeneration &&
+      runtime.subscribedEpoch === epoch &&
+      activeSession()?.session_id === sessionId;
+    let item: SessionItem | undefined;
+    try {
+      // corpus_revision digests the whole session, so any append between chunk reads changes it.
+      // Never mix chunks across revisions: restart from offset 0, a bounded number of times.
+      for (let attempt = 0; attempt < GET_ITEM_MAX_ATTEMPTS && !item; attempt++) {
+        let encoded = "";
+        let offset = 0;
+        let revision: string | undefined;
+        let restarted = false;
+        while (true) {
+          const res = await rpc.call<{ chunk?: string; next_offset?: number; corpus_revision?: string }>(
+            "session.get_item",
+            { session_id: sessionId, item_id: itemId, offset, max_bytes: GET_ITEM_CHUNK_BYTES },
+          );
+          if (!isCurrent()) return;
+          if (revision !== undefined && res?.corpus_revision !== revision) {
+            restarted = true;
+            break;
+          }
+          revision = res?.corpus_revision;
+          encoded += res?.chunk ?? "";
+          if (typeof res?.next_offset !== "number" || res.next_offset <= offset) break;
+          offset = res.next_offset;
+        }
+        if (!restarted) item = JSON.parse(encoded) as SessionItem;
+      }
+    } catch {
+      return;
+    }
+    if (!item || typeof item !== "object" || (item.item_id && item.item_id !== itemId)) return;
+    const res = applyTimelineEventImmutable(timeline(), {
+      ...ev,
+      data: { ...data, item, item_omitted: false, truncated: false },
+    });
+    setTimeline(res.next);
+  }
+
   function applyLiveEvent(ev: AgentEventEnvelope): void {
     applySideEffects(ev);
     const res = applyTimelineEventImmutable(timeline(), ev);
     setTimeline(res.next);
     const sid = activeSession()?.session_id;
+    if (
+      sid &&
+      ev.type === "item/completed" &&
+      isBoundedCompletion(ev) &&
+      serverMethods().includes("session.get_item")
+    ) {
+      void hydrateBoundedItem(sid, ev);
+    }
     if (sid && (ev.type === "item/started" || ev.type === "item/completed")) {
       actions.extractPreviewFromTimeline(sid, res.next);
     }
     if (res.offsetMismatch && sid) {
+      runtime.baselineInvalidated = true;
       triggerRecoverySubscribe(sid, runtime.sessionTransitionGen);
     } else if (!res.offsetMismatch && !runtime.hydratingBaseline) {
       runtime.recoveryRetryCount = 0;
@@ -768,7 +850,11 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     const myGen = ++runtime.subscribeGeneration;
     runtime.hydratingSnapshot = false;
     const canResume =
-      !resetCursor && epoch && runtime.subscribedEpoch === epoch && runtime.lastSeq !== null;
+      !resetCursor &&
+      !runtime.baselineInvalidated &&
+      epoch &&
+      runtime.subscribedEpoch === epoch &&
+      runtime.lastSeq !== null;
     if (resetCursor) {
       setSyncState("syncing");
     }
@@ -796,6 +882,21 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       return;
     }
     if (!isCurrent()) return;
+    if (res?.mode === "replay") {
+      // The server replays retained events from last_seq + 1 without a snapshot, so the
+      // retained local timeline and cursor are the baseline. Without them, re-baseline.
+      if (canResume && !runtime.baselineInvalidated && timeline().length > 0 && runtime.lastSeq !== null) {
+        if (typeof res.session_epoch === "string" && res.session_epoch) {
+          runtime.subscribedEpoch = res.session_epoch;
+        }
+        runtime.hydratingBaseline = false;
+        runtime.bufferedEvents = [];
+        setSyncState("live");
+      } else {
+        await subscribeToSession(sessionId, undefined, true, transGen);
+      }
+      return;
+    }
     if (res?.mode === "live") {
       if (typeof res.session_epoch === "string" && res.session_epoch) {
         runtime.subscribedEpoch = res.session_epoch;
@@ -816,7 +917,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
         }
       }
       const snapSeq = typeof res.seq === "number" ? (res.seq > 0 ? res.seq - 1 : 0) : runtime.lastSeq;
-      if (resetCursor || timeline().length === 0) {
+      if (resetCursor || timeline().length === 0 || runtime.baselineInvalidated) {
         runtime.hydratingBaseline = true;
         runtime.baselineCutSeq = snapSeq ?? 0;
         runtime.bufferedEvents = [];
