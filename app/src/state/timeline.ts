@@ -283,6 +283,12 @@ export function applyTimelineEventImmutable(
   }
 
   const res = applyTimelineEvent(next, ev);
+  // Entry mutations always go through `ensureCloned`; array-level changes (push/splice/replace,
+  // e.g. compact/completed) show up as length or identity differences. Neither means no-op, so
+  // keep the previous reference and spare downstream memos a recompute.
+  if (cloned.size === 0 && next.length === entries.length && next.every((e, i) => e === entries[i])) {
+    return { next: entries, offsetMismatch: res.offsetMismatch };
+  }
   return { next, offsetMismatch: res.offsetMismatch };
 }
 
@@ -873,6 +879,16 @@ export interface ApplyEventResult {
  * Mutate a cloned or mutable timeline array with one live `AgentEventEnvelope`.
  * Returns `{ offsetMismatch: true }` if `item/delta.offset` violates strict stream continuity.
  */
+function endsWithClosingBrace(text: string): boolean {
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text.charCodeAt(i);
+    // space, \t, \n, \r
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13) continue;
+    return ch === 125; // "}"
+  }
+  return false;
+}
+
 export function applyTimelineEvent(
   entries: TimelineEntry[],
   ev: AgentEventEnvelope,
@@ -1029,10 +1045,13 @@ export function applyTimelineEvent(
         tool.name = toolName;
       }
       tool.argumentsText += delta;
-      try {
-        tool.arguments = JSON.parse(tool.argumentsText) as Record<string, unknown>;
-      } catch {
-        // Partial JSON while streaming.
+      // Only a complete JSON object can parse; skip the O(n) parse on every partial chunk.
+      if (endsWithClosingBrace(tool.argumentsText)) {
+        try {
+          tool.arguments = JSON.parse(tool.argumentsText) as Record<string, unknown>;
+        } catch {
+          // Partial JSON while streaming.
+        }
       }
       return { offsetMismatch: false };
     }

@@ -589,6 +589,11 @@ function getToolDiffContributions(tool: ToolCallView): readonly ToolDiffContribu
   return contributions;
 }
 
+/** Memo `equals` for tool-call lists: unchanged when every tool view keeps its identity. */
+export function sameToolCallList(a: readonly ToolCallView[], b: readonly ToolCallView[]): boolean {
+  return a.length === b.length && a.every((tool, i) => tool === b[i]);
+}
+
 export function collectTimelineToolCalls(entries: TimelineEntry[]): ToolCallView[] {
   const out: ToolCallView[] = [];
   for (const entry of entries) {

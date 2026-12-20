@@ -1671,16 +1671,11 @@ export function Timeline(props: {
                     <div
                       data-index={vRow.index}
                       ref={(el) => {
+                        // measureElement also registers the row with the virtualizer's shared
+                        // border-box ResizeObserver, which handles later size changes.
                         queueMicrotask(() => {
                           if (el.isConnected) virtualizer.measureElement(el);
                         });
-                        if (typeof ResizeObserver !== "undefined") {
-                          const ro = new ResizeObserver(() => {
-                            if (el.isConnected) virtualizer.measureElement(el);
-                          });
-                          ro.observe(el);
-                          onCleanup(() => ro.disconnect());
-                        }
                       }}
                       class={`entry-row ${isCurrentMatch() ? "entry-search-current" : isMatch() ? "entry-search-match" : ""}`}
                       style={{
