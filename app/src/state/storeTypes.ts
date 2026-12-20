@@ -237,7 +237,6 @@ export interface StoreRuntime {
   panelsFetchGenHost: number;
   panelsFetchGenSession: number;
   assetsFetchGen: number;
-  servicesFetchGen: number;
   serviceCatalogs: Map<string, Map<string, ServiceDescriptorMeta>>;
   inflightServicesByTarget: Map<string, { promise: Promise<void>; token: object; queued: boolean }>;
   lastPanelsChangeRevision: number;

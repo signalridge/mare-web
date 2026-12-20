@@ -187,7 +187,6 @@ export function createPanelsSlice(ctx: StoreContext) {
       try {
         do {
           entry.queued = false;
-          const myGen = ++runtime.servicesFetchGen;
           try {
             let res: ServicesListResult;
             if (target.scope === "session" && target.sessionId) {
@@ -212,7 +211,6 @@ export function createPanelsSlice(ctx: StoreContext) {
             }
             const curEntry = runtime.inflightServicesByTarget.get(target.key);
             if (
-              myGen !== runtime.servicesFetchGen ||
               myConnGen !== connectionGeneration() ||
               !curEntry ||
               curEntry.token !== myToken

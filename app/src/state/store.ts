@@ -354,7 +354,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     panelsFetchGenHost: 0,
     panelsFetchGenSession: 0,
     assetsFetchGen: 0,
-    servicesFetchGen: 0,
     serviceCatalogs: new Map(),
     inflightServicesByTarget: new Map(),
     lastPanelsChangeRevision: -1,
@@ -420,7 +419,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       setServerMethods(methods);
       setPanelsSupported(methods.includes("webserver.list_panels"));
       setPanelsError(null);
-      runtime.servicesFetchGen += 1;
       runtime.inflightServicesByTarget.clear();
       runtime.serviceCatalogs.clear();
       runtime.inflightModelUsage.clear();
@@ -457,7 +455,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.panelsFetchGenHost += 1;
       runtime.panelsFetchGenSession += 1;
       runtime.assetsFetchGen += 1;
-      runtime.servicesFetchGen += 1;
       runtime.inflightServicesByTarget.clear();
       runtime.serviceCatalogs.clear();
       runtime.inflightModelUsage.clear();
@@ -634,7 +631,6 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.panelsFetchGenHost += 1;
       runtime.panelsFetchGenSession += 1;
       runtime.assetsFetchGen += 1;
-      runtime.servicesFetchGen += 1;
       runtime.agentTurnSeq += 1;
       runtime.effortChangeSeq += 1;
       runtime.inflightServicesByTarget.clear();
