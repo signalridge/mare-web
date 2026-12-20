@@ -48,28 +48,67 @@ function readJsonRecord<T>(key: string): Record<string, T> {
   }
 }
 
-function writeBoundedRecord<T extends { updatedAt: number }>(
-  key: string,
-  map: Record<string, T>,
-  maxEntries: number,
-): void {
-  const storage = getLocalStorageSafe();
-  if (!storage) return;
-  const entries = Object.entries(map).sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0));
-  const trimmed = entries.slice(0, maxEntries);
-  for (let count = trimmed.length; count >= 0; count--) {
-    const obj = Object.fromEntries(trimmed.slice(0, count));
+/** Write newest-first, evicting the oldest entries on QuotaExceededError; false if even the newest alone fails. */
+function tryWriteNewestFirst<T>(storage: Storage, key: string, entries: Array<[string, T]>): boolean {
+  for (let count = entries.length; count >= 1; count--) {
     try {
-      if (count === 0) {
-        storage.removeItem(key);
-      } else {
-        storage.setItem(key, JSON.stringify(obj));
-      }
-      return;
+      storage.setItem(key, JSON.stringify(Object.fromEntries(entries.slice(0, count))));
+      return true;
     } catch {
       // Evict oldest entries on QuotaExceededError and retry.
     }
   }
+  return false;
+}
+
+function writeBoundedRecord<T extends { updatedAt: number }>(
+  key: string,
+  map: Record<string, T>,
+  maxEntries: number,
+  newest?: { id: string; shrink?: (entry: T) => T | null },
+): void {
+  const storage = getLocalStorageSafe();
+  if (!storage) return;
+  // The entry being written ranks first even when its timestamp ties an older one.
+  const rank = (id: string) => (id === newest?.id ? 1 : 0);
+  const entries = Object.entries(map).sort(
+    (a, b) => rank(b[0]) - rank(a[0]) || (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0),
+  );
+  const trimmed = entries.slice(0, maxEntries);
+  if (trimmed.length === 0) {
+    try {
+      storage.removeItem(key);
+    } catch {
+      // Storage unavailable.
+    }
+    return;
+  }
+  if (tryWriteNewestFirst(storage, key, trimmed)) return;
+  // The newest entry alone exceeds the quota: retry with a smaller version of it. If that fails
+  // too, keep what is already stored instead of wiping every other entry.
+  const [newestKey, newestEntry] = trimmed[0]!;
+  const smaller = newestKey === newest?.id ? newest.shrink?.(newestEntry) : null;
+  if (smaller) tryWriteNewestFirst(storage, key, [[newestKey, smaller], ...trimmed.slice(1)]);
+}
+
+/** Drop attachment payloads from an oversized draft, remembering their names for the user. */
+function dropDraftAttachments(entry: StoredDraftEntry): StoredDraftEntry | null {
+  if (entry.attachments.length === 0) return null;
+  const names = entry.attachments.map((att) => att.name).filter((n): n is string => typeof n === "string" && n.length > 0);
+  return {
+    ...entry,
+    attachments: [],
+    droppedLargeAttachments: [...(entry.droppedLargeAttachments ?? []), ...names],
+  };
+}
+
+function writeDraftRecord(map: Record<string, StoredDraftEntry>, savedSessionId?: string): void {
+  writeBoundedRecord(
+    DRAFTS_STORAGE_KEY,
+    map,
+    MAX_STORED_DRAFTS,
+    savedSessionId ? { id: savedSessionId, shrink: dropDraftAttachments } : undefined,
+  );
 }
 
 export function hasUsableAttachmentPayload(att: ComposerAttachment): boolean {
@@ -147,7 +186,7 @@ export function consumeDroppedLargeAttachmentNames(sessionId: string): string[] 
       updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
     };
   }
-  writeBoundedRecord(DRAFTS_STORAGE_KEY, map, MAX_STORED_DRAFTS);
+  writeDraftRecord(map);
   return names;
 }
 
@@ -172,7 +211,7 @@ export function savePersistedComposerDraft(sessionId: string, draft: SessionComp
   ) {
     if (sessionId in map) {
       delete map[sessionId];
-      writeBoundedRecord(DRAFTS_STORAGE_KEY, map, MAX_STORED_DRAFTS);
+      writeDraftRecord(map);
     }
     return;
   }
@@ -183,14 +222,14 @@ export function savePersistedComposerDraft(sessionId: string, draft: SessionComp
     ...(droppedLargeAttachments.length > 0 ? { droppedLargeAttachments } : {}),
     updatedAt: Date.now(),
   };
-  writeBoundedRecord(DRAFTS_STORAGE_KEY, map, MAX_STORED_DRAFTS);
+  writeDraftRecord(map, sessionId);
 }
 
 export function removePersistedComposerDraft(sessionId: string): void {
   const map = readJsonRecord<StoredDraftEntry>(DRAFTS_STORAGE_KEY);
   if (sessionId in map) {
     delete map[sessionId];
-    writeBoundedRecord(DRAFTS_STORAGE_KEY, map, MAX_STORED_DRAFTS);
+    writeDraftRecord(map);
   }
 }
 

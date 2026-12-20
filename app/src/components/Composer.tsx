@@ -559,10 +559,14 @@ export function Composer(props: ComposerProps) {
         await props.onSend(val, mode);
       }
     } catch {
-      if (gen === sessionGeneration && !text()) {
-        setText(val);
-        props.onDraftChange?.(val);
-        setCaretPos(val.length);
+      if (gen === sessionGeneration) {
+        // Restore the failed prompt ahead of anything typed since, and keep its attachments.
+        const typed = text();
+        const prefix = val && typed ? `${val}\n\n` : val;
+        const restored = typed ? `${prefix}${typed}` : val;
+        setText(restored);
+        props.onDraftChange?.(restored);
+        setCaretPos(typed ? prefix.length + caretPos() : val.length);
         setAttachments(mergeDraftAttachments(currentAttachments, attachments()));
         persistCurrentDraft(targetSid);
         queueMicrotask(autoResize);
