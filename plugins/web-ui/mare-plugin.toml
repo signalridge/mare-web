@@ -1,5 +1,5 @@
 name = "web-ui"
-version = "1.0.0"
+version = "1.0.1"
 description = "Browser UI served at /ui by the mare host listener; talks to mare over the WebSocket RPC."
 category = "ui"
 requires = ">=1.1.1"
