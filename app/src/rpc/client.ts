@@ -162,7 +162,7 @@ export class MareRpcClient {
     this.url = options.url ?? defaultWsUrl();
     this.socketFactory = options.socketFactory ?? ((url) => new WebSocket(url));
     this.probeAuth = options.probeAuth ?? defaultProbeAuth;
-    this.clientInfo = options.clientInfo ?? { name: "mare-web", version: "1.0.0" };
+    this.clientInfo = options.clientInfo ?? { name: "mare-web", version: "1.0.1" };
     this.capabilities = options.capabilities ?? {
       callbacks: false,
       ui: true,
