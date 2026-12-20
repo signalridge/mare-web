@@ -3,6 +3,9 @@ import type { HighlighterCore, LanguageRegistration, ThemedToken } from "shiki/c
 let highlighterPromise: Promise<HighlighterCore> | null = null;
 const MAX_HIGHLIGHT_CACHE = 400;
 const MAX_CACHED_CODE_CHARS = 32_768;
+/** Beyond these, synchronous Shiki tokenization would stall the main thread; render plain lines. */
+export const MAX_HIGHLIGHT_CODE_CHARS = 100_000;
+export const MAX_HIGHLIGHT_CODE_LINES = 5_000;
 const highlightCache = new Map<string, ThemedToken[][]>();
 
 function cacheHighlight(key: string, tokens: ThemedToken[][]): void {
@@ -84,6 +87,18 @@ async function getHighlighter(): Promise<HighlighterCore> {
  * Tokenize source code with Shiki Core + JS regex engine (no WASM, lazy per-language chunks),
  * falling back safely to plain monospace lines when a grammar is unavailable.
  */
+function plainTokens(code: string): ThemedToken[][] {
+  return code.split("\n").map((line) => [{ content: line, offset: 0 }]);
+}
+
+function exceedsLineLimit(code: string): boolean {
+  let lines = 1;
+  for (let i = code.indexOf("\n"); i !== -1; i = code.indexOf("\n", i + 1)) {
+    if (++lines > MAX_HIGHLIGHT_CODE_LINES) return true;
+  }
+  return false;
+}
+
 export async function highlightCodeTokens(
   code: string,
   lang?: string,
@@ -91,8 +106,8 @@ export async function highlightCodeTokens(
 ): Promise<ThemedToken[][]> {
   const normalized = normalizeLang(lang);
   const loader = LANG_LOADERS[normalized];
-  if (!loader) {
-    return code.split("\n").map((line) => [{ content: line, offset: 0 }]);
+  if (!loader || code.length > MAX_HIGHLIGHT_CODE_CHARS || exceedsLineLimit(code)) {
+    return plainTokens(code);
   }
   const cacheable = code.length <= MAX_CACHED_CODE_CHARS;
   const cacheKey = cacheable ? `${appearance}:${normalized}:${code}` : "";
@@ -115,6 +130,6 @@ export async function highlightCodeTokens(
     if (cacheable) cacheHighlight(cacheKey, tokens);
     return tokens;
   } catch {
-    return code.split("\n").map((line) => [{ content: line, offset: 0 }]);
+    return plainTokens(code);
   }
 }
