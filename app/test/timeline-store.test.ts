@@ -6197,6 +6197,160 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
     }
   });
 
+  function createDeferredCloseHarness() {
+    sessionStorage.clear();
+    const ws = new SessionMockWs();
+    const state = {
+      s1Status: "busy" as "busy" | "idle",
+      s1Listed: true,
+      closeReplies: [] as unknown[],
+    };
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () => ws,
+      persistTabSession: true,
+    });
+    ws.onSend = (msg, emit) => {
+      if (!msg.method) return;
+      const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      if (msg.method === "initialize") {
+        reply({
+          protocol_version: "3.1",
+          server: { name: "mare", version: "1.3.0" },
+          capabilities: {
+            methods: [
+              "session.load",
+              "session.close",
+              "session.list",
+              "events.subscribe",
+              "ui.attach",
+              "ui.detach",
+              "ui.close_overlay",
+            ],
+            callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+          },
+          session: { session_id: "s1", session_epoch: "ep-s1", name: "One", cwd: "/repo", loaded: true },
+        });
+      } else if (msg.method === "session.list") {
+        reply({
+          data: [
+            ...(state.s1Listed
+              ? [{ session_id: "s1", name: "One", cwd: "/repo", loaded: true, status: state.s1Status, leaf_entry_id: "l1" }]
+              : []),
+            { session_id: "s2", name: "Two", cwd: "/repo", loaded: true, status: "idle", leaf_entry_id: "l2" },
+          ],
+          next_cursor: null,
+        });
+      } else if (msg.method === "session.load") {
+        const sid = msg.params.session_id;
+        reply({ session_id: sid, session_epoch: `ep-${sid}`, name: sid, cwd: "/repo", loaded: true });
+      } else if (msg.method === "session.close") {
+        reply(msg.params.session_id === "s1" ? (state.closeReplies.shift() ?? { closed: true }) : { closed: true });
+      } else if (msg.method === "ui.attach") {
+        const sid = msg.params.session_id;
+        reply({ session_id: sid, session_epoch: `ep-${sid}`, responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+      } else if (msg.method === "events.subscribe") {
+        reply({ mode: "live", session_epoch: `ep-${msg.params.session_id ?? "s1"}`, seq: 1 });
+      } else {
+        reply({ data: [] });
+      }
+    };
+    const s1Closes = () => ws.sent.filter((m) => m.method === "session.close" && m.params?.session_id === "s1");
+    const focus = async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Bun.sleep(20);
+    };
+    const startBusyOnS1 = async () => {
+      store.start();
+      await Bun.sleep(0);
+      ws.open();
+      await Bun.sleep(35);
+      ws.emit({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "turn/started", session_id: "s1", session_epoch: "ep-s1", seq: 2, data: { turn_id: "t1" } },
+      });
+      await Bun.sleep(10);
+      expect(store.busy()).toBe(true);
+    };
+    return { ws, store, state, s1Closes, focus, startBusyOnS1 };
+  }
+
+  test("retries session.close {if_unused} for a session left while busy once session.list reports it idle", async () => {
+    const { store, state, s1Closes, focus, startBusyOnS1 } = createDeferredCloseHarness();
+    try {
+      await startBusyOnS1();
+
+      // Leaving s1 mid-turn must not close it right away.
+      await store.switchSession("s2");
+      await Bun.sleep(20);
+      expect(store.activeSession()?.session_id).toBe("s2");
+      expect(s1Closes()).toHaveLength(0);
+
+      // Still busy on the next refresh: no RPC that would surely fail.
+      await focus();
+      expect(s1Closes()).toHaveLength(0);
+
+      // s1 went idle in the background: the next refresh closes it with the guarded form.
+      state.s1Status = "idle";
+      state.closeReplies.push({ closed: false, reason: "in_use" });
+      await focus();
+      expect(s1Closes()).toHaveLength(1);
+      expect(s1Closes()[0]?.params).toEqual({ session_id: "s1", expected_epoch: "ep-s1", if_unused: true });
+
+      // The core kept it (in_use): the web keeps retrying on later refreshes.
+      await focus();
+      expect(s1Closes()).toHaveLength(2);
+
+      // Closed: nothing further is sent for s1.
+      await focus();
+      await focus();
+      expect(s1Closes()).toHaveLength(2);
+    } finally {
+      store.stop();
+      sessionStorage.clear();
+    }
+  });
+
+  test("still retries a deferred close when the session is beyond the first session.list page", async () => {
+    const { store, state, s1Closes, focus, startBusyOnS1 } = createDeferredCloseHarness();
+    try {
+      await startBusyOnS1();
+      await store.switchSession("s2");
+      await Bun.sleep(20);
+      expect(s1Closes()).toHaveLength(0);
+
+      // The paged list no longer includes s1; the core still decides whether it is unused.
+      state.s1Listed = false;
+      await focus();
+      expect(s1Closes()).toHaveLength(1);
+      expect(s1Closes()[0]?.params?.if_unused).toBe(true);
+    } finally {
+      store.stop();
+      sessionStorage.clear();
+    }
+  });
+
+  test("never closes a deferred session once the user switches back to it", async () => {
+    const { store, state, s1Closes, focus, startBusyOnS1 } = createDeferredCloseHarness();
+    try {
+      await startBusyOnS1();
+      await store.switchSession("s2");
+      await Bun.sleep(20);
+      await store.switchSession("s1");
+      await Bun.sleep(20);
+      expect(store.activeSession()?.session_id).toBe("s1");
+
+      state.s1Status = "idle";
+      await focus();
+      await focus();
+      expect(s1Closes()).toHaveLength(0);
+    } finally {
+      store.stop();
+      sessionStorage.clear();
+    }
+  });
+
   test("handles ui.responder_changed, session-scoped overlayMatchesTarget, and per-incarnation overlay dismissals", async () => {
     const ws = new SessionMockWs();
     let snapshotOverlays: any[] = [];

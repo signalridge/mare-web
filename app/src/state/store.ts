@@ -374,6 +374,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     focusListenerBound: false,
     visitedSessionIds: new Set<string>(),
     inflightSessionCloses: new Map(),
+    deferredSessionCloses: new Map(),
+    deferredSessionCloseTimer: null,
     locallyDismissedOverlays: new Map(),
   };
 
@@ -459,6 +461,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.inflightModelUsage.clear();
       runtime.pendingArchiveLabel = null;
       runtime.recentlyDeletedSessionIds.clear();
+      sessionsSlice.pauseDeferredSessionCloses();
       runtime.switchingSession = false;
       runtime.deferredCatalogRefresh = false;
       runtime.inflightCreateSession = null;
