@@ -10,6 +10,7 @@ import type {
   StatusSnapshot,
   WebCatalogChangedEvent,
 } from "../rpc/types";
+import { clearDone, onTurn } from "./attention";
 import {
   applyReduceMotion,
 } from "./storeHelpers";
@@ -52,6 +53,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     setQueue,
     setPermission,
     setKeymapRevision,
+    setAttentionState,
     serverMethods,
     panelsSupported,
   } = signals;
@@ -198,6 +200,13 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     if (retained.events?.["ui/keymap-changed"]) {
       setKeymapRevision((n) => n + 1);
     }
+    // The retained status is this session's current state, even when older than the last one shown.
+    const statusEv = retained.events?.["status/changed"] as StatusSnapshot | undefined;
+    if (statusEv && typeof statusEv === "object") {
+      actions.applyHostStatusSnapshot(statusEv, { authoritative: true });
+    }
+    // A turn that started while the stream was down still ends an earlier `done`.
+    if (retained.state === "running") setAttentionState(clearDone);
 
     try {
       const rawEntries: unknown[] = [];
@@ -500,7 +509,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       resolvedSeq = ev.seq;
       const res = applyTimelineEvent(entries, ev);
       if (ev.type === "item/completed" && isBoundedCompletion(ev)) boundedCompletions.push(ev);
-      applySideEffects(ev, { deferNavigationResync: true });
+      applySideEffects(ev, { deferNavigationResync: true, live: false });
       if (ev.type === "session/navigated" && resolveNavigatedSessionId(ev) === sessionId) {
         navigated = true;
       }
@@ -543,9 +552,12 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
 
   function applySideEffects(
     ev: AgentEventEnvelope,
-    opts?: { deferNavigationResync?: boolean },
+    opts?: { deferNavigationResync?: boolean; live?: boolean },
   ): void {
     const data = ev.data ?? {};
+    if (ev.type === "turn/started" || ev.type === "turn/completed") {
+      setAttentionState((s) => onTurn(s, ev, opts?.live ?? true).next);
+    }
     if (ev.type === "turn/started") {
       runtime.agentTurnSeq += 1;
       setBusy(true);

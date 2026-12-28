@@ -281,10 +281,14 @@ export function createUiSurfacesSlice(ctx: StoreContext) {
     });
   }
 
-  function applyHostStatusSnapshot(status: StatusSnapshot | undefined): void {
+  function applyHostStatusSnapshot(
+    status: StatusSnapshot | undefined,
+    opts?: { authoritative?: boolean },
+  ): void {
     if (!status || typeof status !== "object") return;
     setHostStatus((prev) => {
       if (
+        !opts?.authoritative &&
         prev &&
         typeof status.seq === "number" &&
         typeof prev.seq === "number" &&

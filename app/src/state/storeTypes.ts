@@ -56,6 +56,7 @@ import type {
   WebAssetInfo,
   WebCatalogChangedEvent,
 } from "../rpc/types";
+import type { AttentionState } from "./attention";
 import type { SessionComposerDraft } from "./composerDrafts";
 import type { TimelineEntry } from "./timeline";
 
@@ -351,6 +352,8 @@ export interface StoreSignals {
   setPermissionPresets: Setter<PermissionPresetEntry[]>;
   hostStatus: Accessor<StatusSnapshot | null>;
   setHostStatus: Setter<StatusSnapshot | null>;
+  attentionState: Accessor<AttentionState>;
+  setAttentionState: Setter<AttentionState>;
   theme: Accessor<ThemeSnapshot | null>;
   setTheme: Setter<ThemeSnapshot | null>;
   workingLabel: Accessor<string | null>;
@@ -431,7 +434,8 @@ export interface StoreActions {
   clearUiSurfaces: (keepPinnedStatus?: boolean) => void;
   clearPendingInteractiveCallbacks: (sendCancelReply: boolean, onlySessionId?: string | null) => void;
   hasPendingInteractiveForSession: (sessionId: string) => boolean;
-  applyHostStatusSnapshot: (status: StatusSnapshot | undefined) => void;
+  /** `authoritative` (a subscribe snapshot) replaces the status even when its seq is older. */
+  applyHostStatusSnapshot: (status: StatusSnapshot | undefined, opts?: { authoritative?: boolean }) => void;
   applyShellSnapshot: (snap: UiShellSnapshot | null | undefined) => void;
   clearLocallyDismissedOverlays: (sessionId: string) => void;
   invalidateUi: (component?: string) => Promise<void>;
