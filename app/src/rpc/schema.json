@@ -2477,7 +2477,7 @@
       }
     },
     "agent.get": {
-      "description": "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`).",
+      "description": "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`).",
       "params": {
         "additionalProperties": false,
         "properties": {
@@ -2540,6 +2540,10 @@
           },
           "turn_id": {
             "type": "string"
+          },
+          "wake_pending": {
+            "description": "A notification is waiting to wake the idle agent into a new turn.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -17383,6 +17387,13 @@
           },
           "proposed_amendment": {
             "description": "a rule the policy proposes for `allow_amend` (opaque to core)"
+          },
+          "session_allowed": {
+            "description": "false: the host applies `allow_session` / `allow_amend` as `allow` (protected arguments or\na turn-scoped permission request), so offer only allow / deny / abort. Absent (older\nhosts): treat as true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "requested_permissions": {
             "description": "Explicit permission increment requested by this tool call (read/write paths, network hosts).",

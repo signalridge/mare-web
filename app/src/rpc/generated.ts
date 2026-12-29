@@ -320,6 +320,7 @@ export type ApprovalRequestParams = {
   side_effect?: string | null;
   unconfined?: boolean;
   proposed_amendment?: unknown;
+  session_allowed?: boolean | null;
   requested_permissions?: {
     read?: Array<string> | null;
     write?: Array<string> | null;
@@ -1873,6 +1874,7 @@ export interface RpcMethods {
     session_id?: string;
     turn_cancelled?: boolean;
     turn_id?: string;
+    wake_pending?: boolean;
   };
   };
   "agent.list_messages": {
@@ -5264,6 +5266,7 @@ export interface RpcCallbacks {
     side_effect?: string | null;
     unconfined?: boolean;
     proposed_amendment?: unknown;
+    session_allowed?: boolean | null;
     requested_permissions?: {
       read?: Array<string> | null;
       write?: Array<string> | null;
