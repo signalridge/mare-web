@@ -1014,6 +1014,8 @@ export function App(props: AppProps) {
     const onOnline = () => store.setNetworkAvailable(true);
     const onOffline = () => store.setNetworkAvailable(false);
     const onVisibility = () => {
+      // Showing the tab means the user sees the finished turn; hiding it means they already did.
+      store.dismissDoneAttention();
       setTabHidden(document.visibilityState === "hidden");
       if (document.visibilityState === "visible") {
         void store.probeOrReconnect();

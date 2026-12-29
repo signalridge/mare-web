@@ -258,6 +258,32 @@ describe("hidden-tab attention title", () => {
     expect(document.title).toBe(BASE_TITLE);
   });
 
+  test("a turn the user has seen finish is not announced as done", async () => {
+    const { sockets } = await mountApp([new AttentionWs({ state: "idle" })]);
+    const ws = sockets[0]!;
+    const finishTurn = (id: string, seq: number) => {
+      ws.event("turn/started", seq, { turn_id: id, trigger: "prompt" });
+      ws.event("turn/completed", seq + 1, { turn_id: id, status: "completed" });
+    };
+
+    // Finished while the tab was visible.
+    finishTurn("t-1", SNAP_SEQ + 1);
+    await Bun.sleep(5);
+    setVisibility("hidden");
+    await Bun.sleep(5);
+    expect(document.title).toBe(BASE_TITLE);
+
+    // Finished while hidden, then looked at.
+    finishTurn("t-2", SNAP_SEQ + 3);
+    await Bun.sleep(5);
+    expect(document.title).toBe(`done · ${BASE_TITLE}`);
+    setVisibility("visible");
+    await Bun.sleep(5);
+    setVisibility("hidden");
+    await Bun.sleep(5);
+    expect(document.title).toBe(BASE_TITLE);
+  });
+
   test("a completion received during hydration does not produce done", async () => {
     setVisibility("hidden");
     const buffered = {

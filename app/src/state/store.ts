@@ -25,7 +25,7 @@ import type {
   WebAssetInfo,
 } from "../rpc/types";
 import { sortPanelsDeterministic } from "../lib/panel-helpers";
-import { initialAttentionState, onStatus, type AttentionState } from "./attention";
+import { clearDone, initialAttentionState, onStatus, type AttentionState } from "./attention";
 import { measureViewport } from "../lib/viewport";
 import {
   loadPersistedSessionPreviews,
@@ -677,6 +677,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     },
     reconnect: () => rpc.reconnect(),
     probeOrReconnect: () => rpc.probeOrReconnect(),
+    dismissDoneAttention: () => setAttentionState(clearDone),
     setNetworkAvailable: (ok: boolean) => rpc.setNetworkAvailable(ok),
     refreshSessions: sessionsSlice.refreshSessions,
     refreshArchivedSessions: sessionsSlice.refreshArchivedSessions,
