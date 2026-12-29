@@ -270,6 +270,9 @@ export interface StoreRuntime {
   focusListenerBound: boolean;
   visitedSessionIds: Set<string>;
   inflightSessionCloses: Map<string, Promise<void>>;
+  /** Busy sessions switched away from: session_id -> session_epoch, retried on refresh. */
+  deferredSessionCloses: Map<string, string | undefined>;
+  deferredSessionCloseTimer: ReturnType<typeof setInterval> | null;
   locallyDismissedOverlays: Map<string, string[]>;
 }
 

@@ -19,6 +19,7 @@ import {
   savePersistedSessionPreview,
   type SessionComposerDraft,
 } from "./composerDrafts";
+import { createDeferredSessionCloses, type IfUnusedCloseOutcome } from "./deferredSessionCloses";
 import { buildSessionCatalogKey } from "./panelsSlice";
 import {
   formatSessionInUseReason,
@@ -288,6 +289,7 @@ export function createSessionsSlice(ctx: StoreContext) {
   }
 
   function stopSessionSync(): void {
+    deferredCloses.stop();
     if (runtime.sessionSyncChannel) {
       try {
         runtime.sessionSyncChannel.close();
@@ -336,30 +338,54 @@ export function createSessionsSlice(ctx: StoreContext) {
     const sid = nonEmptyStr(prevSession?.session_id);
     if (!sid || activeSession()?.session_id === sid) return;
     if (!supportsAtomicSessionClose()) return;
-    if (wasBusy || hadPendingInteractive || hadRunningSubagents) return;
+    if (wasBusy || hadPendingInteractive || hadRunningSubagents) {
+      deferredCloses.defer(sid, prevSession?.session_epoch);
+      return;
+    }
     if (runtime.inflightSessionCloses.has(sid)) return;
+    void requestSessionCloseIfUnused(sid, prevSession?.session_epoch);
+  }
+
+  function requestSessionCloseIfUnused(
+    sid: string,
+    epoch: string | undefined,
+  ): Promise<IfUnusedCloseOutcome> {
     const params: SessionCloseParams = {
       session_id: sid,
-      ...(prevSession?.session_epoch ? { expected_epoch: prevSession.session_epoch } : {}),
+      ...(epoch ? { expected_epoch: epoch } : {}),
       if_unused: true,
     };
-    const promise = rpc
-      .call<SessionCloseResult>("session.close", params)
-      .then(
-        (res) => {
-          if (res?.closed !== false) {
-            runtime.visitedSessionIds.delete(sid);
-          }
-        },
-        () => {},
-      )
+    const outcome = rpc.call<SessionCloseResult>("session.close", params).then(
+      (res): IfUnusedCloseOutcome => {
+        if (res?.closed === false) return "in_use";
+        runtime.visitedSessionIds.delete(sid);
+        return "closed";
+      },
+      (err): IfUnusedCloseOutcome =>
+        err instanceof RpcCallError &&
+        (err.rpcCode === "unknown_session" || err.rpcCode === "stale_session")
+          ? "gone"
+          : "failed",
+    );
+    const tracked: Promise<void> = outcome
+      .then(() => {})
       .finally(() => {
-        if (runtime.inflightSessionCloses.get(sid) === promise) {
+        if (runtime.inflightSessionCloses.get(sid) === tracked) {
           runtime.inflightSessionCloses.delete(sid);
         }
       });
-    runtime.inflightSessionCloses.set(sid, promise);
+    runtime.inflightSessionCloses.set(sid, tracked);
+    return outcome;
   }
+
+  const deferredCloses = createDeferredSessionCloses({
+    runtime,
+    activeSession,
+    connectionState,
+    supportsAtomicSessionClose,
+    requestClose: requestSessionCloseIfUnused,
+    refreshSessions,
+  });
 
   async function attachSessionUi(
     sessionId: string,
@@ -405,6 +431,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     setActiveSession(normalized);
     persistTabSessionId(normalized.session_id);
     runtime.visitedSessionIds.add(normalized.session_id);
+    deferredCloses.forget(normalized.session_id);
     setSessions((prev) => mergeLiveSession(prev, normalized));
     if (resetCursor) {
       runtime.lastSeq = null;
@@ -694,6 +721,7 @@ export function createSessionsSlice(ctx: StoreContext) {
       }
       setSessions(mergeLiveSession(list, activeSession()));
       void prefetchLoadedSessionPreviews(list);
+      deferredCloses.retry(list);
       return list;
     } catch {
       return null;
@@ -1195,6 +1223,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     refreshArchived = false,
   ): Promise<void> {
     runtime.visitedSessionIds.delete(sessionId);
+    deferredCloses.forget(sessionId);
     actions.clearLocallyDismissedOverlays(sessionId);
     if (readPersistedTabSessionId() === sessionId) {
       persistTabSessionId(null);
@@ -1422,6 +1451,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     hydrateSessionState,
     hydrateAfterConnect,
     fetchAndApplySessions,
+    pauseDeferredSessionCloses: deferredCloses.pause,
     refreshSessions,
     refreshArchivedSessions,
     loadMoreArchivedSessions,

@@ -312,6 +312,7 @@ test.describe("session, composer, and dialog flow verification", () => {
 
           const beforeForkAsst = await page.locator(".msg-assistant").count();
           await textarea.fill("Persist forked child turn");
+          await page.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
           await textarea.press("Enter");
           await page.waitForFunction(
             (minAsst) =>
@@ -415,6 +416,7 @@ test.describe("session, composer, and dialog flow verification", () => {
           const beforeTab2Asst = await syncTab2.locator(".msg-assistant").count();
           const tab2Ta = syncTab2.locator("textarea.composer-textarea");
           await tab2Ta.fill("Follow-up after archive from Tab 2");
+          await syncTab2.locator('button[aria-label="Send"]:not([disabled])').waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
           await tab2Ta.press("Enter");
           await syncTab2.waitForFunction(
             (minAsst) =>

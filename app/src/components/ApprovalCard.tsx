@@ -179,6 +179,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
   };
 
   const p = () => props.approval.params;
+  // false: mare applies `allow_session` / `allow_amend` as `allow`, so neither is offered.
+  // Absent (older mare) means they are honoured.
+  const sessionAllowed = () => p().session_allowed !== false;
   const provenance = createMemo(() => {
     const params = p();
     const sid = params.session_id ?? undefined;
@@ -370,36 +373,38 @@ export function ApprovalCard(props: ApprovalCardProps) {
           </div>
         </Show>
 
-        <div
-          id={ruleNoticeId}
-          class="text-[12.5px] text-muted-foreground flex flex-col gap-0.5"
-          data-component="approval-rule-scope"
-        >
-          <div>
-            <span>
-              <strong>Allow session:</strong>{" "}
-              {typeof (p().arguments as Record<string, unknown> | undefined)?.path === "string"
-                ? "Allow matching requests for this target in this session (until session or permissions change)"
-                : "Allow matching requests in this session only (until session or permissions change)"}
-            </span>
-          </div>
-          <Show when={amendmentRule()}>
-            {(rule) => (
-              <>
-                <div>
-                  <strong>Always allow:</strong> <BidiLabel text={rule().ruleText} /> ·{" "}
-                  <span>lifetime: <BidiLabel text={rule().lifetimeLabel} /></span>
-                  <Show when={rule().scopeLabel}>
-                    <span> · <BidiLabel text={rule().scopeLabel!} /></span>
+        <Show when={sessionAllowed()}>
+          <div
+            id={ruleNoticeId}
+            class="text-[12.5px] text-muted-foreground flex flex-col gap-0.5"
+            data-component="approval-rule-scope"
+          >
+            <div>
+              <span>
+                <strong>Allow session:</strong>{" "}
+                {typeof (p().arguments as Record<string, unknown> | undefined)?.path === "string"
+                  ? "Allow matching requests for this target in this session (until session or permissions change)"
+                  : "Allow matching requests in this session only (until session or permissions change)"}
+              </span>
+            </div>
+            <Show when={amendmentRule()}>
+              {(rule) => (
+                <>
+                  <div>
+                    <strong>Always allow:</strong> <BidiLabel text={rule().ruleText} /> ·{" "}
+                    <span>lifetime: <BidiLabel text={rule().lifetimeLabel} /></span>
+                    <Show when={rule().scopeLabel}>
+                      <span> · <BidiLabel text={rule().scopeLabel!} /></span>
+                    </Show>
+                  </div>
+                  <Show when={rule().broaderNote}>
+                    <div style={{ color: "var(--warning)" }}><BidiLabel text={rule().broaderNote!} /></div>
                   </Show>
-                </div>
-                <Show when={rule().broaderNote}>
-                  <div style={{ color: "var(--warning)" }}><BidiLabel text={rule().broaderNote!} /></div>
-                </Show>
-              </>
-            )}
-          </Show>
-        </div>
+                </>
+              )}
+            </Show>
+          </div>
+        </Show>
       </div>
 
       <div class="approval-reason-row">
@@ -449,16 +454,18 @@ export function ApprovalCard(props: ApprovalCardProps) {
         >
           Deny
         </button>
-        <button
-          type="button"
-          class="btn"
-          disabled={answered() || approvalBlocked()}
-          aria-describedby={allowBtnDescribedBy()}
-          onClick={() => submit("allow_session")}
-        >
-          Allow session
-        </button>
-        <Show when={p().proposed_amendment}>
+        <Show when={sessionAllowed()}>
+          <button
+            type="button"
+            class="btn"
+            disabled={answered() || approvalBlocked()}
+            aria-describedby={allowBtnDescribedBy()}
+            onClick={() => submit("allow_session")}
+          >
+            Allow session
+          </button>
+        </Show>
+        <Show when={sessionAllowed() && p().proposed_amendment}>
           <button
             type="button"
             class="btn"
