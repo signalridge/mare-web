@@ -176,4 +176,9 @@ export async function startMockWebUiServer(opts: {
   };
 }
 
+/** Chronological `session.list_items` data in the direction the request asks for. */
+export function inListOrder<T>(msg: object, items: T[]): T[] {
+  return (msg as { params?: { direction?: string } }).params?.direction === "desc" ? items.slice().reverse() : items;
+}
+
 export const test = base;

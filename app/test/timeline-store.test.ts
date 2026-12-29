@@ -13,6 +13,7 @@ import { formatSessionPreviewText, resolveSessionDisplayTitle } from "../src/sta
 import { formatSessionMutationError } from "../src/state/storeHelpers";
 import { RpcCallError } from "../src/rpc/client";
 import { isProtocolAtLeast, isWebAvailableCommand } from "../src/lib/utils";
+import { inListOrder, olderMareReply } from "./list-items-mock";
 
 describe("timeline state reducer", () => {
   test("reconstructs user, assistant, reasoning, and tool_call results from baseline entries", () => {
@@ -403,6 +404,8 @@ describe("createMareStore baseline + callbacks", () => {
                 data: { item_id: "m1", kind: "text", delta: "lo", offset: 3 },
               },
             });
+          } else if (olderMareReply(msg)) {
+            ws.emit(olderMareReply(msg));
           } else if (msg.method === "baseline.read") {
             ws.emit({
               jsonrpc: "2.0",
@@ -2054,6 +2057,8 @@ describe("createMareStore baseline + callbacks", () => {
         const msg = JSON.parse(raw);
         this.sent.push(msg);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
 
         if (msg.method === "initialize") {
           queueMicrotask(() =>
@@ -2257,6 +2262,8 @@ describe("createMareStore baseline + callbacks", () => {
       send(raw: string) {
         const msg = JSON.parse(raw);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         if (msg.method === "initialize") {
           queueMicrotask(() =>
             this.emit({
@@ -2793,6 +2800,8 @@ describe("createMareStore baseline + callbacks", () => {
       send(raw: string) {
         const msg = JSON.parse(raw);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         if (msg.method === "initialize") {
           queueMicrotask(() =>
             this.emit({
@@ -2893,6 +2902,8 @@ describe("createMareStore baseline + callbacks", () => {
       send(raw: string) {
         const msg = JSON.parse(raw);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         if (msg.method === "initialize") {
           queueMicrotask(() =>
             this.emit({
@@ -3536,6 +3547,8 @@ describe("createMareStore baseline + callbacks", () => {
       send(raw: string) {
         const msg = JSON.parse(raw);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         if (msg.method === "initialize") {
           queueMicrotask(() =>
             this.emit({
@@ -5321,6 +5334,8 @@ describe("createMareStore baseline + callbacks", () => {
         const msg = JSON.parse(data);
         if (msg.method) rpcs.push({ method: msg.method, params: msg.params });
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         if (msg.method === "initialize") {
           queueMicrotask(() =>
             this.emit({
@@ -7844,7 +7859,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
         } else if (msg.method === "session.list_items") {
           if (msg.params.session_id === "s-main") {
             reply({
-              data: [
+              data: inListOrder(msg, [
                 { item_id: "u1", entry_id: "u1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Hello" }] } },
                 { item_id: "a1", entry_id: "a1", type: "assistant_message", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Hi!" }] } },
                 {
@@ -7861,15 +7876,15 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
                     ],
                   },
                 },
-              ],
+              ]),
               has_more: false,
             });
           } else {
             reply({
-              data: [
+              data: inListOrder(msg, [
                 { item_id: "u1", entry_id: "u1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Hello" }] } },
                 { item_id: "a1", entry_id: "a1", type: "assistant_message", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Hi!" }] } },
-              ],
+              ]),
               has_more: false,
             });
           }
@@ -8358,6 +8373,8 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
         this.sent.push(JSON.parse(raw));
         const msg = JSON.parse(raw);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         const reply = (res: unknown) =>
           queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
         if (msg.method === "initialize") {
@@ -8556,6 +8573,8 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
       override send(raw: string) {
         const msg = JSON.parse(raw);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         const reply = (res: unknown) =>
           queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
         if (msg.method === "initialize") {
@@ -8643,6 +8662,8 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
       override send(raw: string) {
         const msg = JSON.parse(raw);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         const reply = (res: unknown) =>
           queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
         if (msg.method === "initialize") {
@@ -8729,6 +8750,8 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
       override send(raw: string) {
         const msg = JSON.parse(raw);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emit(older));
         const reply = (res: unknown) =>
           queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result: res }));
         if (msg.method === "initialize") {
@@ -10210,6 +10233,8 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
 
     ws.onSend = (msg, emit) => {
       const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      const older = olderMareReply(msg);
+      if (older) return queueMicrotask(() => emit(older));
       if (msg.method === "initialize") {
         reply({
           protocol_version: "3.2",
@@ -10575,7 +10600,7 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
         return;
       }
       if (msg.method === "session.list_items") {
-        const snapshotItems = currentItems.slice();
+        const snapshotItems = inListOrder(msg, currentItems);
         if (holdNextListItems) {
           holdNextListItems = false;
           releaseListItems = () => reply({ data: snapshotItems });
@@ -11449,6 +11474,8 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
 
     ws.onSend = (msg, emit) => {
       const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      const older = olderMareReply(msg);
+      if (older) return queueMicrotask(() => emit(older));
       if (msg.method === "initialize") {
         reply({
           protocol_version: "3.2",
@@ -11587,6 +11614,8 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
 
     ws.onSend = (msg, emit) => {
       const reply = (result: unknown) => queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result }));
+      const older = olderMareReply(msg);
+      if (older) return queueMicrotask(() => emit(older));
       if (msg.method === "initialize") {
         reply({
           protocol_version: "3.2",

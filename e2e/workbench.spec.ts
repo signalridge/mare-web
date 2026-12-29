@@ -10,6 +10,7 @@ import {
   REPO_ROOT,
   attachBrowserErrorCollector,
   expect,
+  inListOrder,
   scaleTimeout,
   startMareWebHarness,
   startMockWebUiServer,
@@ -1428,7 +1429,7 @@ test.describe("workbench, search, and inspector verification", () => {
           reply({ session_id: "w3-mock", session_epoch: "ep1", name: "W3 Mock", cwd: "/repo", loaded: true });
         } else if (msg.method === "session.list_items") {
           reply({
-            data: [
+            data: inListOrder(msg, [
               { item_id: "u-w3", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Run task" }] } },
               {
                 item_id: "a-fail",
@@ -1470,7 +1471,7 @@ test.describe("workbench, search, and inspector verification", () => {
                   details: {},
                 },
               },
-            ],
+            ]),
             next_cursor: null,
           });
         } else if (msg.method === "subagent.list") {
@@ -1735,7 +1736,7 @@ test.describe("workbench, search, and inspector verification", () => {
         } else if (msg.method === "session.load") {
           reply({ session_id: "w3-search", session_epoch: "ep1", name: "Search Test", cwd: "/repo", loaded: true });
         } else if (msg.method === "session.list_items") {
-          reply({ data: activeItems, next_cursor: null });
+          reply({ data: inListOrder(msg, activeItems), next_cursor: null });
         } else if (msg.method === "subagent.list" || msg.method === "llm.list_models") {
           reply({ data: [] });
         } else if (msg.method === "llm.get_model") {

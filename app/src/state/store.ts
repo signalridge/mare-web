@@ -52,6 +52,7 @@ import type {
 import { createTimelineSyncSlice } from "./timelineSyncSlice";
 import { createToastSlice } from "./toastSlice";
 import { createUiSurfacesSlice } from "./uiSurfacesSlice";
+import type { HistoryWindow } from "./historyWindow";
 import type { TimelineEntry } from "./timeline";
 
 export type {
@@ -105,6 +106,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const [syncState, setSyncState] = createSignal<"idle" | "syncing" | "live" | "error">("idle");
 
   const [timeline, setTimeline] = createSignal<TimelineEntry[]>([]);
+  const [historyWindow, setHistoryWindow] = createSignal<HistoryWindow | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [activeTurnId, setActiveTurnId] = createSignal<string | null>(null);
   const [queue, setQueue] = createSignal<QueuedInput[]>([]);
@@ -232,6 +234,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     setSyncState,
     timeline,
     setTimeline,
+    historyWindow,
+    setHistoryWindow,
     busy,
     setBusy,
     activeTurnId,
@@ -349,6 +353,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     recoveryRetryCount: 0,
     recoveryRetrySid: null,
     baselineInvalidated: false,
+    itemsCarryRecords: true,
     sessionTransitionGen: 0,
     subscribeGeneration: 0,
     attachGeneration: 0,
@@ -433,6 +438,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.serviceCatalogs.clear();
       runtime.inflightModelUsage.clear();
       runtime.pendingArchiveLabel = null;
+      runtime.itemsCarryRecords = true;
       runtime.recentlyDeletedSessionIds.clear();
       runtime.lastPanelsChangeRevision = -1;
       runtime.lastAssetsChangeRevision = -1;
@@ -557,6 +563,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     sessionCreatedSeq,
     syncState,
     timeline,
+    historyWindow,
+    loadOlderHistory: timelineSlice.loadOlderHistory,
     busy,
     activeTurnId,
     queue,

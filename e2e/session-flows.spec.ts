@@ -4,6 +4,7 @@ import type { WebSocket } from "ws";
 import {
   attachBrowserErrorCollector,
   expect,
+  inListOrder,
   scaleTimeout,
   startMockWebUiServer,
   test,
@@ -673,7 +674,7 @@ test.describe("session, composer, and dialog flow verification", () => {
           reply({ mode: "live", session_epoch: "ep1", seq: 1 });
         } else if (msg.method === "session.list_items") {
           reply({
-            data: [
+            data: inListOrder(msg, [
               { item_id: "u1", type: "user_message", message: { role: "user", content: [{ type: "text", text: "Spawn subagents" }] } },
               {
                 item_id: "a1",
@@ -697,7 +698,7 @@ test.describe("session, composer, and dialog flow verification", () => {
                   },
                 },
               },
-            ],
+            ]),
             next_cursor: null,
           });
         } else if (msg.method === "subagent.list") {

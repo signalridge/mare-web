@@ -193,7 +193,8 @@ function cloneTimelineEntry(e: TimelineEntry): TimelineEntry {
 export function applyTimelineEventImmutable(
   entries: TimelineEntry[],
   ev: AgentEventEnvelope,
-): { next: TimelineEntry[]; offsetMismatch: boolean } {
+  opts?: ApplyEventOptions,
+): { next: TimelineEntry[] } & ApplyEventResult {
   const next = entries.slice();
   const data = ev.data ?? {};
   const itemId = typeof data.item_id === "string" ? data.item_id : "";
@@ -282,14 +283,14 @@ export function applyTimelineEventImmutable(
     }
   }
 
-  const res = applyTimelineEvent(next, ev);
+  const res = applyTimelineEvent(next, ev, opts);
   // Entry mutations always go through `ensureCloned`; array-level changes (push/splice/replace,
   // e.g. compact/completed) show up as length or identity differences. Neither means no-op, so
   // keep the previous reference and spare downstream memos a recompute.
   if (cloned.size === 0 && next.length === entries.length && next.every((e, i) => e === entries[i])) {
-    return { next: entries, offsetMismatch: res.offsetMismatch };
+    return { next: entries, ...res };
   }
-  return { next, offsetMismatch: res.offsetMismatch };
+  return { next, ...res };
 }
 
 function applyToolResultToView(
@@ -693,9 +694,14 @@ function customEntryToTimelineEntry(
   return { kind: "custom", id, customType, title, text, data };
 }
 
+/**
+ * With `hasOlder`, `items` is a page that may start between an assistant message and its tool
+ * calls. Those calls then form an assistant row under the message's own id, so the row keeps its
+ * identity when the page with the message is put before it.
+ */
 export function buildTimelineFromSessionItems(
   items: SessionItem[],
-  opts?: { turnActive?: boolean },
+  opts?: { turnActive?: boolean; hasOlder?: boolean },
 ): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   const resolvedToolIds = new Set<string>();
@@ -744,11 +750,25 @@ export function buildTimelineFromSessionItems(
           outputByteOffset: 0,
         };
         applyToolResultToView(view, item.message, undefined, item.result_status, item.status);
-        entries.push({ kind: "tool_call", id: item.item_id, tool: view });
+        const first = entries[0];
+        if (opts?.hasOlder && item.entry_id && !first) {
+          entries.push({
+            kind: "assistant",
+            id: item.entry_id,
+            entryId: item.entry_id,
+            streaming: false,
+            blocks: [view],
+            stopReason: "tool_use",
+          });
+        } else if (opts?.hasOlder && first?.kind === "assistant" && first.id === item.entry_id) {
+          first.blocks.push(view);
+        } else {
+          entries.push({ kind: "tool_call", id: item.item_id, tool: view });
+        }
       }
     } else if (item.type === "compaction") {
       entries.push(compactionEntryFromRecord(item.item_id, item));
-    } else if (item.type === "custom") {
+    } else if (item.type === "custom" || item.type === "record") {
       const entry = customEntryToTimelineEntry(item.item_id, item);
       if (entry) entries.push(entry);
     }
@@ -873,8 +893,15 @@ export function buildTimelineFromBaseline(
   return mergeActiveItemsIntoTimeline(normalizeJournalEntries(rawEntries, opts), activeItems);
 }
 
+export interface ApplyEventOptions {
+  /** `entries` do not reach back to the start of the history. */
+  hasOlder?: boolean;
+}
+
 export interface ApplyEventResult {
   offsetMismatch: boolean;
+  /** With `hasOlder`: the result belongs to a tool call before `entries`; nothing was applied. */
+  unknownCall?: boolean;
 }
 
 /**
@@ -894,6 +921,7 @@ function endsWithClosingBrace(text: string): boolean {
 export function applyTimelineEvent(
   entries: TimelineEntry[],
   ev: AgentEventEnvelope,
+  opts?: ApplyEventOptions,
 ): ApplyEventResult {
   const data = ev.data ?? {};
   if (ev.type === "item/started") {
@@ -1253,6 +1281,8 @@ export function applyTimelineEvent(
           target.arguments = item.arguments;
         }
         applyToolResultToView(target, item.message, resultMeta, item.result_status, status, payloadTruncated);
+      } else if (opts?.hasOlder) {
+        return { offsetMismatch: false, unknownCall: true };
       } else {
         const view: ToolCallView = {
           type: "tool_call",
@@ -1845,13 +1875,17 @@ export function firstCompletedTurnIndex(entries: readonly TimelineEntry[]): numb
   return -1;
 }
 
-/** Whether entry at `index` has a prior completed turn so `session.fork(..., before_item_id)` can succeed. */
+/**
+ * Whether entry at `index` has a prior completed turn so `session.fork(..., before_item_id)` can succeed.
+ * With `hasOlder` the prior turn counts as being in the unloaded part; the server still validates.
+ */
 export function canForkTimelineEntry(
   entries: readonly TimelineEntry[],
   index: number,
+  hasOlder: boolean,
   firstCompletedIdx = firstCompletedTurnIndex(entries),
 ): boolean {
-  if (firstCompletedIdx < 0 || index <= firstCompletedIdx) return false;
+  if (!hasOlder && (firstCompletedIdx < 0 || index <= firstCompletedIdx)) return false;
   const entry = entries[index];
   if (!entry) return false;
   if (entry.kind === "user") return Boolean(entry.entryId);
@@ -1862,10 +1896,11 @@ export function canForkTimelineEntry(
 /** Latest forkable user entry for slash `/fork` without explicit target item. */
 export function findLastForkableUserEntry(
   entries: readonly TimelineEntry[],
+  hasOlder: boolean,
 ): Extract<TimelineEntry, { kind: "user" }> | null {
   const firstCompletedIdx = firstCompletedTurnIndex(entries);
-  if (firstCompletedIdx < 0) return null;
-  for (let i = entries.length - 1; i > firstCompletedIdx; i--) {
+  if (firstCompletedIdx < 0 && !hasOlder) return null;
+  for (let i = entries.length - 1; i > (hasOlder ? -1 : firstCompletedIdx); i--) {
     const e = entries[i]!;
     if (e.kind === "user" && e.entryId) return e;
   }

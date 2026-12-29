@@ -28,8 +28,10 @@ import {
 } from "@mare-web/node-renderer";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
+import { historyStrings } from "../lib/strings/history";
 import { focusElementSafely, formatErrorText, isComposingKeyEvent, workspaceBasename } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
+import { hasOlder, type HistoryWindow } from "../state/historyWindow";
 import {
   canForkTimelineEntry,
   firstCompletedTurnIndex,
@@ -1159,9 +1161,15 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
   );
 }
 
+/** Height of the row above the first entry while older history can be loaded. */
+const OLDER_SENTINEL_HEIGHT = 40;
+
 export function Timeline(props: {
   entries: TimelineEntry[];
   loading?: boolean;
+  /** What is loaded of the history; null when `entries` hold all of it. */
+  history?: HistoryWindow | null;
+  onLoadOlder?: () => void;
   busy?: boolean;
   workspaceCwd?: string;
   widthCols?: number;
@@ -1250,6 +1258,26 @@ export function Timeline(props: {
       return Math.round(htmlEl.offsetHeight || rectHeight || 140);
     },
     overscan: 6,
+    // Keeps the row at the top of the viewport in place when an older page is put before it.
+    anchorTo: "end",
+    get paddingStart() {
+      return hasOlder(props.history) ? OLDER_SENTINEL_HEIGHT : 0;
+    },
+  });
+
+  // The next older page is read once the first row shows. A failed read waits for Retry.
+  const loadOlderIfAtTop = () => {
+    const w = props.history;
+    if (!w?.olderCursor || w.loading || w.error || !scrollRef) return;
+    if ((virtualizer.getVirtualItemForOffset(scrollRef.scrollTop)?.index ?? 0) === 0) props.onLoadOlder?.();
+  };
+
+  createEffect(() => {
+    // A short window may not scroll at all, so check again whenever the rows or their sizes change.
+    void virtualizer.getTotalSize();
+    if (!hasOlder(props.history) || props.history?.loading) return;
+    const raf = requestAnimationFrame(loadOlderIfAtTop);
+    onCleanup(() => cancelAnimationFrame(raf));
   });
 
   const jumpToMatch = (delta: -1 | 1) => {
@@ -1490,6 +1518,7 @@ export function Timeline(props: {
     if (!scrollRef) return;
     const gap = scrollRef.scrollHeight - scrollRef.scrollTop - scrollRef.clientHeight;
     setStickBottom(gap < 48);
+    loadOlderIfAtTop();
   };
 
   const scrollToBottom = () => {
@@ -1629,7 +1658,7 @@ export function Timeline(props: {
         onScroll={handleScroll}
       >
         <Show
-          when={props.entries.length > 0}
+          when={props.entries.length > 0 || hasOlder(props.history)}
           fallback={
             <div class="timeline-empty-hero" data-component="empty-hero">
               <div class="empty-brand-mark" aria-hidden="true">
@@ -1652,6 +1681,21 @@ export function Timeline(props: {
               class="timeline-inner"
               style={{ height: `${virtualizer.getTotalSize()}px` }}
             >
+              <Show when={hasOlder(props.history)}>
+                <div
+                  class="timeline-older"
+                  data-component="older-history"
+                  role="status"
+                  style={{ height: `${OLDER_SENTINEL_HEIGHT}px` }}
+                >
+                  <Show when={props.history?.error} fallback={historyStrings.loadingEarlier}>
+                    <span>{historyStrings.loadEarlierFailed}</span>
+                    <Button size="sm" variant="ghost" onClick={() => props.onLoadOlder?.()}>
+                      {historyStrings.retry}
+                    </Button>
+                  </Show>
+                </div>
+              </Show>
               <For each={virtualizer.getVirtualItems()}>
                 {(vRow) => {
                   const entry = () => props.entries[vRow.index];
@@ -1690,7 +1734,12 @@ export function Timeline(props: {
                             presentations={props.presentations}
                             onRequestPresentation={props.onRequestPresentation}
                             expandSignal={props.expandSignal}
-                            canFork={canForkTimelineEntry(props.entries, vRow.index, firstCompletedIdx())}
+                            canFork={canForkTimelineEntry(
+                              props.entries,
+                              vRow.index,
+                              hasOlder(props.history),
+                              firstCompletedIdx(),
+                            )}
                             onForkEntry={props.onForkEntry}
                             canRetry={canRetryThis()}
                             onRetryTurn={props.onRetryTurn}

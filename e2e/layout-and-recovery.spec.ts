@@ -5,6 +5,7 @@ import {
   scaleTimeout,
   test,
   withMareHarness,
+  waitForConnected,
 } from "./fixtures";
 
 function makeLargeLines(count: number, prefix = "line"): string {
@@ -725,7 +726,7 @@ test.describe("layout, markdown, and recovery regression verification", () => {
     });
   });
 
-  test("verifies seq 1 150000 + baseline.item_too_large reload recovery", async ({ browser }) => {
+  test("verifies seq 1 150000 reload recovery", async ({ browser }) => {
     await withMareHarness({ fauxScript: harnessDScript, preset: "auto" }, async (harness) => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
@@ -767,20 +768,17 @@ test.describe("layout, markdown, and recovery regression verification", () => {
           null,
           { timeout: scaleTimeout(15_000) },
         );
+        await waitForConnected(page, { requireLiveSync: true });
         await page.waitForTimeout(250);
 
         const reloadState = await page.evaluate(() => ({
           bodyText: document.body.innerText,
           toolCount: document.querySelectorAll('[data-component="tool-card"]').length,
         }));
-        const baselineTooLargeSeen = wsFrames.some(
-          (f) => f.dir === "in" && f.payload.includes("baseline.item_too_large"),
-        );
-        const listItemsFallbackSeen = wsFrames.some(
-          (f) => f.dir === "out" && f.payload.includes('"session.list_items"'),
-        );
-        expect(baselineTooLargeSeen).toBe(true);
-        expect(listItemsFallbackSeen).toBe(true);
+        const sent = wsFrames.filter((f) => f.dir === "out").map((f) => f.payload);
+        expect(sent.some((p) => p.includes('"session.list_items"'))).toBe(true);
+        // The huge output is in the journal entries, which the newest-window read leaves out.
+        expect(sent.some((p) => p.includes('"baseline.read"') && p.includes('"entries"'))).toBe(false);
         expect(reloadState.bodyText).not.toContain("What are we building?");
         expect(reloadState.bodyText).not.toContain("Sync error");
         expect(reloadState.bodyText).toContain("Run huge seq 1 150000");
