@@ -21,6 +21,7 @@ const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
     like: "read-only",
     level: "read",
     current: false,
+    above_trust: false,
   },
   {
     name: "auto",
@@ -29,6 +30,7 @@ const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
     like: "auto",
     level: "auto",
     current: false,
+    above_trust: false,
   },
   {
     name: "full-access",
@@ -37,6 +39,7 @@ const FALLBACK_PRESET_OPTIONS: PermissionPresetEntry[] = [
     like: "full-access",
     level: "full",
     current: false,
+    above_trust: false,
   },
 ];
 
