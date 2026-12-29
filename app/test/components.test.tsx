@@ -290,6 +290,42 @@ describe("ApprovalCard", () => {
     expect(sessRule).toContain("allow all edit calls this session");
     expect(sessRule).toContain("This session only");
   });
+
+  test("offers only allow once, deny and abort when mare will not honour session answers", () => {
+    const labels = (session_allowed?: boolean) => {
+      const root = mount(() => (
+        <ApprovalCard
+          approval={{
+            rpcId: 11,
+            params: {
+              kind: "tool",
+              session_id: "sess-main",
+              tool: "bash",
+              command: "git status",
+              cwd: "/repo",
+              proposed_amendment: { argv: ["git"] },
+              session_allowed,
+            },
+            resolve: () => {},
+          }}
+          onAnswer={() => {}}
+        />
+      ));
+      return {
+        buttons: Array.from(root.querySelectorAll(".approval-actions button")).map((b) => b.textContent?.trim()),
+        rule: root.querySelector('[data-component="approval-rule-scope"]'),
+      };
+    };
+    const refused = labels(false);
+    expect(refused.buttons).toEqual(["Abort turn", "Deny", "Allow once"]);
+    expect(refused.rule).toBeNull();
+    // absent (older mare) means honoured
+    for (const value of [undefined, true]) {
+      const offered = labels(value);
+      expect(offered.buttons).toEqual(["Abort turn", "Deny", "Allow session", "Always allow", "Allow once"]);
+      expect(offered.rule).not.toBeNull();
+    }
+  });
 });
 
 describe("Composer", () => {
