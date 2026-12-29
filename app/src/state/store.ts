@@ -1,4 +1,4 @@
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, type Setter } from "solid-js";
 import type { ThemeSnapshot } from "@mare-web/node-renderer";
 import { MareRpcClient, type ConnectionState } from "../rpc/client";
 import type {
@@ -25,6 +25,7 @@ import type {
   WebAssetInfo,
 } from "../rpc/types";
 import { sortPanelsDeterministic } from "../lib/panel-helpers";
+import { clearDone, initialAttentionState, onStatus, type AttentionState } from "./attention";
 import { measureViewport } from "../lib/viewport";
 import {
   loadPersistedSessionPreviews,
@@ -118,7 +119,14 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const [commands, setCommands] = createSignal<CommandInfo[]>([]);
   const [permission, setPermission] = createSignal<PermissionState>({ preset: "auto" });
   const [permissionPresets, setPermissionPresets] = createSignal<PermissionPresetEntry[]>([]);
-  const [hostStatus, setHostStatus] = createSignal<StatusSnapshot | null>(null);
+  const [hostStatus, writeHostStatus] = createSignal<StatusSnapshot | null>(null);
+  const [attentionState, setAttentionState] = createSignal<AttentionState>(initialAttentionState());
+  // Every write of the current status (live event, snapshot, status.get) also folds the attention.
+  const setHostStatus = ((value: Parameters<Setter<StatusSnapshot | null>>[0]) => {
+    const next = writeHostStatus(value);
+    setAttentionState((s) => onStatus(s, next).next);
+    return next;
+  }) as Setter<StatusSnapshot | null>;
   const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
   const [workingLabel, setWorkingLabel] = createSignal<string | null>(null);
   const [workingDetail, setWorkingDetail] = createSignal<string | null>(null);
@@ -252,6 +260,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     setPermissionPresets,
     hostStatus,
     setHostStatus,
+    attentionState,
+    setAttentionState,
     theme,
     setTheme,
     workingLabel,
@@ -561,6 +571,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     permission,
     permissionPresets,
     hostStatus,
+    attentionState,
     theme,
     workingLabel,
     workingDetail,
@@ -666,6 +677,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     },
     reconnect: () => rpc.reconnect(),
     probeOrReconnect: () => rpc.probeOrReconnect(),
+    dismissDoneAttention: () => setAttentionState(clearDone),
     setNetworkAvailable: (ok: boolean) => rpc.setNetworkAvailable(ok),
     refreshSessions: sessionsSlice.refreshSessions,
     refreshArchivedSessions: sessionsSlice.refreshArchivedSessions,

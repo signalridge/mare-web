@@ -20,6 +20,7 @@ import {
   type SessionComposerDraft,
 } from "./composerDrafts";
 import { createDeferredSessionCloses, type IfUnusedCloseOutcome } from "./deferredSessionCloses";
+import { clearDone } from "./attention";
 import { buildSessionCatalogKey } from "./panelsSlice";
 import {
   formatSessionInUseReason,
@@ -428,6 +429,7 @@ export function createSessionsSlice(ctx: StoreContext) {
   ): Promise<void> {
     if (transGen !== runtime.sessionTransitionGen) return;
     const normalized = normalizeSessionSummary(session);
+    if (activeSession()?.session_id !== normalized.session_id) signals.setAttentionState(clearDone);
     setActiveSession(normalized);
     persistTabSessionId(normalized.session_id);
     runtime.visitedSessionIds.add(normalized.session_id);

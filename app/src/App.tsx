@@ -47,6 +47,7 @@ import {
   sameToolCallList,
   summarizeFileChangeTotals,
 } from "./components/tool-registry";
+import { titleFor } from "./state/attention";
 import { resolveSessionDisplayTitle } from "./state/composerDrafts";
 import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
 import { APPEARANCE_STORAGE_KEY } from "./state/storeHelpers";
@@ -186,6 +187,9 @@ export function App(props: AppProps) {
   } | null>(null);
   let unsavedSettingsRestoreEl: HTMLElement | null = null;
   const [searchOpen, setSearchOpen] = createSignal(false);
+  const [tabHidden, setTabHidden] = createSignal(
+    typeof document !== "undefined" && document.visibilityState === "hidden",
+  );
   const [searchFocusSeq, setSearchFocusSeq] = createSignal(0);
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [statusDialogOpen, setStatusDialogOpen] = createSignal(false);
@@ -1010,6 +1014,9 @@ export function App(props: AppProps) {
     const onOnline = () => store.setNetworkAvailable(true);
     const onOffline = () => store.setNetworkAvailable(false);
     const onVisibility = () => {
+      // Showing the tab means the user sees the finished turn; hiding it means they already did.
+      store.dismissDoneAttention();
+      setTabHidden(document.visibilityState === "hidden");
       if (document.visibilityState === "visible") {
         void store.probeOrReconnect();
       }
@@ -1221,7 +1228,9 @@ export function App(props: AppProps) {
     if (typeof document === "undefined") return;
     const title = sessionTitle();
     const state = store.connectionState();
-    document.title = state === "connected" ? `${title} · mare` : `${connLabel()} · ${title} · mare`;
+    // A hidden tab's title says when the session is waiting for the user or has finished a turn.
+    const attention = tabHidden() ? store.attentionState().attention : null;
+    document.title = state === "connected" ? titleFor(attention, title) : `${connLabel()} · ${title} · mare`;
   });
 
   let searchRestoreEl: HTMLElement | null = null;
