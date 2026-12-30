@@ -12375,6 +12375,27 @@
           "snippet": {
             "type": "string"
           },
+          "target": {
+            "oneOf": [
+              {
+                "enum": [
+                  "local"
+                ],
+                "type": "string"
+              },
+              {
+                "items": {
+                  "enum": [
+                    "fs",
+                    "proc",
+                    "pty"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ]
+          },
           "timeout_ms": {
             "minimum": 1,
             "type": "integer"
@@ -24581,6 +24602,77 @@
       "doc": "Editor buffer text, cursor, selection, or revision changed.",
       "data_schema": {
         "additionalProperties": true,
+        "type": "object"
+      },
+      "example": null
+    },
+    "environments/bound": {
+      "name": "environments/bound",
+      "mode": "emit",
+      "scope": "session",
+      "delivery": "required",
+      "ignorable": false,
+      "retain": false,
+      "on_error": "continue",
+      "public": false,
+      "doc": "The session bound to an execution environment.",
+      "data_schema": {
+        "additionalProperties": true,
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "env_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "env_id",
+          "cwd",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
+      "example": null
+    },
+    "environments/changed": {
+      "name": "environments/changed",
+      "mode": "emit",
+      "scope": "session",
+      "delivery": "required",
+      "ignorable": false,
+      "retain": true,
+      "on_error": "continue",
+      "public": false,
+      "doc": "An environment handle changed connection status.",
+      "data_schema": {
+        "additionalProperties": true,
+        "properties": {
+          "env_id": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "env_id",
+          "status",
+          "fingerprint",
+          "epoch"
+        ],
         "type": "object"
       },
       "example": null
