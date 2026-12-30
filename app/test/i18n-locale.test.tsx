@@ -19,7 +19,6 @@ import { ja } from "../src/i18n/ja";
 import { zhCN } from "../src/i18n/zh-CN";
 import type { WebSocketLike } from "../src/rpc/client";
 import { createMareStore } from "../src/state/store";
-import { LOCALE_STORAGE_KEY as STORE_LOCALE_STORAGE_KEY } from "../src/state/storeHelpers";
 import {
   addMockListener,
   removeMockListener,
@@ -162,10 +161,6 @@ afterEach(() => {
 });
 
 describe("i18n locale resolution and override reset", () => {
-  test("LOCALE_STORAGE_KEY is re-exported from storeHelpers", () => {
-    expect(STORE_LOCALE_STORAGE_KEY).toBe(LOCALE_STORAGE_KEY);
-  });
-
   test("matches full tags, primary subtags, POSIX values, and rejects unsupported locales", () => {
     expect(matchSupportedLocale("en")).toBe("en");
     expect(matchSupportedLocale("en_US.UTF-8")).toBe("en");
@@ -183,7 +178,8 @@ describe("i18n locale resolution and override reset", () => {
     expect(resolveNavigatorLocale(["ko-KR", "fr-FR"])).toBe("en");
   });
 
-  test("localStorage override beats host locale and navigator, and <html lang> follows switches", () => {
+  test("localStorage override beats host locale and navigator, and <html lang> follows switches once catalog is loaded", async () => {
+    await loadLocaleCatalog("ja");
     localStorage.setItem(LOCALE_STORAGE_KEY, "ja");
     setNavigatorLanguages(["zh-CN"]);
     resetI18nState();
@@ -202,7 +198,9 @@ describe("i18n locale resolution and override reset", () => {
     expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBeNull();
   });
 
-  test("first host locale keeps override, replayed identical value keeps it, changed value clears override and storage", () => {
+  test("first host locale keeps override, replayed identical value keeps it, changed value clears override and storage", async () => {
+    await loadLocaleCatalog("ja");
+    await loadLocaleCatalog("zh-CN");
     localStorage.setItem(LOCALE_STORAGE_KEY, "ja");
     setNavigatorLanguages(["en-US"]);
     resetI18nState();
@@ -227,7 +225,8 @@ describe("i18n locale resolution and override reset", () => {
     expect(document.documentElement.lang).toBe("zh-CN");
   });
 
-  test("unsupported host locale falls through to navigator, and switching to unsupported clears override", () => {
+  test("unsupported host locale falls through to navigator, and switching to unsupported clears override", async () => {
+    await loadLocaleCatalog("ja");
     setNavigatorLanguages(["ja-JP", "en-US"]);
     resetI18nState();
 

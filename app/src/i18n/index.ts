@@ -95,7 +95,7 @@ function syncHtmlLang(code: SupportedLocale): void {
 const i18nStore = createRoot(() => {
   const [override, setOverride] = createSignal<SupportedLocale | null>(readStoredLocaleOverride());
   const [hostLocaleRaw, setHostLocaleRaw] = createSignal<string | null>(null);
-  const [navigatorRev, setNavigatorRev] = createSignal(0);
+  const [resetRev, setResetRev] = createSignal(0);
   const [catalogRev, setCatalogRev] = createSignal(0);
 
   let seenHostLocale: string | null = null;
@@ -105,7 +105,7 @@ const i18nStore = createRoot(() => {
   );
 
   const resolvedNavigator = createMemo<SupportedLocale>(() => {
-    void navigatorRev();
+    void resetRev();
     return resolveNavigatorLocale();
   });
 
@@ -127,6 +127,9 @@ const i18nStore = createRoot(() => {
         loadedCatalogs.set(code, dict);
         setCatalogRev((n) => n + 1);
       })
+      .catch((err) => {
+        console.warn(`[i18n] Failed to load catalog for "${code}":`, err);
+      })
       .finally(() => {
         inflightLoads.delete(code);
       });
@@ -135,9 +138,13 @@ const i18nStore = createRoot(() => {
   };
 
   createEffect(() => {
+    catalogRev();
     const code = activeLocale();
-    syncHtmlLang(code);
-    void ensureLoaded(code);
+    const loaded = loadedCatalogs.has(code);
+    syncHtmlLang(loaded ? code : "en");
+    if (!loaded) {
+      void ensureLoaded(code);
+    }
   });
 
   const setLocalOverride = (next: SupportedLocale | null): void => {
@@ -156,19 +163,11 @@ const i18nStore = createRoot(() => {
     setHostLocaleRaw(next);
   };
 
-  const clearHost = (): void => {
-    setHostLocaleRaw(null);
-  };
-
   const reset = (): void => {
     seenHostLocale = null;
     setHostLocaleRaw(null);
     setOverride(readStoredLocaleOverride());
-    setNavigatorRev((n) => n + 1);
-  };
-
-  const refreshFromEnvironment = (): void => {
-    setNavigatorRev((n) => n + 1);
+    setResetRev((n) => n + 1);
   };
 
   return {
@@ -181,9 +180,7 @@ const i18nStore = createRoot(() => {
     ensureLoaded,
     setLocalOverride,
     recordHost,
-    clearHost,
     reset,
-    refreshFromEnvironment,
   };
 });
 
@@ -212,14 +209,8 @@ export const setLocaleOverride = i18nStore.setLocalOverride;
  */
 export const recordHostLocale = i18nStore.recordHost;
 
-/** Clear the recorded host locale without resetting the seen-value tracker. */
-export const clearHostLocale = i18nStore.clearHost;
-
 /** Ensure the catalog chunk for `code` has finished loading. */
 export const loadLocaleCatalog = i18nStore.ensureLoaded;
-
-/** Re-read `navigator.languages` (e.g. after browser `languagechange`). */
-export const refreshNavigatorLocale = i18nStore.refreshFromEnvironment;
 
 /** Reset in-memory locale state from current `localStorage` and `navigator` (for tests). */
 export const resetI18nState = i18nStore.reset;
@@ -244,16 +235,6 @@ export function t(key: TranslationKey, params?: TranslationParams): string {
   return template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name: string) =>
     Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
   );
-}
-
-/** Format a number using the active locale's conventions. */
-export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
-  const code = i18nStore.activeLocale();
-  try {
-    return new Intl.NumberFormat(code, options).format(value);
-  } catch {
-    return String(value);
-  }
 }
 
 /** Return the compact English/localized count string using separate singular/plural keys. */

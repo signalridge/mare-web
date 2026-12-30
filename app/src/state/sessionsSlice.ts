@@ -1,4 +1,4 @@
-import { t, tCount } from "../i18n";
+import { loadLocaleCatalog, locale, t, tCount } from "../i18n";
 import { RpcCallError } from "../rpc/client";
 import type {
   InitializeResult,
@@ -601,6 +601,7 @@ export function createSessionsSlice(ctx: StoreContext) {
         actions.refreshCommands(),
         actions.refreshStatus(),
         actions.refreshTheme(),
+        loadLocaleCatalog(locale()),
         ...(hasLocale ? [actions.refreshLocale()] : []),
         actions.refreshMarkdownPresenters(),
         ...(hasAssets ? [actions.refreshWebAssets()] : []),

@@ -563,7 +563,6 @@ export function isSessionAlreadyLoadingError(err: unknown): boolean {
 
 /** localStorage key for the user's "dark" | "light" appearance override. */
 export const APPEARANCE_STORAGE_KEY = "mare:appearance-override";
-export { LOCALE_STORAGE_KEY } from "../i18n";
 
 export function resolvePersistedAppearanceOverride(snap: ThemeSnapshot): "dark" | "light" | undefined {
   if (typeof localStorage === "undefined") return undefined;
