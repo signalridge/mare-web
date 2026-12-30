@@ -2277,12 +2277,13 @@ export interface RpcMethods {
     messages?: Array<Record<string, unknown>>;
     reason?: "manual";
     summarize_only?: boolean;
+    when_busy?: "reject" | "queue";
     session_id: string;
     expected_epoch?: string;
   };
     result: {
     dropped?: number;
-    status: "compacted" | "nothing_to_compact" | "unchanged" | "summarized";
+    status: "compacted" | "nothing_to_compact" | "unchanged" | "summarized" | "queued";
     summary?: string;
     tokens_after: number;
     tokens_before: number;
