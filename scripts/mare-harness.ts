@@ -193,6 +193,9 @@ export async function startMareWebHarness(opts?: {
     'webserver.accept_partial=["fs_host_protect"]',
     "--set",
     'plugins.permissions.accept_partial=["fs_host_protect"]',
+    // Scripted replies are handed out in request order; keep background summaries from taking one.
+    "--set",
+    "plugins.compact.background=false",
   ];
   if (opts?.preset) {
     args.push("--set", `plugins.permissions.preset=${opts.preset}`);
