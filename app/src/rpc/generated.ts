@@ -4672,6 +4672,7 @@ export interface RpcMethods {
     replace?: boolean;
     side_effect?: "read" | "write" | "external";
     snippet?: string;
+    target?: "local" | Array<"fs" | "proc" | "pty">;
     timeout_ms?: number;
     callbacks: Array<"execute">;
     scope?: "all" | "session";
