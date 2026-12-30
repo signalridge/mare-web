@@ -11053,4 +11053,72 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     await Bun.sleep(5);
     expect(root.querySelector('[data-component="mention-popup"]')).toBeNull();
   });
+
+  test("Composer completes $skill mentions from skill:* commands without sending or triggering in shell/mid-word", async () => {
+    const sent: string[] = [];
+    const root = mount(() => (
+      <Composer
+        sessionId="s-skill"
+        workspaceCwd="/repo"
+        disabled={false}
+        busy={false}
+        queue={[]}
+        commands={[
+          { name: "help", description: "Show help" },
+          { name: "skill:release-check", description: "Check release readiness" },
+          { name: "skill:release-notes", description: "Draft release notes" },
+          { name: "skill:release.bad", description: "Unmentionable" },
+          { name: "skill:tui-only", description: "TUI only", availability: "tui" },
+        ]}
+        onSend={async (text) => {
+          sent.push(text);
+        }}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+      />
+    ));
+    const ta = root.querySelector("textarea") as HTMLTextAreaElement;
+    const type = (value: string, caret = value.length) => {
+      ta.value = value;
+      ta.selectionStart = ta.selectionEnd = caret;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    // Shell mode, mid-word, and '(' prefix never trigger the skill popup.
+    for (const ignored of ["!echo $rel", "a$rel", "($rel"]) {
+      type(ignored);
+      expect(root.querySelector('[data-component="skill-popup"]')).toBeNull();
+    }
+
+    // Typing $rel lists only mentionable web-available skill:* entries.
+    type("run $rel next", 8);
+    const popup = root.querySelector('[data-component="skill-popup"]');
+    expect(popup).not.toBeNull();
+    expect(ta.getAttribute("aria-expanded")).toBe("true");
+    expect(ta.getAttribute("aria-activedescendant")).toBe("skill-item-0");
+    expect(Array.from(popup!.querySelectorAll(".slash-name")).map((el) => el.textContent)).toEqual([
+      "$release-check",
+      "$release-notes",
+    ]);
+
+    // ArrowDown + Enter selects the second skill, reuses following space, and does not send.
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(ta.getAttribute("aria-activedescendant")).toBe("skill-item-1");
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(ta.value).toBe("run $release-notes next");
+    expect(sent).toEqual([]);
+    expect(root.querySelector('[data-component="skill-popup"]')).toBeNull();
+
+    // Escape dismisses the popup without clearing the draft.
+    type("check $rel");
+    expect(root.querySelector('[data-component="skill-popup"]')).not.toBeNull();
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(root.querySelector('[data-component="skill-popup"]')).toBeNull();
+    expect(ta.value).toBe("check $rel");
+
+    // Mid-text trailing @ overrides $ when inside a quoted path.
+    type('@"my $rel');
+    expect(root.querySelector('[data-component="skill-popup"]')).toBeNull();
+  });
 });

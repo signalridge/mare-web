@@ -11,7 +11,12 @@ import {
 } from "lucide-solid";
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
-import { focusElementSafely, isComposingKeyEvent, isWebAvailableCommand } from "../lib/utils";
+import { focusElementSafely, isComposingKeyEvent } from "../lib/utils";
+import {
+  findActiveMention, findActiveSkillMention, formatMentionInsertion,
+  formatSkillInsertion, MENTION_LIMIT, mentionPopupDescriptor, replaceToken,
+  skillCandidates, skillPopupDescriptor, slashCandidates, type MentionToken,
+} from "./composer-tokens";
 import type { CommandInfo, QueuedInput, UiEditorConfigParams } from "../rpc/types";
 import type { SessionComposerDraft } from "../state/composerDrafts";
 import type { ComposerAttachment } from "../state/store";
@@ -57,7 +62,6 @@ export interface ComposerProps {
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export const MAX_ATTACHMENT_COUNT = 16;
 export const MAX_TOTAL_ATTACHMENT_BYTES = 32 * 1024 * 1024;
-const MENTION_LIMIT = 12;
 const WORKSPACE_FILE_SEARCH_DEBOUNCE_MS = 80;
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -96,37 +100,6 @@ function isOnFirstLine(el: HTMLTextAreaElement): boolean {
 function isOnLastLine(el: HTMLTextAreaElement): boolean {
   const pos = el.selectionEnd ?? el.value.length;
   return !el.value.slice(pos).includes("\n");
-}
-
-interface MentionToken {
-  start: number;
-  end: number;
-  query: string;
-}
-
-function findActiveMention(value: string, caret: number): MentionToken | null {
-  const before = value.slice(0, caret);
-  const quotedMatch = /(^|[\s(])@"((?:[^"\\]|\\.)*)$/.exec(before);
-  if (quotedMatch) {
-    const rawQuery = quotedMatch[2] ?? "";
-    const query = rawQuery.replace(/\\(["\\])/g, "$1");
-    const atIndex = caret - rawQuery.length - 2;
-    return { start: atIndex, end: caret, query };
-  }
-  const match = /(^|[\s(])@([^\s@]*)$/.exec(before);
-  if (!match) return null;
-  const query = match[2] ?? "";
-  const atIndex = caret - query.length - 1;
-  return { start: atIndex, end: caret, query };
-}
-
-function formatMentionInsertion(path: string): string {
-  const isDir = path.endsWith("/");
-  if (/[\s"]/.test(path)) {
-    const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    return isDir ? `@"${escaped}` : `@"${escaped}" `;
-  }
-  return isDir ? `@${path}` : `@${path} `;
 }
 
 function mergeDraftAttachments(
@@ -169,7 +142,13 @@ export function Composer(props: ComposerProps) {
   const [slashDismissed, setSlashDismissed] = createSignal(false);
   const [slashIndex, setSlashIndex] = createSignal(0);
   const [mentionDismissed, setMentionDismissed] = createSignal(false);
+  const [skillDismissed, setSkillDismissed] = createSignal(false);
   const [mentionIndex, setMentionIndex] = createSignal(0);
+  const setPopupsDismissed = (v: boolean) => {
+    setSlashDismissed(v);
+    setMentionDismissed(v);
+    setSkillDismissed(v);
+  };
   const [remoteFiles, setRemoteFiles] = createSignal<string[]>([]);
   const [searchResults, setSearchResults] = createSignal<string[] | null>(null);
   const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
@@ -248,8 +227,7 @@ export function Composer(props: ComposerProps) {
       setAttachments([]);
       setHistoryCursor(-1);
       setDraftBeforeHistory("");
-      setSlashDismissed(false);
-      setMentionDismissed(false);
+      setPopupsDismissed(false);
       setEditingQueueId(null);
       setEditingQueueText("");
       props.onDraftChange?.("");
@@ -287,8 +265,7 @@ export function Composer(props: ComposerProps) {
       setAttachments(nextAtts);
       setHistoryCursor(-1);
       setDraftBeforeHistory("");
-      setSlashDismissed(false);
-      setMentionDismissed(false);
+      setPopupsDismissed(false);
       setEditingQueueId(null);
       setEditingQueueText("");
       props.onDraftChange?.(nextText);
@@ -304,8 +281,7 @@ export function Composer(props: ComposerProps) {
       setDraft: (value: string) => {
         updateDraftText(value);
         setCaretPos(value.length);
-        setSlashDismissed(true);
-        setMentionDismissed(true);
+        setPopupsDismissed(true);
         textareaRef?.focus();
         queueMicrotask(autoResize);
       },
@@ -324,19 +300,7 @@ export function Composer(props: ComposerProps) {
 
   const matchingCommands = createMemo(() => {
     const prefix = slashPrefix();
-    if (prefix === null || slashDismissed()) return [];
-    const matches = props.commands
-      .filter((c) => isWebAvailableCommand(c) && c.name.toLowerCase().includes(prefix));
-    if (!prefix) return matches.slice(0, 12);
-    return matches
-      .map((cmd, idx) => {
-        const lower = cmd.name.toLowerCase();
-        const rank = lower === prefix ? 0 : lower.startsWith(prefix) ? 1 : 2;
-        return { cmd, rank, idx };
-      })
-      .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx))
-      .slice(0, 12)
-      .map((entry) => entry.cmd);
+    return prefix === null || slashDismissed() ? [] : slashCandidates(props.commands, prefix);
   });
 
   const activeMention = createMemo(() => {
@@ -450,14 +414,41 @@ export function Composer(props: ComposerProps) {
       .slice(0, MENTION_LIMIT);
   });
 
-  createEffect(() => {
-    const len = matchingCommands().length;
-    if (slashIndex() >= len) setSlashIndex(0);
+  const activeSkill = createMemo(() =>
+    isShellMode() || skillDismissed() || matchingCommands().length > 0 || activeMention()
+      ? null
+      : findActiveSkillMention(text(), caretPos()),
+  );
+  const skillMatches = createMemo(() => {
+    const m = activeSkill();
+    return m ? skillCandidates(props.commands, m.query) : [];
+  });
+  const tokenPopup = createMemo(() => {
+    const files = mentionCandidates();
+    if (files.length > 0 && activeMention()) {
+      return {
+        ...mentionPopupDescriptor(files),
+        pick: (i: number) => applyMention(files[i]!),
+        dismiss: () => setMentionDismissed(true),
+      };
+    }
+    const skills = skillMatches();
+    if (skills.length > 0 && activeSkill()) {
+      return {
+        ...skillPopupDescriptor(skills),
+        pick: (i: number) => applySkill(skills[i]!.name),
+        dismiss: () => setSkillDismissed(true),
+      };
+    }
+    return null;
   });
 
+  createEffect(() => { if (slashIndex() >= matchingCommands().length) setSlashIndex(0); });
+  let lastPopupKind: string | undefined;
   createEffect(() => {
-    const len = mentionCandidates().length;
-    if (mentionIndex() >= len) setMentionIndex(0);
+    const p = tokenPopup();
+    if (p?.component !== lastPopupKind) { lastPopupKind = p?.component; setMentionIndex(0); }
+    else if (mentionIndex() >= (p?.items.length ?? 0)) setMentionIndex(0);
   });
 
   createEffect(() => {
@@ -488,24 +479,29 @@ export function Composer(props: ComposerProps) {
     }
   };
 
+  const applyToken = (m: MentionToken, insertion: string, caretAdvance: number, dismiss: () => void) => {
+    props.onInvalidatePromptRetry?.();
+    const { value, caret } = replaceToken(text(), m, insertion, caretAdvance);
+    updateDraftText(value);
+    setCaretPos(caret);
+    dismiss();
+    textareaRef?.focus();
+    queueMicrotask(() => {
+      if (textareaRef) textareaRef.selectionStart = textareaRef.selectionEnd = caret;
+      autoResize();
+    });
+  };
   const applyMention = (path: string) => {
     const m = activeMention();
     if (!m) return;
-    props.onInvalidatePromptRetry?.();
-    const val = text();
     const insertion = formatMentionInsertion(path);
-    const next = val.slice(0, m.start) + insertion + val.slice(m.end);
-    const nextCaret = m.start + insertion.length;
-    updateDraftText(next);
-    setCaretPos(nextCaret);
-    setMentionDismissed(path.endsWith("/") ? false : true);
-    textareaRef?.focus();
-    queueMicrotask(() => {
-      if (textareaRef) {
-        textareaRef.selectionStart = textareaRef.selectionEnd = nextCaret;
-      }
-      autoResize();
-    });
+    applyToken(m, insertion, insertion.length, () => setMentionDismissed(path.endsWith("/") ? false : true));
+  };
+  const applySkill = (name: string) => {
+    const m = activeSkill();
+    if (!m) return;
+    const { insertion, caretAdvance } = formatSkillInsertion(name, text().slice(m.end));
+    applyToken(m, insertion, caretAdvance, () => setSkillDismissed(true));
   };
 
   const ingestFiles = async (fileList: FileList | File[]) => {
@@ -716,8 +712,7 @@ export function Composer(props: ComposerProps) {
     setCaretPos(0);
     setAttachments([]);
     persistCurrentDraft(targetSid);
-    setSlashDismissed(false);
-    setMentionDismissed(false);
+    setPopupsDismissed(false);
     queueMicrotask(() => {
       autoResize();
       focusElementSafely(textareaRef);
@@ -801,28 +796,27 @@ export function Composer(props: ComposerProps) {
       }
     }
 
-    const mentions = mentionCandidates();
-    if (mentions.length > 0 && activeMention()) {
+    const popup = tokenPopup();
+    if (popup) {
       if (ev.key === "ArrowDown") {
         ev.preventDefault();
-        setMentionIndex((i) => (i + 1) % mentions.length);
+        setMentionIndex((i) => (i + 1) % popup.items.length);
         return;
       }
       if (ev.key === "ArrowUp") {
         ev.preventDefault();
-        setMentionIndex((i) => (i - 1 + mentions.length) % mentions.length);
+        setMentionIndex((i) => (i - 1 + popup.items.length) % popup.items.length);
         return;
       }
       if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey)) {
         ev.preventDefault();
-        const chosen = mentions[mentionIndex()];
-        if (chosen) applyMention(chosen);
+        if (popup.items[mentionIndex()]) popup.pick(mentionIndex());
         return;
       }
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
-        setMentionDismissed(true);
+        popup.dismiss();
         return;
       }
     }
@@ -1114,24 +1108,26 @@ export function Composer(props: ComposerProps) {
         </div>
       </Show>
 
-      <Show when={mentionCandidates().length > 0}>
-        <div class="slash-popup" data-component="mention-popup" role="listbox" aria-label="Workspace files">
-          <For each={mentionCandidates()}>
-            {(filePath, idx) => (
-              <button
-                id={`mention-file-${idx()}`}
-                type="button"
-                role="option"
-                aria-selected={mentionIndex() === idx()}
-                class={`slash-item ${mentionIndex() === idx() ? "selected" : ""}`}
-                onClick={() => applyMention(filePath)}
-              >
-                <span class="slash-name">@<BidiLabel text={filePath} /></span>
-                <span class="slash-desc">{filePath.endsWith("/") ? "directory" : "file"}</span>
-              </button>
-            )}
-          </For>
-        </div>
+      <Show when={tokenPopup()}>
+        {(popup) => (
+          <div class="slash-popup" data-component={popup().component} role="listbox" aria-label={popup().label}>
+            <For each={popup().items}>
+              {(item, idx) => (
+                <button
+                  id={`${popup().idPrefix}-${idx()}`}
+                  type="button"
+                  role="option"
+                  aria-selected={mentionIndex() === idx()}
+                  class={`slash-item ${mentionIndex() === idx() ? "selected" : ""}`}
+                  onClick={() => popup().pick(idx())}
+                >
+                  <span class="slash-name">{popup().sigil}<BidiLabel text={item.text} /></span>
+                  <span class="slash-desc">{item.detail}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        )}
       </Show>
 
       <div
@@ -1198,12 +1194,12 @@ export function Composer(props: ComposerProps) {
           aria-label="Message input"
           aria-autocomplete="list"
           aria-controls="composer-slash-listbox"
-          aria-expanded={matchingCommands().length > 0 || mentionCandidates().length > 0}
+          aria-expanded={matchingCommands().length > 0 || Boolean(tokenPopup())}
           aria-activedescendant={
             matchingCommands().length > 0
               ? `slash-cmd-${slashIndex()}`
-              : mentionCandidates().length > 0
-                ? `mention-file-${mentionIndex()}`
+              : tokenPopup()
+                ? `${tokenPopup()!.idPrefix}-${mentionIndex()}`
                 : undefined
           }
           placeholder={
@@ -1220,8 +1216,7 @@ export function Composer(props: ComposerProps) {
             updateDraftText(e.currentTarget.value);
             setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
             setHistoryCursor(-1);
-            setSlashDismissed(false);
-            setMentionDismissed(false);
+            setPopupsDismissed(false);
             autoResize();
           }}
           onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
