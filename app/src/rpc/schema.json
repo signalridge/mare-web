@@ -15803,6 +15803,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",
@@ -19883,6 +19890,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",
@@ -21704,6 +21718,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",
@@ -24018,6 +24039,13 @@
               "null"
             ]
           },
+          "precomputed": {
+            "description": "The summary was written in the background before compaction was due.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "pruned_count": {
             "type": [
               "integer",
@@ -24134,7 +24162,7 @@
       "retain": false,
       "on_error": "continue",
       "public": true,
-      "doc": "Best-effort compaction pipeline stage diagnostic.",
+      "doc": "Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, or `precomputed`: swapping in the summary written in the background, before the configured stages.",
       "data_schema": {
         "additionalProperties": true,
         "properties": {
@@ -25456,6 +25484,13 @@
                         ]
                       },
                       "summary": true,
+                      "precomputed": {
+                        "description": "The summary was written in the background before compaction was due.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
                       "stalled": {
                         "type": [
                           "boolean",
@@ -26091,6 +26126,13 @@
                     ]
                   },
                   "summary": true,
+                  "precomputed": {
+                    "description": "The summary was written in the background before compaction was due.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
                   "stalled": {
                     "type": [
                       "boolean",
