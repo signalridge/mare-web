@@ -540,7 +540,7 @@ export function createSessionsSlice(ctx: StoreContext) {
   }
 
   async function loadSessionWithRetry(sessionId: string, transGen: number): Promise<LiveSession> {
-    const retryDelaysMs = [60, 150, 300];
+    const retryDelaysMs = [60, 150, 300, 600, 1000, 1500, 2000];
     for (let attempt = 0; ; attempt++) {
       try {
         return await rpc.call<LiveSession>("session.load", { session_id: sessionId });
@@ -1246,6 +1246,10 @@ export function createSessionsSlice(ctx: StoreContext) {
     myTransGen: number,
     refreshArchived = false,
   ): Promise<void> {
+    const retiredSummary =
+      (activeSession()?.session_id === sessionId ? activeSession() : undefined) ??
+      sessions().find((s) => s.session_id === sessionId);
+    const retiredParentId = nonEmptyStr(retiredSummary?.parent_session_id);
     runtime.visitedSessionIds.delete(sessionId);
     deferredCloses.forget(sessionId);
     actions.clearLocallyDismissedOverlays(sessionId);
@@ -1279,7 +1283,14 @@ export function createSessionsSlice(ctx: StoreContext) {
           !s.archived,
       );
       if (remaining.length > 0) {
-        await switchSession(remaining[0]!.session_id);
+        const previews = signals.sessionPreviews();
+        const nextTarget =
+          (retiredParentId ? remaining.find((s) => s.session_id === retiredParentId) : undefined) ??
+          remaining.find((s) =>
+            Boolean(nonEmptyStr(s.name) || nonEmptyStr(s.leaf_entry_id) || nonEmptyStr(s.path) || previews[s.session_id]),
+          ) ??
+          remaining[0]!;
+        await switchSession(nextTarget.session_id);
         if (
           !activeSession() &&
           !isSessionTransitionInFlight() &&
