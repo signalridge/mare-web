@@ -140,6 +140,56 @@ test("scrolling up loads an earlier page, keeps the rows in place, and retries a
   }
 });
 
+test("an earlier page that arrives during the scroll keeps the top row in place", async ({ page }) => {
+  // The page is much taller than the loaded rows, so the kept offset is past the old scroll range.
+  const { server } = await startHistoryServer(turns(400), (reply) => reply());
+  try {
+    await page.goto(`${server.baseUrl}/ui/`);
+    await waitForConnected(page, { requireLiveSync: true });
+    await expect(page.getByText("Question 399.")).toBeVisible();
+    const before = await page.locator(".timeline-scroll").evaluate(async (el) => {
+      el.scrollTop = 0;
+      // The rows of the new position are drawn by the scroll event, before this frame's callbacks.
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const top = [...el.querySelectorAll(".entry-row")].find((row) => row.textContent?.includes("Question 375."));
+      return top?.getBoundingClientRect().top;
+    });
+    await expect(page.locator(".entry-row", { hasText: "Question 374." })).toBeAttached();
+    await page.waitForTimeout(400);
+    expect(before).toBeDefined();
+    await expect(page.locator(".entry-row", { hasText: "Question 375." })).toBeInViewport();
+    expect(Math.abs((await rowTop(page, "Question 375.")) - before!)).toBeLessThanOrEqual(2);
+  } finally {
+    await server.close();
+  }
+});
+
+test("rows that stay on screen keep their heights when a short earlier page arrives", async ({ page }) => {
+  // Only 6 items are left, so the rows on screen before and after share indexes.
+  const { server, reads } = await startHistoryServer(turns(28), (reply) => reply());
+  const scroller = page.locator(".timeline-scroll");
+  try {
+    await page.goto(`${server.baseUrl}/ui/`);
+    await waitForConnected(page, { requireLiveSync: true });
+    await expect(page.getByText("Question 27.")).toBeVisible();
+    await scroller.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect(page.locator(".entry-row", { hasText: "Question 2." })).toBeAttached();
+    await page.waitForTimeout(400);
+    expect(reads.length).toBe(2);
+    const gaps = await scroller.evaluate((el) => {
+      const rows = [...el.querySelectorAll(".entry-row")]
+        .map((row) => row.getBoundingClientRect())
+        .sort((a, b) => a.top - b.top);
+      return rows.slice(1).map((row, i) => Math.round(row.top - rows[i]!.bottom));
+    });
+    expect(gaps.filter((gap) => Math.abs(gap) > 1)).toEqual([]);
+  } finally {
+    await server.close();
+  }
+});
+
 test("a window shorter than the viewport loads earlier pages until it is filled", async ({ page }) => {
   // Injected context is not shown, so the newest 50 items draw a single row.
   const hidden = Array.from({ length: 49 }, (_, i) => ({

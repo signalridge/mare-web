@@ -26,7 +26,7 @@ import {
   stripBidiControls,
   type WireNode,
 } from "@mare-web/node-renderer";
-import { createVirtualizer } from "@tanstack/solid-virtual";
+import { createVirtualizer, elementScroll } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import { historyStrings } from "../lib/strings/history";
 import { focusElementSafely, formatErrorText, isComposingKeyEvent, workspaceBasename } from "../lib/utils";
@@ -1189,6 +1189,7 @@ export function Timeline(props: {
   expandSignal?: { seq: number; expanded: boolean };
 }) {
   let scrollRef!: HTMLDivElement;
+  let innerRef: HTMLDivElement | undefined;
   let searchInputRef: HTMLInputElement | undefined;
   const [stickBottom, setStickBottom] = createSignal(true);
   const [searchQuery, setSearchQuery] = createSignal("");
@@ -1260,10 +1261,20 @@ export function Timeline(props: {
     overscan: 6,
     // Keeps the row at the top of the viewport in place when an older page is put before it.
     anchorTo: "end",
+    // The virtualizer writes that offset before the render sets the new height, and the browser
+    // would clamp it to the old scroll range. Set the height first.
+    scrollToFn: (offset, options, instance) => {
+      if (innerRef) innerRef.style.height = `${instance.getTotalSize()}px`;
+      elementScroll(offset, options, instance);
+    },
     get paddingStart() {
       return hasOlder(props.history) ? OLDER_SENTINEL_HEIGHT : 0;
     },
   });
+
+  // Rows are drawn per key, so a row keeps its element, measured size and open cards when an older
+  // page moves it to another index.
+  const virtualRows = createMemo(() => new Map(virtualizer.getVirtualItems().map((row) => [row.key, row])));
 
   // The next older page is read once the first row shows. A failed read waits for Retry.
   const loadOlderIfAtTop = () => {
@@ -1678,6 +1689,7 @@ export function Timeline(props: {
         >
           <SearchHighlightProvider query={activeSearchQuery}>
             <div
+              ref={innerRef}
               class="timeline-inner"
               style={{ height: `${virtualizer.getTotalSize()}px` }}
             >
@@ -1696,18 +1708,19 @@ export function Timeline(props: {
                   </Show>
                 </div>
               </Show>
-              <For each={virtualizer.getVirtualItems()}>
-                {(vRow) => {
-                  const entry = () => props.entries[vRow.index];
-                  const isMatch = () => matchingEntryIndexSet().has(vRow.index);
-                  const isCurrentMatch = () => activeMatchEntryIndex() === vRow.index;
+              <For each={virtualizer.getVirtualItems().map((row) => row.key)}>
+                {(key) => {
+                  const vRow = () => virtualRows().get(key)!;
+                  const entry = () => props.entries[vRow().index];
+                  const isMatch = () => matchingEntryIndexSet().has(vRow().index);
+                  const isCurrentMatch = () => activeMatchEntryIndex() === vRow().index;
                   const canRetryThis = () =>
                     !props.busy &&
                     Boolean(props.onRetryTurn) &&
-                    vRow.index === props.entries.length - 1;
+                    vRow().index === props.entries.length - 1;
                   return (
                     <div
-                      data-index={vRow.index}
+                      data-index={vRow().index}
                       ref={(el) => {
                         // measureElement also registers the row with the virtualizer's shared
                         // border-box ResizeObserver, which handles later size changes.
@@ -1721,7 +1734,7 @@ export function Timeline(props: {
                         top: 0,
                         left: 0,
                         width: "100%",
-                        transform: `translateY(${vRow.start}px)`,
+                        transform: `translateY(${vRow().start}px)`,
                       }}
                     >
                       <Show when={entry()}>
@@ -1736,7 +1749,7 @@ export function Timeline(props: {
                             expandSignal={props.expandSignal}
                             canFork={canForkTimelineEntry(
                               props.entries,
-                              vRow.index,
+                              vRow().index,
                               hasOlder(props.history),
                               firstCompletedIdx(),
                             )}
