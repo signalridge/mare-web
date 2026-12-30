@@ -2826,6 +2826,36 @@ export interface RpcMethods {
     wire_route?: string;
   };
   };
+  "locale.get": {
+    params: Record<string, never>;
+    result: {
+    locale: string;
+    preference: string;
+    source: "option" | "system" | "default";
+  };
+  };
+  "locale.list": {
+    params: Record<string, never>;
+    result: {
+    data: Array<{
+      code: string;
+      fallback?: string;
+      label: string;
+      origin: string;
+    }>;
+  };
+  };
+  "locale.select": {
+    params: {
+    locale: string;
+    save?: boolean;
+  };
+    result: {
+    locale: string;
+    preference: string;
+    source: "option" | "system" | "default";
+  };
+  };
   "mcp.connect": {
     params: {
     server: string;
