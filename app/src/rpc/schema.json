@@ -31118,7 +31118,7 @@
       "retain": false,
       "on_error": "continue",
       "public": false,
-      "doc": "Interactive UI resumed after suspend.",
+      "doc": "The terminal came back (after suspend, or a detachable session was attached again).",
       "data_schema": {
         "type": "object"
       },
