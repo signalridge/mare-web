@@ -16,6 +16,8 @@ import {
 import { BidiLabel, BidiText, SplitHighlightPath, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
+import { t } from "../i18n";
+import { formatStatusLabel } from "../i18n/format";
 import type { ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
 import {
@@ -258,9 +260,11 @@ export function ToolCard(props: {
         </span>
         <span class="inline-flex items-center gap-1.5 text-[13px] text-dim-foreground tabular-nums shrink-0">
           <span>
-            {props.tool.resultStatus === "persist-failed" || props.tool.resultStatus === "persist_failed"
-              ? "persist failed"
-              : props.tool.status}
+            {formatStatusLabel(
+              props.tool.resultStatus === "persist-failed" || props.tool.resultStatus === "persist_failed"
+                ? "persist-failed"
+                : props.tool.status,
+            )}
           </span>
           <ChevronRight size={14} class="collapsible-chevron" aria-hidden="true" />
         </span>
@@ -276,7 +280,7 @@ export function ToolCard(props: {
                 onClick={() => setShowRaw((v) => !v)}
               >
                 <Braces size={12} aria-hidden="true" />
-                <span>{showRaw() ? "Rich view" : "Raw payload"}</span>
+                <span>{showRaw() ? t("tool.richView") : t("tool.rawPayload")}</span>
               </Button>
             </div>
           </Show>
@@ -287,7 +291,7 @@ export function ToolCard(props: {
               <>
                 <Show when={hasArguments()}>
                   <div class="tool-section">
-                    <div class="tool-section-label">Arguments</div>
+                    <div class="tool-section-label">{t("tool.arguments")}</div>
                     <pre class="tool-pre">
                       <BidiLabel text={argumentsText()} />
                     </pre>
@@ -297,7 +301,7 @@ export function ToolCard(props: {
                 <Show when={diffProps()}>
                   {(dp) => (
                     <div class="tool-section">
-                      <div class="tool-section-label">Diff</div>
+                      <div class="tool-section-label">{t("tool.diff")}</div>
                       <DiffView {...dp()} />
                     </div>
                   )}
@@ -305,13 +309,15 @@ export function ToolCard(props: {
 
                 <Show when={bodyText()}>
                   <div class="tool-section">
-                    <div class="tool-section-label">{props.tool.isError ? "Error" : "Output"}</div>
+                    <div class="tool-section-label">
+                      {props.tool.isError ? t("tool.error") : t("tool.output")}
+                    </div>
                     <pre class="tool-pre" classList={{ "text-destructive": props.tool.isError }}>
                       <BidiText text={bodyText()} />
                     </pre>
                     <Show when={isTruncatedOutput()}>
                       <Button size="sm" class="mt-2" onClick={() => setShowFullOutput(true)}>
-                        Show full output ({rawBodyText().length} chars)
+                        {t("tool.showFullOutput", { count: rawBodyText().length })}
                       </Button>
                     </Show>
                   </div>
@@ -319,20 +325,20 @@ export function ToolCard(props: {
 
                 <Show when={extraDetails()}>
                   <div class="tool-section">
-                    <div class="tool-section-label">Details</div>
+                    <div class="tool-section-label">{t("tool.details")}</div>
                     <pre class="tool-pre"><BidiText text={extraDetails()} /></pre>
                   </div>
                 </Show>
 
                 <Show when={props.tool.images && props.tool.images.length > 0}>
                   <div class="tool-section">
-                    <div class="tool-section-label">Images</div>
+                    <div class="tool-section-label">{t("tool.images")}</div>
                     <For each={props.tool.images}>
                       {(img) => (
                         <Show when={img.data}>
                           <img
                             src={`data:${img.mime};base64,${img.data}`}
-                            alt={img.path ? stripBidiControls(img.path) : "tool image"}
+                            alt={img.path ? stripBidiControls(img.path) : t("tool.imageAlt")}
                             class="max-w-full rounded-sm"
                           />
                         </Show>
@@ -342,7 +348,7 @@ export function ToolCard(props: {
                 </Show>
 
                 <Show when={!hasAnyBody()}>
-                  <div class="text-dim-foreground text-[13px]">No arguments or output</div>
+                  <div class="text-dim-foreground text-[13px]">{t("tool.noArgsOrOutput")}</div>
                 </Show>
               </>
             }

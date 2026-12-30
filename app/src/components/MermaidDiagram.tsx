@@ -1,6 +1,8 @@
 import { Check, Code2, Copy, Eye, Workflow } from "lucide-solid";
 import { copyCodeToClipboard, useThemeAppearance } from "@mare-web/node-renderer";
 import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { t } from "../i18n";
+import { createStableAnnouncement } from "../i18n/format";
 import { Button } from "./ui/button";
 
 let renderCounter = 0;
@@ -73,6 +75,10 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
   const [renderError, setRenderError] = createSignal<string | null>(null);
   const [viewMode, setViewMode] = createSignal<"diagram" | "source">("diagram");
   const [copied, setCopied] = createSignal(false);
+  const copiedAnnouncement = createStableAnnouncement(
+    () => (copied() ? "copied" : ""),
+    () => (copied() ? t("mermaid.copiedAnnouncement") : ""),
+  );
   let diagramTabRef: HTMLSpanElement | undefined;
   let sourceTabRef: HTMLSpanElement | undefined;
 
@@ -215,7 +221,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
         </span>
         <div class="flex items-center gap-2">
           <Show when={svg()}>
-            <div class="segmented-tabs" role="tablist" aria-label="Mermaid view mode">
+            <div class="segmented-tabs" role="tablist" aria-label={t("mermaid.viewModeAria")}>
               <span
                 ref={diagramTabRef}
                 id={`${diagramId}-tab-diagram`}
@@ -236,7 +242,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
                 }}
               >
                 <Eye size={12} aria-hidden="true" />
-                <span>Diagram</span>
+                <span>{t("mermaid.diagram")}</span>
               </span>
               <span
                 ref={sourceTabRef}
@@ -258,7 +264,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
                 }}
               >
                 <Code2 size={12} aria-hidden="true" />
-                <span>Source</span>
+                <span>{t("mermaid.source")}</span>
               </span>
             </div>
           </Show>
@@ -275,10 +281,10 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
                 <Copy size={12} />
               </span>
             </span>
-            <span>{copied() ? "Copied" : "Copy"}</span>
+            <span>{copied() ? t("mermaid.copied") : t("mermaid.copy")}</span>
           </Button>
           <span class="sr-only" role="status" aria-live="polite">
-            {copied() ? "Mermaid source copied to clipboard" : ""}
+            {copiedAnnouncement()}
           </span>
         </div>
       </div>
@@ -300,7 +306,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
             <div>
               <Show when={renderError()}>
                 <div class="px-3 py-1.5 text-[13px] text-warning border-b border-border">
-                  Mermaid source shown ({renderError()})
+                  {t("mermaid.sourceShown", { error: renderError()! })}
                 </div>
               </Show>
               <pre class="font-mono text-[13px] leading-relaxed p-3 m-0 overflow-x-auto">
@@ -314,7 +320,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
               class="mermaid-svg-stage"
               role="region"
               tabIndex={0}
-              aria-label="Rendered Mermaid diagram"
+              aria-label={t("mermaid.renderedAria")}
               innerHTML={renderedSvg()}
             />
           )}

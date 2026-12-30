@@ -1,6 +1,7 @@
 import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "../i18n";
+import { createStableAnnouncement } from "../i18n/format";
 import type { ApprovalDecision, ApprovalRequestParams, SessionSummary } from "../rpc/types";
 import type { PendingApproval } from "../state/store";
 import { DiffView } from "./DiffView";
@@ -130,6 +131,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const [answered, setAnswered] = createSignal(false);
   const [reason, setReason] = createSignal("");
   const [diffReviewed, setDiffReviewed] = createSignal(false);
+  const diffReviewedAnnouncement = createStableAnnouncement(
+    () => (diffReviewed() ? "reviewed" : ""),
+    () => (diffReviewed() ? t("approval.diffReviewedAnnouncement") : ""),
+  );
   let cardRef: HTMLDivElement | undefined;
   const headingId = createUniqueId();
   const blockNoticeId = createUniqueId();
@@ -358,7 +363,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             </div>
           </Show>
           <span class="sr-only" role="status" aria-live="polite">
-            {diffReviewed() ? t("approval.diffReviewedAnnouncement") : ""}
+            {diffReviewedAnnouncement()}
           </span>
         </Show>
 

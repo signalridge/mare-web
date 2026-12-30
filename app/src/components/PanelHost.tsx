@@ -19,6 +19,8 @@ import {
   resolveMountGeneration,
   resolvePanelAllowedMethods,
 } from "../lib/panel-helpers";
+import { t } from "../i18n";
+import { formatLocalizedUnavailableDetail } from "../i18n/format";
 
 export interface PanelHostProps {
   panel: PanelView;
@@ -63,12 +65,16 @@ export function PanelHost(props: PanelHostProps) {
 
   const unavailable = createMemo(() => {
     if (!props.panel.ready) {
-      return formatUnavailableReason(props.panel.unavailable_reason);
+      const reason = formatUnavailableReason(props.panel.unavailable_reason);
+      return {
+        code: reason.code,
+        detail: formatLocalizedUnavailableDetail(reason),
+      };
     }
     if (props.panel.scope === "session" && (!props.sessionId || !props.sessionEpoch)) {
       return {
         code: "session_unavailable",
-        detail: "Session-scoped panel requires an active session",
+        detail: t("panel.sessionUnavailable"),
       };
     }
     return null;
@@ -118,7 +124,7 @@ export function PanelHost(props: PanelHostProps) {
       exactOrigin = validateExactParentOrigin(rawOrigin);
     } catch (err) {
       const code = err instanceof PanelSdkError ? err.code : "invalid_origin";
-      const message = err instanceof Error ? err.message : "Invalid host origin";
+      const message = err instanceof Error ? err.message : t("panel.invalidOrigin");
       setActiveBridge(null);
       setErrorInfo({ code, message });
       setBridgeState("error");
@@ -185,14 +191,11 @@ export function PanelHost(props: PanelHostProps) {
         }
 
         if (opened.mount_generation && opened.mount_generation !== expectedMountGen) {
-          throw new PanelSdkError(
-            "stale_mount",
-            "Panel mount generation changed while opening instance",
-          );
+          throw new PanelSdkError("stale_mount", t("panel.staleMount"));
         }
 
         if (typeof opened.entry_url !== "string" || !opened.entry_url.trim()) {
-          throw new PanelSdkError("invalid_entry_url", "Panel entry URL is missing");
+          throw new PanelSdkError("invalid_entry_url", t("panel.missingEntryUrl"));
         }
         const safeEntryUrl = opened.entry_url.trim();
         if (!frameHostRef || cleanedUp || mountAc.signal.aborted) {
@@ -246,7 +249,7 @@ export function PanelHost(props: PanelHostProps) {
           onCall: (method, params, ctx) => {
             if (!props.callPanel) {
               return Promise.reject(
-                new PanelSdkError("method_unavailable", "Panel RPC mediator is unavailable"),
+                new PanelSdkError("method_unavailable", t("panel.rpcUnavailable")),
               );
             }
             return props.callPanel(opened.instance_id, method, params, ctx, panel);
@@ -287,7 +290,7 @@ export function PanelHost(props: PanelHostProps) {
         const code = err instanceof PanelSdkError ? err.code : "open_failed";
         closeOpenedInstance(code);
         if (cleanedUp || mountAc.signal.aborted) return;
-        const message = err instanceof Error ? err.message : "Failed to open panel";
+        const message = err instanceof Error ? err.message : t("panel.openFailed");
         setErrorInfo({ code, message });
         setBridgeState("error");
         props.onStatusChange?.("error");
@@ -352,7 +355,7 @@ export function PanelHost(props: PanelHostProps) {
       <Show when={!unavailable() && !errorInfo()}>
         <Show when={bridgeState() === "handshaking" || bridgeState() === "init_sent"}>
           <div class="panel-host-loading" data-component="panel-loading">
-            Connecting sandboxed panel…
+            {t("panel.connecting")}
           </div>
         </Show>
         <div ref={frameHostRef} class="panel-host-frame" />

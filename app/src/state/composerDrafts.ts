@@ -1,4 +1,5 @@
 import { stripBidiControls } from "@mare-web/node-renderer";
+import { t } from "../i18n";
 import type { SessionSummary } from "../rpc/types";
 import type { ComposerAttachment } from "./store";
 
@@ -303,7 +304,7 @@ export function resolveSessionDisplayTitle(
   previews?: Record<string, string>,
   disambiguateUnnamed = false,
 ): string {
-  if (!session) return "New thread";
+  if (!session) return t("sidebar.newThread");
   const explicitName = typeof session.name === "string" ? stripBidiControls(session.name).trim() : "";
   if (explicitName) return explicitName;
   const preview = previews?.[session.session_id];
@@ -311,5 +312,7 @@ export function resolveSessionDisplayTitle(
     const clean = stripBidiControls(preview).trim();
     if (clean) return clean;
   }
-  return disambiguateUnnamed ? `New thread · ${session.session_id.slice(0, 6)}` : "New thread";
+  return disambiguateUnnamed
+    ? t("sidebar.newThreadShort", { id: session.session_id.slice(0, 6) })
+    : t("sidebar.newThread");
 }

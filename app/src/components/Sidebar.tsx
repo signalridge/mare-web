@@ -15,6 +15,8 @@ import {
 } from "lucide-solid";
 import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { t } from "../i18n";
+import { formatRelativeTime, formatShortDuration, formatStatusLabel } from "../i18n/format";
 import type { SessionSummary, SubagentSummary } from "../rpc/types";
 import { resolveSessionDisplayTitle } from "../state/composerDrafts";
 import type { DiffStatTotals } from "./tool-registry";
@@ -43,36 +45,30 @@ function sessionTimestampMs(s: SessionSummary): number | undefined {
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : undefined;
 }
 
-function formatRelativeTime(tsMs?: number): string {
-  if (tsMs === undefined || !Number.isFinite(tsMs) || tsMs <= 0) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
-  if (diffSec < 60) return "just now";
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  return `${days}d ago`;
-}
+type TimeBucketKey = "today" | "yesterday" | "week" | "older";
 
-function getTimeBucket(tsMs?: number): "Today" | "Yesterday" | "Previous 7 days" | "Older" {
-  if (tsMs === undefined || !Number.isFinite(tsMs) || tsMs <= 0) return "Older";
+function getTimeBucket(tsMs?: number): TimeBucketKey {
+  if (tsMs === undefined || !Number.isFinite(tsMs) || tsMs <= 0) return "older";
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const oneDay = 86_400_000;
-  if (tsMs >= startOfToday) return "Today";
-  if (tsMs >= startOfToday - oneDay) return "Yesterday";
-  if (tsMs >= startOfToday - oneDay * 7) return "Previous 7 days";
-  return "Older";
+  if (tsMs >= startOfToday) return "today";
+  if (tsMs >= startOfToday - oneDay) return "yesterday";
+  if (tsMs >= startOfToday - oneDay * 7) return "week";
+  return "older";
 }
 
-function formatShortDuration(startedMs?: number, endedMs?: number): string {
-  if (!startedMs || !Number.isFinite(startedMs) || startedMs <= 0) return "";
-  const end = endedMs && endedMs >= startedMs ? endedMs : Date.now();
-  const diffSec = Math.max(0, Math.round((end - startedMs) / 1000));
-  if (diffSec < 60) return `${diffSec}s`;
-  const mins = Math.floor(diffSec / 60);
-  return `${mins}m`;
+function timeBucketLabel(key: TimeBucketKey): string {
+  switch (key) {
+    case "today":
+      return t("sidebar.bucketToday");
+    case "yesterday":
+      return t("sidebar.bucketYesterday");
+    case "week":
+      return t("sidebar.bucketWeek");
+    case "older":
+      return t("sidebar.bucketOlder");
+  }
 }
 
 export interface SidebarChildNode {
@@ -260,7 +256,7 @@ export function Sidebar(props: SidebarProps) {
         kind: knownSubagent ? "subagent" : "session",
         label,
         status,
-        metaText: formatRelativeTime(sessionTimestampMs(s)) || status,
+        metaText: formatRelativeTime(sessionTimestampMs(s)) || formatStatusLabel(status),
         tooltip: `${label}\n${s.session_id}`,
       });
     }
@@ -277,8 +273,8 @@ export function Sidebar(props: SidebarProps) {
         kind: "subagent",
         label,
         status: sa.status,
-        metaText: elapsed || sa.status,
-        tooltip: [label, sa.type ? `[${sa.type}]` : "", sa.status, sa.task || ""].filter(Boolean).join(" · "),
+        metaText: elapsed || formatStatusLabel(sa.status),
+        tooltip: [label, sa.type ? `[${sa.type}]` : "", formatStatusLabel(sa.status), sa.task || ""].filter(Boolean).join(" · "),
       });
     }
 
@@ -340,22 +336,17 @@ export function Sidebar(props: SidebarProps) {
   });
 
   const grouped = createMemo(() => {
-    const order: Array<"Today" | "Yesterday" | "Previous 7 days" | "Older"> = [
-      "Today",
-      "Yesterday",
-      "Previous 7 days",
-      "Older",
-    ];
-    const buckets = new Map<string, SessionSummary[]>();
+    const order: TimeBucketKey[] = ["today", "yesterday", "week", "older"];
+    const buckets = new Map<TimeBucketKey, SessionSummary[]>();
     for (const s of filteredRoots()) {
-      const label = getTimeBucket(sessionTimestampMs(s));
-      const list = buckets.get(label) ?? [];
+      const key = getTimeBucket(sessionTimestampMs(s));
+      const list = buckets.get(key) ?? [];
       list.push(s);
-      buckets.set(label, list);
+      buckets.set(key, list);
     }
     return order
-      .filter((label) => (buckets.get(label)?.length ?? 0) > 0)
-      .map((label) => ({ label, items: buckets.get(label)! }));
+      .filter((key) => (buckets.get(key)?.length ?? 0) > 0)
+      .map((key) => ({ key, label: timeBucketLabel(key), items: buckets.get(key)! }));
   });
 
   const toggleParentTree = (parentId: string, currentlyExpanded: boolean) => {
@@ -367,7 +358,7 @@ export function Sidebar(props: SidebarProps) {
       id="sessions-sidebar"
       class={`sidebar ${props.open ? "" : "collapsed"}`}
       data-component="sidebar"
-      aria-label="Sessions"
+      aria-label={t("sidebar.regionAria")}
       aria-hidden={!props.open}
       inert={!props.open || Boolean(props.inert)}
     >
@@ -382,8 +373,8 @@ export function Sidebar(props: SidebarProps) {
               <button
                 type="button"
                 class="icon-btn btn-icon-sm sidebar-collapse-btn"
-                aria-label="Collapse sessions sidebar"
-                title="Collapse sidebar (Ctrl+B)"
+                aria-label={t("sidebar.collapseAria")}
+                title={t("sidebar.collapseTitle")}
                 onClick={() => props.onToggleCollapse?.()}
               >
                 <PanelLeft size={15} aria-hidden="true" />
@@ -394,7 +385,7 @@ export function Sidebar(props: SidebarProps) {
                 ref={closeBtnRef}
                 type="button"
                 class="icon-btn btn-icon-sm sidebar-close-btn"
-                aria-label="Close sessions sidebar"
+                aria-label={t("sidebar.closeAria")}
                 onClick={() => props.onClose?.()}
               >
                 <X size={15} aria-hidden="true" />
@@ -405,8 +396,8 @@ export function Sidebar(props: SidebarProps) {
         <button
           type="button"
           class="sidebar-new-btn"
-          aria-label="New thread"
-          title="New thread (Ctrl+Shift+O)"
+          aria-label={t("sidebar.newThread")}
+          title={t("sidebar.newThreadTitle")}
           disabled={props.creatingSession}
           onClick={() => {
             setQuery("");
@@ -414,7 +405,7 @@ export function Sidebar(props: SidebarProps) {
           }}
         >
           <SquarePen size={14} aria-hidden="true" />
-          <span>New thread</span>
+          <span>{t("sidebar.newThread")}</span>
         </button>
         <div class="sidebar-search-wrap">
           <span class="sidebar-search-icon" aria-hidden="true">
@@ -424,8 +415,8 @@ export function Sidebar(props: SidebarProps) {
             ref={searchInputRef}
             type="text"
             class="sidebar-search"
-            aria-label="Search sessions"
-            placeholder="Filter threads…"
+            aria-label={t("sidebar.searchAria")}
+            placeholder={t("sidebar.searchPlaceholder")}
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -448,15 +439,15 @@ export function Sidebar(props: SidebarProps) {
           when={filteredRoots().length > 0}
           fallback={
             <div style={{ padding: "16px 10px", color: "var(--text-dim)", "font-size": "13px" }}>
-              <Show when={query().trim()} fallback="No sessions">
+              <Show when={query().trim()} fallback={t("sidebar.noSessions")}>
                 <div class="flex flex-col items-start gap-2">
-                  <span>No matching sessions</span>
+                  <span>{t("sidebar.noMatchingSessions")}</span>
                   <button
                     type="button"
                     class="btn btn-sm"
                     onClick={() => setQuery("")}
                   >
-                    Clear filter
+                    {t("sidebar.clearFilter")}
                   </button>
                 </div>
               </Show>
@@ -524,8 +515,10 @@ export function Sidebar(props: SidebarProps) {
                           const kids = allChildren();
                           const hasSession = kids.some((c) => c.kind === "session");
                           const hasSubagent = kids.some((c) => c.kind === "subagent");
-                          if (hasSession && hasSubagent) return "child threads";
-                          return hasSubagent ? "subagents" : "forked sessions";
+                          if (hasSession && hasSubagent) return t("sidebar.groupChildThreads");
+                          return hasSubagent
+                            ? t("sidebar.groupSubagents")
+                            : t("sidebar.groupForkedSessions");
                         };
                         return (
                           <li class="sidebar-tree-group">
@@ -534,7 +527,17 @@ export function Sidebar(props: SidebarProps) {
                                 <button
                                   type="button"
                                   class="sidebar-tree-chevron"
-                                  aria-label={isTreeExpanded() ? `Collapse ${childGroupLabel()} for ${title()}` : `Expand ${childGroupLabel()} for ${title()}`}
+                                  aria-label={
+                                    isTreeExpanded()
+                                      ? t("sidebar.collapseChildrenAria", {
+                                          group: childGroupLabel(),
+                                          title: title(),
+                                        })
+                                      : t("sidebar.expandChildrenAria", {
+                                          group: childGroupLabel(),
+                                          title: title(),
+                                        })
+                                  }
                                   aria-expanded={isTreeExpanded()}
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -558,7 +561,7 @@ export function Sidebar(props: SidebarProps) {
                                 <span class="session-item-title">
                                   <Show when={session.status === "busy"}>
                                     <span class="status-dot dot-running" aria-hidden="true" />
-                                    <span class="sr-only">Running: </span>
+                                    <span class="sr-only">{t("sidebar.runningSrPrefix")}</span>
                                   </Show>
                                   <span class="truncate">{title()}</span>
                                 </span>
@@ -589,8 +592,8 @@ export function Sidebar(props: SidebarProps) {
                                 <button
                                   type="button"
                                   class="icon-btn btn-icon-sm session-action-btn"
-                                  title="Fork session"
-                                  aria-label={`Fork session ${title()}`}
+                                  title={t("sidebar.forkSessionTitle")}
+                                  aria-label={t("sidebar.forkSessionAria", { title: title() })}
                                   onClick={() => props.onFork(session.session_id)}
                                 >
                                   <GitFork size={13} aria-hidden="true" />
@@ -600,8 +603,8 @@ export function Sidebar(props: SidebarProps) {
                                     type="button"
                                     class="icon-btn btn-icon-sm session-action-btn"
                                     data-action="archive-session"
-                                    title="Archive session"
-                                    aria-label={`Archive session ${title()}`}
+                                    title={t("sidebar.archiveSessionTitle")}
+                                    aria-label={t("sidebar.archiveSessionAria", { title: title() })}
                                     onClick={() => props.onArchive?.(session.session_id)}
                                   >
                                     <Archive size={13} aria-hidden="true" />
@@ -610,8 +613,8 @@ export function Sidebar(props: SidebarProps) {
                                 <button
                                   type="button"
                                   class="icon-btn btn-icon-sm session-action-btn"
-                                  title="Delete session"
-                                  aria-label={`Delete session ${title()}`}
+                                  title={t("sidebar.deleteSessionTitle")}
+                                  aria-label={t("sidebar.deleteSessionAria", { title: title() })}
                                   onClick={(e) => {
                                     restoreSelectEl =
                                       (e.currentTarget
@@ -656,8 +659,12 @@ export function Sidebar(props: SidebarProps) {
                                         title={child.tooltip ? stripBidiControls(child.tooltip) : undefined}
                                         aria-label={
                                           child.kind === "session"
-                                            ? `Open forked session ${stripBidiControls(child.label)}`
-                                            : `Peek child ${stripBidiControls(child.label)}`
+                                            ? t("sidebar.openForkedAria", {
+                                                title: stripBidiControls(child.label),
+                                              })
+                                            : t("sidebar.peekChildAria", {
+                                                title: stripBidiControls(child.label),
+                                              })
                                         }
                                         onClick={() => {
                                           if (child.kind === "session") {
@@ -702,7 +709,7 @@ export function Sidebar(props: SidebarProps) {
               data-action="load-more-sessions"
               onClick={() => props.onLoadMore?.()}
             >
-              {props.loadingMore ? "Loading…" : "Load more"}
+              {props.loadingMore ? t("sidebar.loading") : t("sidebar.loadMore")}
             </Button>
           </div>
         </Show>
@@ -722,7 +729,7 @@ export function Sidebar(props: SidebarProps) {
             >
               <span class="inline-flex items-center gap-2">
                 <Archive size={13} aria-hidden="true" />
-                <span>Archived sessions</span>
+                <span>{t("sidebar.archivedSessions")}</span>
               </span>
               <Show when={(props.archivedSessions?.length ?? 0) > 0}>
                 <span class="text-[11px] text-dim-foreground tabular-nums">
@@ -737,7 +744,7 @@ export function Sidebar(props: SidebarProps) {
                   when={filteredArchived().length > 0}
                   fallback={
                     <div class="px-2 py-2 text-[12.5px] text-dim-foreground">
-                      No archived sessions
+                      {t("sidebar.noArchivedSessions")}
                     </div>
                   }
                 >
@@ -762,8 +769,8 @@ export function Sidebar(props: SidebarProps) {
                                 type="button"
                                 class="icon-btn btn-icon-sm session-action-btn"
                                 data-action="unarchive-session"
-                                title="Unarchive session"
-                                aria-label={`Unarchive session ${archTitle()}`}
+                                title={t("sidebar.unarchiveSessionTitle")}
+                                aria-label={t("sidebar.unarchiveSessionAria", { title: archTitle() })}
                                 onClick={() => props.onUnarchive?.(arch.session_id)}
                               >
                                 <ArchiveRestore size={13} aria-hidden="true" />
@@ -772,8 +779,8 @@ export function Sidebar(props: SidebarProps) {
                             <button
                               type="button"
                               class="icon-btn btn-icon-sm session-action-btn"
-                              title="Delete archived session"
-                              aria-label={`Delete archived session ${archTitle()}`}
+                              title={t("sidebar.deleteArchivedTitle")}
+                              aria-label={t("sidebar.deleteArchivedAria", { title: archTitle() })}
                               onClick={(e) => {
                                 restoreSelectEl = e.currentTarget as HTMLButtonElement;
                                 setConfirmDelete({ sessionId: arch.session_id, title: archTitle() });
@@ -795,7 +802,7 @@ export function Sidebar(props: SidebarProps) {
                       data-action="load-more-archived-sessions"
                       onClick={() => props.onLoadMoreArchived?.()}
                     >
-                      {props.loadingMoreArchived ? "Loading…" : "Load more archived"}
+                      {props.loadingMoreArchived ? t("sidebar.loading") : t("sidebar.loadMoreArchived")}
                     </Button>
                   </Show>
                 </Show>
@@ -806,7 +813,7 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       <Show when={props.onNavigateView}>
-        <nav class="sidebar-utility-footer" aria-label="Workspace tools">
+        <nav class="sidebar-utility-footer" aria-label={t("sidebar.navAria")}>
           <button
             type="button"
             class={`sidebar-utility-btn ${props.activeView === "plugins" ? "active" : ""}`}
@@ -814,7 +821,7 @@ export function Sidebar(props: SidebarProps) {
             onClick={() => props.onNavigateView?.("plugins")}
           >
             <Blocks size={14} />
-            <span>Plugins</span>
+            <span>{t("sidebar.plugins")}</span>
           </button>
           <button
             type="button"
@@ -823,7 +830,7 @@ export function Sidebar(props: SidebarProps) {
             onClick={() => props.onNavigateView?.("mcp")}
           >
             <Server size={14} />
-            <span>MCP Servers</span>
+            <span>{t("sidebar.mcpServers")}</span>
           </button>
           <button
             type="button"
@@ -832,7 +839,7 @@ export function Sidebar(props: SidebarProps) {
             onClick={() => props.onNavigateView?.("settings")}
           >
             <SlidersHorizontal size={14} />
-            <span>Settings</span>
+            <span>{t("sidebar.settings")}</span>
           </button>
         </nav>
       </Show>
@@ -857,15 +864,16 @@ export function Sidebar(props: SidebarProps) {
           {(target) => (
             <>
               <AppDialogHeader>
-                <AppDialogTitle>Delete session</AppDialogTitle>
+                <AppDialogTitle>{t("sidebar.deleteDialogTitle")}</AppDialogTitle>
               </AppDialogHeader>
               <AppDialogBody>
                 <AppDialogDescription>
-                  Delete session <strong>{target().title}</strong>? This action cannot be undone.
+                  {t("sidebar.deleteDialogBodyBefore")} <strong>{target().title}</strong>
+                  {t("sidebar.deleteDialogBodyAfter")}
                 </AppDialogDescription>
               </AppDialogBody>
               <AppDialogFooter>
-                <Button onClick={() => setConfirmDelete(null)}>Cancel</Button>
+                <Button onClick={() => setConfirmDelete(null)}>{t("sidebar.cancel")}</Button>
                 <Button
                   variant="danger"
                   onClick={() => {
@@ -875,7 +883,7 @@ export function Sidebar(props: SidebarProps) {
                     props.onDelete(id);
                   }}
                 >
-                  Delete
+                  {t("sidebar.delete")}
                 </Button>
               </AppDialogFooter>
             </>

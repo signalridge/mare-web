@@ -32,8 +32,10 @@ import {
   setLocaleOverride,
   supportedHostLocale,
   t,
+  tCount,
   type SupportedLocale,
 } from "../i18n";
+import { formatProvidesCount, formatStatusLabel } from "../i18n/format";
 import {
   enableBrowserNotifications,
   notifyUnavailableReason,
@@ -76,9 +78,9 @@ function ManagementHeader(props: {
   return (
     <header class="mgmt-header" data-component={props.testId}>
       <div class="mgmt-header-main">
-        <Button size="sm" variant="ghost" onClick={props.onBack} aria-label="Back to thread">
+        <Button size="sm" variant="ghost" onClick={props.onBack} aria-label={t("mgmt.backToThread")}>
           <ArrowLeft size={14} />
-          <span>Back to thread</span>
+          <span>{t("mgmt.backToThread")}</span>
         </Button>
         <div class="mgmt-header-title-group">
           <h1 class="mgmt-title">{props.title}</h1>
@@ -93,10 +95,10 @@ function ManagementHeader(props: {
             variant="ghost"
             disabled={props.refreshing}
             onClick={props.onRefresh}
-            aria-label={`Refresh ${props.title}`}
+            aria-label={t("mgmt.refreshAria", { title: props.title })}
           >
             <RefreshCw size={13} />
-            <span>Refresh</span>
+            <span>{t("mgmt.refresh")}</span>
           </Button>
         </Show>
       </div>
@@ -134,7 +136,7 @@ export function PluginsView(props: {
     if (hostLacksList()) {
       setFailure({
         kind: "missing",
-        message: "This host does not expose plugins.list over RPC.",
+        message: t("mgmt.pluginsListMissing"),
       });
       return;
     }
@@ -172,7 +174,7 @@ export function PluginsView(props: {
         level: "error",
         text:
           classified.kind === "denied"
-            ? `Permission denied: ${classified.message}`
+            ? t("mgmt.permissionDeniedPrefix", { message: classified.message })
             : classified.message,
       });
     } finally {
@@ -185,7 +187,9 @@ export function PluginsView(props: {
     if (res.reload?.notices?.length) {
       return `${verb}: ${res.reload.notices.join(" · ")}`;
     }
-    return logLines[0] ? `${verb}: ${logLines[logLines.length - 1]}` : `${verb} complete.`;
+    return logLines[0]
+      ? `${verb}: ${logLines[logLines.length - 1]}`
+      : t("mgmt.actionComplete", { verb });
   };
 
   const runAction = async (key: string, verb: string, fn: () => Promise<PluginsActionResult>) => {
@@ -202,7 +206,7 @@ export function PluginsView(props: {
         level: "error",
         text:
           classified.kind === "denied"
-            ? `Permission denied: ${classified.message}`
+            ? t("mgmt.permissionDeniedPrefix", { message: classified.message })
             : classified.message,
       });
     } finally {
@@ -213,8 +217,8 @@ export function PluginsView(props: {
   return (
     <div class="mgmt-view" data-component="plugins-view">
       <ManagementHeader
-        title="Plugins"
-        subtitle="Manage installed packages, check upstream revisions, and inspect plugin diagnostics."
+        title={t("mgmt.pluginsTitle")}
+        subtitle={t("mgmt.pluginsSubtitle")}
         onBack={props.onBack}
         onRefresh={() => void load()}
         refreshing={loading()}
@@ -228,16 +232,20 @@ export function PluginsView(props: {
                   disabled={checking() || loading()}
                   onClick={() => void handleCheckUpdates()}
                 >
-                  {checking() ? "Checking…" : "Check updates"}
+                  {checking() ? t("mgmt.checking") : t("mgmt.checkUpdates")}
                 </Button>
               </Show>
               <Show when={canUpdate()}>
                 <Button
                   size="sm"
                   disabled={Boolean(actionBusy()) || loading()}
-                  onClick={() => void runAction("update-all", "Update all", () => props.store.updatePlugin())}
+                  onClick={() =>
+                    void runAction("update-all", t("mgmt.verbUpdateAll"), () =>
+                      props.store.updatePlugin(),
+                    )
+                  }
                 >
-                  Update all
+                  {t("mgmt.updateAll")}
                 </Button>
               </Show>
             </div>
@@ -265,7 +273,7 @@ export function PluginsView(props: {
           <div class="mgmt-notice error" data-component="plugins-denied">
             <AlertTriangle size={15} class="shrink-0" />
             <div>
-              <strong>Plugin inspection denied by host policy</strong>
+              <strong>{t("mgmt.pluginsDeniedTitle")}</strong>
               <p class="m-0 mt-1 text-[13px] opacity-90">{failure()!.message}</p>
             </div>
           </div>
@@ -275,14 +283,14 @@ export function PluginsView(props: {
             <Blocks size={15} class="shrink-0 text-muted-foreground" />
             <div class="flex flex-col gap-2">
               <div>
-                <strong>Native plugin listing unavailable</strong>
+                <strong>{t("mgmt.pluginsUnsupportedTitle")}</strong>
                 <p class="m-0 mt-1 text-[13px] text-muted-foreground">
-                  {failure()!.message} You can open the host slash dialog instead.
+                  {failure()!.message} {t("mgmt.pluginsUnsupportedSuffix")}
                 </p>
               </div>
               <div>
                 <Button size="sm" onClick={props.onOpenSlashPlugins}>
-                  Open /plugins dialog
+                  {t("mgmt.openPluginsDialog")}
                 </Button>
               </div>
             </div>
@@ -302,7 +310,7 @@ export function PluginsView(props: {
                 e.preventDefault();
                 const spec = installSpec().trim();
                 if (!spec) return;
-                void runAction("install", `Install ${spec}`, async () => {
+                void runAction("install", t("mgmt.verbInstall", { spec }), async () => {
                   const res = await props.store.installPlugin(spec, true);
                   setInstallSpec("");
                   return res;
@@ -312,8 +320,8 @@ export function PluginsView(props: {
               <input
                 type="text"
                 class="input"
-                aria-label="Plugin package specification"
-                placeholder="Install plugin (e.g. git:github.com/org/plugin or local path)…"
+                aria-label={t("mgmt.pluginSpecAria")}
+                placeholder={t("mgmt.pluginSpecPlaceholder")}
                 value={installSpec()}
                 onInput={(e) => setInstallSpec(e.currentTarget.value)}
               />
@@ -321,7 +329,7 @@ export function PluginsView(props: {
                 type="submit"
                 disabled={!installSpec().trim() || Boolean(actionBusy())}
               >
-                {actionBusy() === "install" ? "Installing…" : "Install"}
+                {actionBusy() === "install" ? t("mgmt.installing") : t("mgmt.install")}
               </Button>
             </form>
           </Show>
@@ -330,7 +338,7 @@ export function PluginsView(props: {
             <div class="mgmt-notice error" data-component="plugins-diagnostics">
               <AlertTriangle size={15} class="shrink-0" />
               <div class="flex flex-col gap-1">
-                <strong>Plugin diagnostics ({data()!.diagnostics.length})</strong>
+                <strong>{t("mgmt.pluginDiagnostics", { count: data()!.diagnostics.length })}</strong>
                 <For each={data()!.diagnostics}>
                   {(diag) => (
                     <div class="text-[12px]">
@@ -346,7 +354,7 @@ export function PluginsView(props: {
             when={(data()?.data?.length ?? 0) > 0}
             fallback={
               <div class="mgmt-empty">
-                {loading() ? "Loading installed plugins…" : "No external plugin packages installed."}
+                {loading() ? t("mgmt.loadingPlugins") : t("mgmt.noPlugins")}
               </div>
             }
           >
@@ -358,12 +366,12 @@ export function PluginsView(props: {
                     const p = pkg.manifest?.provides;
                     if (!p) return [];
                     const parts: string[] = [];
-                    if (p.tools?.length) parts.push(`${p.tools.length} tools`);
-                    if (p.commands?.length) parts.push(`${p.commands.length} commands`);
-                    if (p.skills?.length) parts.push(`${p.skills.length} skills`);
-                    if (p.hooks?.length) parts.push(`${p.hooks.length} hooks`);
-                    if (p.themes?.length) parts.push(`${p.themes.length} themes`);
-                    if (p.mcp?.length) parts.push(`${p.mcp.length} mcp`);
+                    if (p.tools?.length) parts.push(formatProvidesCount("tools", p.tools.length));
+                    if (p.commands?.length) parts.push(formatProvidesCount("commands", p.commands.length));
+                    if (p.skills?.length) parts.push(formatProvidesCount("skills", p.skills.length));
+                    if (p.hooks?.length) parts.push(formatProvidesCount("hooks", p.hooks.length));
+                    if (p.themes?.length) parts.push(formatProvidesCount("themes", p.themes.length));
+                    if (p.mcp?.length) parts.push(formatProvidesCount("mcp", p.mcp.length));
                     return parts;
                   };
                   return (
@@ -388,7 +396,7 @@ export function PluginsView(props: {
                             {(sha) => <span class="mgmt-mono-meta">{sha().slice(0, 7)}</span>}
                           </Show>
                           <Show when={pkg.dirty}>
-                            <span class="mgmt-pill warn">dirty</span>
+                            <span class="mgmt-pill warn">{t("mgmt.dirty")}</span>
                           </Show>
                         </div>
                         <div class="mgmt-card-actions">
@@ -396,7 +404,7 @@ export function PluginsView(props: {
                             {(u) => (
                               <span class={`mgmt-pill ${u().status === "outdated" ? "warn" : ""}`}>
                                 {u().status === "outdated"
-                                  ? `${u().behind_count} behind`
+                                  ? t("mgmt.behindCount", { count: u().behind_count ?? 0 })
                                   : u().status.replace(/_/g, " ")}
                               </span>
                             )}
@@ -406,12 +414,14 @@ export function PluginsView(props: {
                               size="sm"
                               disabled={Boolean(actionBusy())}
                               onClick={() =>
-                                void runAction(`upd:${pkg.name}`, `Update ${pkg.name}`, () =>
-                                  props.store.updatePlugin(pkg.name, true),
+                                void runAction(
+                                  `upd:${pkg.name}`,
+                                  t("mgmt.verbUpdate", { name: pkg.name }),
+                                  () => props.store.updatePlugin(pkg.name, true),
                                 )
                               }
                             >
-                              Update
+                              {t("mgmt.update")}
                             </Button>
                           </Show>
                           <Show when={canUninstall() && pkg.scope !== "init.lua"}>
@@ -422,11 +432,11 @@ export function PluginsView(props: {
                                   size="sm"
                                   variant="ghost"
                                   disabled={Boolean(actionBusy())}
-                                  aria-label={`Uninstall plugin ${pkg.name}`}
+                                  aria-label={t("mgmt.uninstallAria", { name: pkg.name })}
                                   onClick={() => setConfirmUninstall(pkg.name)}
                                 >
                                   <Trash2 size={12} />
-                                  <span>Uninstall</span>
+                                  <span>{t("mgmt.uninstall")}</span>
                                 </Button>
                               }
                             >
@@ -436,19 +446,21 @@ export function PluginsView(props: {
                                   variant="danger"
                                   disabled={Boolean(actionBusy())}
                                   onClick={() =>
-                                    void runAction(`del:${pkg.name}`, `Uninstall ${pkg.name}`, () =>
-                                      props.store.uninstallPlugin(pkg.name, true),
+                                    void runAction(
+                                      `del:${pkg.name}`,
+                                      t("mgmt.verbUninstall", { name: pkg.name }),
+                                      () => props.store.uninstallPlugin(pkg.name, true),
                                     )
                                   }
                                 >
-                                  Confirm
+                                  {t("mgmt.confirm")}
                                 </Button>
                                 <Button
                                   size="sm"
                                   variant="ghost"
                                   onClick={() => setConfirmUninstall(null)}
                                 >
-                                  Cancel
+                                  {t("mgmt.cancel")}
                                 </Button>
                               </div>
                             </Show>
@@ -506,7 +518,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
   const loadServers = async () => {
     if (props.store.connectionState() !== "connected") return;
     if (props.store.methodExplicitlyMissing("mcp.list_servers")) {
-      setFailure({ kind: "missing", message: "Host does not expose mcp.list_servers." });
+      setFailure({ kind: "missing", message: t("mgmt.mcpListMissing") });
       return;
     }
     setLoading(true);
@@ -575,7 +587,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
       const classified = classifyRpcFailure(err);
       setActionError(
         classified.kind === "denied"
-          ? `Permission denied: ${classified.message}`
+          ? t("mgmt.permissionDeniedPrefix", { message: classified.message })
           : classified.message,
       );
     } finally {
@@ -586,17 +598,15 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
   return (
     <div class="mgmt-view" data-component="mcp-view">
       <ManagementHeader
-        title="MCP Servers"
-        subtitle="Runtime status, connection control, and live tool/resource/prompt inspection."
+        title={t("mgmt.mcpTitle")}
+        subtitle={t("mgmt.mcpSubtitle")}
         onBack={props.onBack}
         onRefresh={() => void loadServers()}
         refreshing={loading()}
         testId="mcp-header"
       />
 
-      <div class="mgmt-banner">
-        Runtime status only. Permanent MCP server entries remain configured in your host files.
-      </div>
+      <div class="mgmt-banner">{t("mgmt.mcpBanner")}</div>
 
       <Show when={actionError()}>
         {(err) => <div class="mgmt-notice error">{err()}</div>}
@@ -623,7 +633,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
           when={servers().length > 0}
           fallback={
             <div class="mgmt-empty">
-              {loading() ? "Loading MCP servers…" : "No MCP servers configured."}
+              {loading() ? t("mgmt.loadingMcp") : t("mgmt.noMcp")}
             </div>
           }
         >
@@ -650,11 +660,13 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                         <span class={`status-dot ${dotClass()}`} />
                         <Server size={13} class="text-muted-foreground shrink-0" />
                         <span class="mgmt-card-title">{srv.name}</span>
-                        <span class="mgmt-pill">{srv.state}</span>
+                        <span class="mgmt-pill">{formatStatusLabel(srv.state)}</span>
                         <Show when={srv.transport}>
                           {(tr) => <span class="mgmt-mono-meta">{tr()}</span>}
                         </Show>
-                        <span class="mgmt-mono-meta tabular-nums">{srv.tools} tools</span>
+                        <span class="mgmt-mono-meta tabular-nums">
+                          {tCount(srv.tools, "mgmt.mcpToolsOne", "mgmt.mcpToolsOther")}
+                        </span>
                       </div>
                       <div class="mgmt-card-actions">
                         <Button
@@ -663,7 +675,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                           onClick={() => setSelectedServer(srv.name)}
                         >
                           <Eye size={12} />
-                          <span>Inspect</span>
+                          <span>{t("mgmt.inspect")}</span>
                         </Button>
                         <Show when={!isConnected() && canConnect()}>
                           <Button
@@ -671,7 +683,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                             disabled={actionBusy() === srv.name}
                             onClick={() => void handleServerConnect(srv, "connect")}
                           >
-                            Connect
+                            {t("mgmt.connect")}
                           </Button>
                         </Show>
                         <Show when={isConnected() && canReconnect()}>
@@ -680,20 +692,20 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                             disabled={actionBusy() === srv.name}
                             onClick={() => void handleServerConnect(srv, "reconnect")}
                           >
-                            Reconnect
+                            {t("mgmt.reconnect")}
                           </Button>
                         </Show>
                       </div>
                     </div>
                     <Show when={srv.target}>
-                      {(t) => <div class="mgmt-mono-meta truncate mt-1">{t()}</div>}
+                      {(tgt) => <div class="mgmt-mono-meta truncate mt-1">{tgt()}</div>}
                     </Show>
                     <Show when={srv.error}>
                       {(err) => <div class="text-[12px] text-destructive mt-1">{err()}</div>}
                     </Show>
                     <Show when={srv.missing && srv.missing.length > 0}>
                       <div class="text-[12px] text-warning mt-1">
-                        Missing configuration: {srv.missing!.join(", ")}
+                        {t("mgmt.missingConfig", { items: srv.missing!.join(", ") })}
                       </div>
                     </Show>
                   </div>
@@ -714,7 +726,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                       aria-selected={detailTab() === "tools"}
                       onClick={() => setDetailTab("tools")}
                     >
-                      Tools ({tools().length})
+                      {t("mgmt.tabTools", { count: tools().length })}
                     </button>
                     <button
                       type="button"
@@ -722,7 +734,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                       aria-selected={detailTab() === "resources"}
                       onClick={() => setDetailTab("resources")}
                     >
-                      Resources ({resources().length + templates().length})
+                      {t("mgmt.tabResources", { count: resources().length + templates().length })}
                     </button>
                     <button
                       type="button"
@@ -730,15 +742,18 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                       aria-selected={detailTab() === "prompts"}
                       onClick={() => setDetailTab("prompts")}
                     >
-                      Prompts ({prompts().length})
+                      {t("mgmt.tabPrompts", { count: prompts().length })}
                     </button>
                   </div>
                 </div>
 
-                <Show when={!detailLoading()} fallback={<div class="mgmt-empty">Inspecting {srvName()}…</div>}>
+                <Show
+                  when={!detailLoading()}
+                  fallback={<div class="mgmt-empty">{t("mgmt.inspectingServer", { name: srvName() })}</div>}
+                >
                   <Switch>
                     <Match when={detailTab() === "tools"}>
-                      <Show when={tools().length > 0} fallback={<div class="mgmt-empty">No tools exposed.</div>}>
+                      <Show when={tools().length > 0} fallback={<div class="mgmt-empty">{t("mgmt.noToolsExposed")}</div>}>
                         <div class="mgmt-kv-list">
                           <For each={tools()}>
                             {(tool) => (
@@ -767,7 +782,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                     <Match when={detailTab() === "resources"}>
                       <Show
                         when={resources().length + templates().length > 0}
-                        fallback={<div class="mgmt-empty">No resources exposed.</div>}
+                        fallback={<div class="mgmt-empty">{t("mgmt.noResourcesExposed")}</div>}
                       >
                         <div class="mgmt-kv-list">
                           <For each={resources()}>
@@ -785,12 +800,18 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                                           .readMcpResource(srvName(), res.uri!)
                                           .then((out) => {
                                             const text = out.contents
-                                              .map((c) => c.text ?? (c.blob ? `[binary ${c.mimeType ?? ""}]` : ""))
+                                              .map(
+                                                (c) =>
+                                                  c.text ??
+                                                  (c.blob
+                                                    ? t("mgmt.binaryResource", { mime: c.mimeType ?? "" })
+                                                    : ""),
+                                              )
                                               .filter(Boolean)
                                               .join("\n\n");
                                             setPreviewOutput({
                                               title: res.uri!,
-                                              body: text || "(empty resource)",
+                                              body: text || t("mgmt.emptyResource"),
                                             });
                                           })
                                           .catch((e) =>
@@ -798,7 +819,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                                           );
                                       }}
                                     >
-                                      Read
+                                      {t("mgmt.read")}
                                     </Button>
                                   </Show>
                                 </div>
@@ -821,7 +842,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                     </Match>
 
                     <Match when={detailTab() === "prompts"}>
-                      <Show when={prompts().length > 0} fallback={<div class="mgmt-empty">No prompts exposed.</div>}>
+                      <Show when={prompts().length > 0} fallback={<div class="mgmt-empty">{t("mgmt.noPromptsExposed")}</div>}>
                         <div class="mgmt-kv-list">
                           <For each={prompts()}>
                             {(prm) => (
@@ -836,7 +857,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                                           .getMcpPrompt(srvName(), prm.name!)
                                           .then((out) => {
                                             setPreviewOutput({
-                                              title: `Prompt: ${prm.name}`,
+                                              title: t("mgmt.promptPreviewTitle", { name: prm.name! }),
                                               body: JSON.stringify(out, null, 2),
                                             });
                                           })
@@ -845,7 +866,7 @@ export function McpView(props: { store: MareStore; onBack: () => void }) {
                                           );
                                       }}
                                     >
-                                      Preview
+                                      {t("mgmt.preview")}
                                     </Button>
                                   </Show>
                                 </div>
@@ -908,13 +929,20 @@ interface DraftOptionState {
   variant?: NormalizedOptionKind;
 }
 
-const OPTION_KIND_LABEL: Record<NormalizedOptionKind, string> = {
-  boolean: "Boolean",
-  integer: "Integer",
-  number: "Number",
-  string: "String",
-  json: "JSON",
-};
+function optionKindLabel(kind: NormalizedOptionKind): string {
+  switch (kind) {
+    case "boolean":
+      return t("mgmt.kindBoolean");
+    case "integer":
+      return t("mgmt.kindInteger");
+    case "number":
+      return t("mgmt.kindNumber");
+    case "string":
+      return t("mgmt.kindString");
+    case "json":
+      return t("mgmt.kindJson");
+  }
+}
 
 function tokenToOptionKind(token: string): NormalizedOptionKind {
   if (token === "boolean" || token === "bool") return "boolean";
@@ -1041,7 +1069,7 @@ export function SettingsView(props: {
   const load = async (clearDrafts = false) => {
     if (props.store.connectionState() !== "connected") return;
     if (props.store.methodExplicitlyMissing("config.describe") && props.store.methodExplicitlyMissing("options.get")) {
-      setFailure({ kind: "missing", message: "Host does not expose configuration inspection." });
+      setFailure({ kind: "missing", message: t("mgmt.configMissing") });
       return;
     }
     const gen = ++loadGen;
@@ -1156,11 +1184,11 @@ export function SettingsView(props: {
     try {
       const applied = await props.store.setOptions(payload, described()?.options);
       if (!applied) {
-        setSaveBanner({ level: "info", text: "No writable session overrides to apply." });
+        setSaveBanner({ level: "info", text: t("mgmt.noWritableOverrides") });
         return;
       }
       setDraftEdits({});
-      setSaveBanner({ level: "success", text: "Applied runtime session overrides." });
+      setSaveBanner({ level: "success", text: t("mgmt.appliedOverrides") });
       await load(true);
     } catch (err) {
       const classified = classifyRpcFailure(err);
@@ -1168,7 +1196,7 @@ export function SettingsView(props: {
         level: "error",
         text:
           classified.kind === "denied"
-            ? `Permission denied: ${classified.message}`
+            ? t("mgmt.permissionDeniedPrefix", { message: classified.message })
             : classified.message,
       });
     } finally {
@@ -1179,17 +1207,15 @@ export function SettingsView(props: {
   return (
     <div class="mgmt-view" data-component="settings-view">
       <ManagementHeader
-        title="Settings"
-        subtitle="Inspect resolved host configuration layers and apply runtime session overrides."
+        title={t("mgmt.settingsTitle")}
+        subtitle={t("mgmt.settingsSubtitle")}
         onBack={props.onBack}
         onRefresh={() => void load()}
         refreshing={loading()}
         testId="settings-header"
       />
 
-      <div class="mgmt-banner">
-        Runtime overrides apply immediately to the selected session (and, when applied to the default session, become runtime defaults for newly created sessions until /reload or /reload config). Secrets and redacted credentials are read-only; persistent configuration files live in your host setup.
-      </div>
+      <div class="mgmt-banner">{t("mgmt.settingsBanner")}</div>
 
       <section class="flex flex-col gap-2" data-component="settings-browser-section">
         <h2 class="text-[13px] font-semibold text-foreground">{t("attention.thisBrowserHeading")}</h2>
@@ -1295,8 +1321,8 @@ export function SettingsView(props: {
         <input
           type="text"
           class="sidebar-search"
-          aria-label="Filter settings"
-          placeholder="Filter configuration options…"
+          aria-label={t("mgmt.filterSettingsAria")}
+          placeholder={t("mgmt.filterSettingsPlaceholder")}
           value={filter()}
           onInput={(e) => setFilter(e.currentTarget.value)}
           onKeyDown={(e) => {
@@ -1315,7 +1341,11 @@ export function SettingsView(props: {
 
       <Show
         when={rowKeys().length > 0}
-        fallback={<div class="mgmt-empty">{loading() ? "Loading configuration…" : "No matching options."}</div>}
+        fallback={
+          <div class="mgmt-empty">
+            {loading() ? t("mgmt.loadingConfig") : t("mgmt.noMatchingOptions")}
+          </div>
+        }
       >
         <div class="mgmt-card-list">
           <For each={rowKeys()}>
@@ -1370,7 +1400,7 @@ export function SettingsView(props: {
                       value: "",
                       rawText: "",
                       variant: nextKind,
-                      error: `${key} requires a valid integer.`,
+                      error: t("mgmt.errRequiresInteger", { key }),
                     });
                   }
                 } else if (nextKind === "number") {
@@ -1381,7 +1411,7 @@ export function SettingsView(props: {
                       value: "",
                       rawText: "",
                       variant: nextKind,
-                      error: `${key} requires a valid number.`,
+                      error: t("mgmt.errRequiresNumber", { key }),
                     });
                   }
                 } else {
@@ -1396,7 +1426,7 @@ export function SettingsView(props: {
                       value: "",
                       rawText: "",
                       variant: nextKind,
-                      error: `${key} requires valid JSON.`,
+                      error: t("mgmt.errRequiresJson", { key }),
                     });
                   }
                 }
@@ -1434,7 +1464,7 @@ export function SettingsView(props: {
                       fallback={
                         <span class="mgmt-redacted-badge" data-component="redacted-option">
                           <Lock size={12} />
-                          <span>Redacted (read-only)</span>
+                          <span>{t("mgmt.redactedReadOnly")}</span>
                         </span>
                       }
                     >
@@ -1448,14 +1478,14 @@ export function SettingsView(props: {
                           <Show when={typeInfo().variants.length > 1}>
                             <select
                               class="input input-sm"
-                              aria-label={`Type for ${key}`}
+                              aria-label={t("mgmt.typeForAria", { key })}
                               value={activeKind()}
                               onChange={(e) =>
                                 switchVariant(e.currentTarget.value as NormalizedOptionKind)
                               }
                             >
                               <For each={typeInfo().variants}>
-                                {(v) => <option value={v}>{OPTION_KIND_LABEL[v]}</option>}
+                                {(v) => <option value={v}>{optionKindLabel(v)}</option>}
                               </For>
                             </select>
                           </Show>
@@ -1465,7 +1495,7 @@ export function SettingsView(props: {
                                 <input
                                   type="text"
                                   class="input input-sm mgmt-option-input"
-                                  aria-label={`Option ${key}`}
+                                  aria-label={t("mgmt.optionAria", { key })}
                                   placeholder={typeInfo().nullable && effectiveVal() === null ? "null" : undefined}
                                   value={inputValue()}
                                   onInput={(e) => {
@@ -1482,7 +1512,7 @@ export function SettingsView(props: {
                                             value: raw,
                                             rawText: raw,
                                             variant: kind,
-                                            error: `${key} requires a valid ${kind}.`,
+                                            error: t("mgmt.errRequiresType", { key, type: optionKindLabel(kind) }),
                                           });
                                         }
                                         return;
@@ -1501,8 +1531,8 @@ export function SettingsView(props: {
                                               variant: kind,
                                               error:
                                                 kind === "integer"
-                                                  ? `${key} must be an integer.`
-                                                  : `${key} must be a valid number.`,
+                                                  ? t("mgmt.errMustBeInteger", { key })
+                                                  : t("mgmt.errMustBeNumber", { key }),
                                             },
                                       );
                                       return;
@@ -1516,7 +1546,7 @@ export function SettingsView(props: {
                                             value: raw,
                                             rawText: raw,
                                             variant: kind,
-                                            error: `${key} requires valid JSON.`,
+                                            error: t("mgmt.errRequiresJson", { key }),
                                           });
                                         }
                                         return;
@@ -1528,7 +1558,7 @@ export function SettingsView(props: {
                                             value: raw,
                                             rawText: raw,
                                             variant: kind,
-                                            error: `${key} must be a JSON object or array.`,
+                                            error: t("mgmt.errMustBeJsonContainer", { key }),
                                           });
                                         } else {
                                           updateDraft({ value: parsed, rawText: raw, variant: kind });
@@ -1538,7 +1568,7 @@ export function SettingsView(props: {
                                           value: raw,
                                           rawText: raw,
                                           variant: kind,
-                                          error: `${key} must be valid JSON.`,
+                                          error: t("mgmt.errRequiresJson", { key }),
                                         });
                                       }
                                       return;
@@ -1550,10 +1580,10 @@ export function SettingsView(props: {
                                   <Button
                                     size="sm"
                                     variant="ghost"
-                                    aria-label={`Reset ${key} to null`}
+                                    aria-label={t("mgmt.resetToNullAria", { key })}
                                     onClick={() => updateDraft({ value: null, rawText: "" })}
                                   >
-                                    Unset
+                                    {t("mgmt.unset")}
                                   </Button>
                                 </Show>
                               </div>
@@ -1564,7 +1594,7 @@ export function SettingsView(props: {
                                 <Button
                                   size="sm"
                                   variant={effectiveVal() ? "primary" : "ghost"}
-                                  aria-label={`Toggle ${key}`}
+                                  aria-label={t("mgmt.toggleOptionAria", { key })}
                                   aria-pressed={Boolean(effectiveVal())}
                                   onClick={() =>
                                     updateDraft({
@@ -1573,16 +1603,20 @@ export function SettingsView(props: {
                                     })
                                   }
                                 >
-                                  {effectiveVal() ? "Enabled" : effectiveVal() === null ? "Unset" : "Disabled"}
+                                  {effectiveVal()
+                                    ? t("mgmt.enabled")
+                                    : effectiveVal() === null
+                                      ? t("mgmt.unset")
+                                      : t("mgmt.disabled")}
                                 </Button>
                                 <Show when={typeInfo().nullable && effectiveVal() !== null && effectiveVal() !== undefined}>
                                   <Button
                                     size="sm"
                                     variant="ghost"
-                                    aria-label={`Reset ${key} to null`}
+                                    aria-label={t("mgmt.resetToNullAria", { key })}
                                     onClick={() => updateDraft({ value: null })}
                                   >
-                                    Unset
+                                    {t("mgmt.unset")}
                                   </Button>
                                 </Show>
                               </div>
@@ -1602,14 +1636,14 @@ export function SettingsView(props: {
       <Show when={pendingCount() > 0 && canSetOptions()}>
         <div class="mgmt-save-bar" data-component="settings-save-bar">
           <span class="text-[13px] text-muted-foreground tabular-nums">
-            {pendingCount()} unsaved {pendingCount() === 1 ? "override" : "overrides"}
+            {tCount(pendingCount(), "mgmt.unsavedOverridesOne", "mgmt.unsavedOverridesOther")}
           </span>
           <div class="flex items-center gap-2">
             <Button size="sm" variant="ghost" onClick={() => setDraftEdits({})}>
-              Discard
+              {t("mgmt.discard")}
             </Button>
             <Button size="sm" variant="primary" disabled={saving()} onClick={() => void applyEdits()}>
-              {saving() ? "Applying…" : "Apply overrides"}
+              {saving() ? t("mgmt.applying") : t("mgmt.applyOverrides")}
             </Button>
           </div>
         </div>

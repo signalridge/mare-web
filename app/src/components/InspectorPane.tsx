@@ -31,10 +31,16 @@ import {
   asRecord,
   formatCompactNum,
   formatErrorText,
-  formatWindowLabel,
   formatWorkspaceRelativePath,
   isComposingKeyEvent,
 } from "../lib/utils";
+import { t } from "../i18n";
+import {
+  formatLocalizedUnavailableDetail,
+  formatLocalizedWindowLabel,
+  formatResetCountdown,
+  formatStatusLabel,
+} from "../i18n/format";
 import type {
   LiveSession,
   ModelInfo,
@@ -55,7 +61,7 @@ import type { TimelineEntry, ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
 import { LoadedHistoryNotice } from "./LoadedHistoryNotice";
 import { PanelHost } from "./PanelHost";
-import { PanelIcon, PanelMetadataBadges, ProvenanceBadge } from "./PanelProvenance";
+import { PanelIcon, PanelMetadataBadges, ProvenanceBadge, localizedProvenanceDisplay } from "./PanelProvenance";
 import {
   formatUnavailableReason,
   isSupportedPanelSlot,
@@ -192,7 +198,12 @@ export function splitInspectorChangePath(
 
 function formatSessionItemPreview(item: SessionItem): { role: string; text: string } {
   const msg = item.message;
-  const role = item.type === "user_message" ? "user" : item.type === "tool_call" ? item.name || "tool" : "assistant";
+  const role =
+    item.type === "user_message"
+      ? t("inspector.roleUser")
+      : item.type === "tool_call"
+        ? item.name || t("inspector.roleTool")
+        : t("inspector.roleAssistant");
   if (msg && Array.isArray(msg.content)) {
     const parts = msg.content
       .map((blk) => {
@@ -205,18 +216,6 @@ function formatSessionItemPreview(item: SessionItem): { role: string; text: stri
   }
   const fallback = item.summary || item.snippet || item.title || item.name || item.type;
   return { role, text: String(fallback ?? "") };
-}
-
-function formatResetCountdown(rawEpoch: number | undefined): string | null {
-  if (typeof rawEpoch !== "number" || !Number.isFinite(rawEpoch)) return null;
-  const ms = rawEpoch > 1e12 ? rawEpoch : rawEpoch * 1000;
-  const diffMin = Math.max(0, Math.round((ms - Date.now()) / 60_000));
-  if (diffMin < 60) return `resets in ${diffMin}m`;
-  const hrs = Math.floor(diffMin / 60);
-  const mins = diffMin % 60;
-  if (hrs < 24) return mins > 0 ? `resets in ${hrs}h ${mins}m` : `resets in ${hrs}h`;
-  const days = Math.floor(hrs / 24);
-  return `resets in ${days}d`;
 }
 
 export function InspectorPane(props: InspectorPaneProps) {
@@ -499,10 +498,10 @@ export function InspectorPane(props: InspectorPaneProps) {
     return Math.min(100, Math.round((ctx / win) * 100));
   });
 
-  const tabs: Array<{ id: InspectorTab; label: string; count?: () => number; partial?: boolean }> = [
-    { id: "changes", label: "Changes", count: () => fileChanges().length, partial: true },
-    { id: "tasks", label: "Tasks", count: () => todoTotalCount() + agentRows().length, partial: true },
-    { id: "runtime", label: "Runtime", count: () => (props.panels?.length ?? 0) },
+  const tabs: Array<{ id: InspectorTab; label: () => string; count?: () => number; partial?: boolean }> = [
+    { id: "changes", label: () => t("inspector.tabChanges"), count: () => fileChanges().length, partial: true },
+    { id: "tasks", label: () => t("inspector.tabTasks"), count: () => todoTotalCount() + agentRows().length, partial: true },
+    { id: "runtime", label: () => t("inspector.tabRuntime"), count: () => (props.panels?.length ?? 0) },
   ];
 
   const activateTab = (nextId: InspectorTab, moveFocus = false) => {
@@ -546,11 +545,11 @@ export function InspectorPane(props: InspectorPaneProps) {
       id="workbench-inspector"
       class={`inspector-pane ${props.open ? "" : "collapsed"}`}
       data-component="inspector-pane"
-      aria-label="Workbench inspector"
+      aria-label={t("inspector.regionAria")}
       aria-hidden={!props.open}
     >
       <div class="inspector-header">
-        <div class="segmented-tabs" role="tablist" aria-label="Inspector sections">
+        <div class="segmented-tabs" role="tablist" aria-label={t("inspector.sectionsAria")}>
           <For each={tabs}>
             {(tab, idx) => {
               const selected = () => props.activeTab === tab.id;
@@ -569,7 +568,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                   onClick={() => activateTab(tab.id)}
                   onKeyDown={(e) => handleTabKeyDown(e, idx())}
                 >
-                  <span>{tab.label}</span>
+                  <span>{tab.label()}</span>
                   <Show when={tab.count && tab.count() > 0}>
                     <span class="text-dim-foreground tabular-nums">
                       ({tab.count!()}
@@ -585,7 +584,7 @@ export function InspectorPane(props: InspectorPaneProps) {
           variant="ghost"
           size="sm"
           class="inspector-close-btn"
-          aria-label="Close inspector"
+          aria-label={t("inspector.closeAria")}
           onClick={props.onClose}
         >
           <X size={14} aria-hidden="true" />
@@ -604,7 +603,7 @@ export function InspectorPane(props: InspectorPaneProps) {
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
                   <FileDiff size={14} class="text-muted-foreground" aria-hidden="true" />
-                  <span>Modified files</span>
+                  <span>{t("inspector.modifiedFiles")}</span>
                 </span>
                 <Show when={fileChanges().length > 0}>
                   <div class="flex items-center gap-1">
@@ -613,14 +612,14 @@ export function InspectorPane(props: InspectorPaneProps) {
                       variant="ghost"
                       onClick={() => setAllFilesExpanded(true)}
                     >
-                      Expand all
+                      {t("inspector.expandAll")}
                     </Button>
                     <Button
                       size="sm"
                       variant="ghost"
                       onClick={() => setAllFilesExpanded(false)}
                     >
-                      Collapse
+                      {t("inspector.collapse")}
                     </Button>
                   </div>
                 </Show>
@@ -634,7 +633,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                 when={fileChanges().length > 0}
                 fallback={
                   <p class="m-0 text-[13px] text-dim-foreground">
-                    File edits, writes, and patches from this session appear here with unified diffs.
+                    {t("inspector.changesEmpty")}
                   </p>
                 }
               >
@@ -711,10 +710,10 @@ export function InspectorPane(props: InspectorPaneProps) {
                 <div class="inspector-section-title text-warning">
                   <span class="inline-flex items-center gap-2">
                     <AlertTriangle size={15} />
-                    <span>Waiting approval</span>
+                    <span>{t("inspector.waitingApproval")}</span>
                   </span>
                   <span class="tabular-nums font-mono text-[13px]">
-                    {props.pendingApprovalsCount} pending
+                    {t("inspector.pendingCount", { count: props.pendingApprovalsCount })}
                   </span>
                 </div>
               </section>
@@ -726,21 +725,21 @@ export function InspectorPane(props: InspectorPaneProps) {
                   <div class="inspector-section-title">
                     <span class="inline-flex items-center gap-2">
                       <Layers size={14} class="text-muted-foreground" />
-                      <span>Active goal</span>
+                      <span>{t("inspector.activeGoal")}</span>
                     </span>
-                    <span class="tool-meta-inline">{goal().status}</span>
+                    <span class="tool-meta-inline">{formatStatusLabel(goal().status)}</span>
                   </div>
                   <p class="m-0 text-[13px] text-foreground">{goal().objective}</p>
                   <div class="flex flex-wrap gap-3 text-[13px] text-muted-foreground tabular-nums">
                     <Show when={goal().tokensUsed !== undefined}>
                       <span>
-                        Tokens {formatCompactNum(goal().tokensUsed!)}
+                        {t("inspector.goalTokens", { used: formatCompactNum(goal().tokensUsed!) })}
                         {goal().tokenBudget !== undefined ? ` / ${formatCompactNum(goal().tokenBudget!)}` : ""}
                       </span>
                     </Show>
                     <Show when={goal().rounds !== undefined}>
                       <span>
-                        Rounds {goal().rounds}
+                        {t("inspector.goalRounds", { rounds: goal().rounds! })}
                         {goal().maxRounds ? ` / ${goal().maxRounds}` : ""}
                       </span>
                     </Show>
@@ -753,7 +752,7 @@ export function InspectorPane(props: InspectorPaneProps) {
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
                   <ListTodo size={14} class="text-muted-foreground" />
-                  <span>Tasks</span>
+                  <span>{t("inspector.tasksTitle")}</span>
                 </span>
                 <Show when={todoTotalCount() > 0}>
                   <span class="tool-meta-inline">
@@ -773,7 +772,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                 when={todoTotalCount() > 0}
                 fallback={
                   <p class="m-0 text-[13px] text-dim-foreground">
-                    No active todo checklist in this session yet.
+                    {t("inspector.tasksEmpty")}
                   </p>
                 }
               >
@@ -813,7 +812,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                     fallback={
                       <>
                         <Bot size={14} class="text-muted-foreground" />
-                        <span>Subagents & workflows</span>
+                        <span>{t("inspector.subagentsWorkflows")}</span>
                       </>
                     }
                   >
@@ -821,11 +820,11 @@ export function InspectorPane(props: InspectorPaneProps) {
                       type="button"
                       class="btn btn-ghost btn-sm"
                       style={{ padding: "2px 6px" }}
-                      aria-label="Back to all subagents"
+                      aria-label={t("inspector.backToAllAgentsAria")}
                       onClick={() => props.onFocusSubagent?.(null)}
                     >
                       <ArrowLeft size={13} />
-                      <span>All agents</span>
+                      <span>{t("inspector.allAgents")}</span>
                     </button>
                   </Show>
                 </span>
@@ -838,7 +837,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                       type="button"
                       class="btn btn-ghost btn-sm"
                       disabled={detailLoading()}
-                      aria-label="Refresh subagent detail"
+                      aria-label={t("inspector.refreshAgentAria")}
                       onClick={() => void loadFocusedAgentDetail(info().id)}
                     >
                       <RefreshCw size={12} />
@@ -853,7 +852,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                     when={agentRows().length > 0}
                     fallback={
                       <p class="m-0 text-[13px] text-dim-foreground">
-                        Spawned subagents and background workflows appear here with live state.
+                        {t("inspector.agentsEmpty")}
                       </p>
                     }
                   >
@@ -893,7 +892,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                                         : "text-success"
                                   }`}
                                 >
-                                  {ag.status}
+                                  {formatStatusLabel(ag.status)}
                                 </span>
                               </div>
                               <Show when={ag.detail}>
@@ -931,7 +930,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                             {(t) => <span class="subagent-type-pill">{t()}</span>}
                           </Show>
                         </div>
-                        <span class="tool-meta-inline shrink-0">{info().status}</span>
+                        <span class="tool-meta-inline shrink-0">{formatStatusLabel(info().status)}</span>
                       </div>
 
                       <Show when={info().task}>
@@ -949,7 +948,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                             onClick={() => props.onSwitchSession?.(info().switchableSessionId!)}
                           >
                             <ArrowUpRight size={13} />
-                            <span>Open thread</span>
+                            <span>{t("inspector.openThread")}</span>
                           </Button>
                         </Show>
                         <Show when={isRunning() && props.onCancelSubagent}>
@@ -965,7 +964,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                             }}
                           >
                             <Square size={12} />
-                            <span>Cancel run</span>
+                            <span>{t("inspector.cancelRun")}</span>
                           </Button>
                         </Show>
                       </div>
@@ -987,8 +986,8 @@ export function InspectorPane(props: InspectorPaneProps) {
                           <input
                             type="text"
                             class="input input-sm"
-                            aria-label="Steer subagent"
-                            placeholder="Send steering instruction…"
+                            aria-label={t("inspector.steerSubagentAria")}
+                            placeholder={t("inspector.steerPlaceholder")}
                             value={detailSteerText()}
                             onInput={(e) => setDetailSteerText(e.currentTarget.value)}
                             onKeyDown={(e) => {
@@ -1015,14 +1014,14 @@ export function InspectorPane(props: InspectorPaneProps) {
                             disabled={!detailSteerText().trim() || detailActionBusy()}
                           >
                             <Send size={12} />
-                            <span>Steer</span>
+                            <span>{t("inspector.steer")}</span>
                           </Button>
                         </form>
                       </Show>
 
                       <div class="inspector-agent-transcript">
                         <div class="tool-section-label">
-                          {detailLoading() ? "Loading transcript…" : "Recent output & transcript"}
+                          {detailLoading() ? t("inspector.loadingTranscript") : t("inspector.recentTranscript")}
                         </div>
                         <Show
                           when={info().items.length > 0}
@@ -1035,8 +1034,8 @@ export function InspectorPane(props: InspectorPaneProps) {
                                   fallback={
                                     <p class="m-0 text-[12px] text-dim-foreground">
                                       {isRunning()
-                                        ? "Run in progress; output appears when available."
-                                        : "No transcript output captured."}
+                                        ? t("inspector.runInProgress")
+                                        : t("inspector.noTranscript")}
                                     </p>
                                   }
                                 >
@@ -1099,14 +1098,14 @@ export function InspectorPane(props: InspectorPaneProps) {
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
                   <Blocks size={15} class="text-primary" />
-                  <span>Panels</span>
+                  <span>{t("inspector.panelsTitle")}</span>
                 </span>
                 <Show when={props.panelsSupported && props.onRefreshPanels}>
                   <Button
                     variant="ghost"
                     size="sm"
-                    aria-label="Refresh panels"
-                    title="Refresh panels and assets"
+                    aria-label={t("inspector.refreshPanelsAria")}
+                    title={t("inspector.refreshPanelsTitle")}
                     onClick={() => props.onRefreshPanels?.()}
                   >
                     <RefreshCw size={13} />
@@ -1152,7 +1151,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                         <Button
                           size="sm"
                           variant="ghost"
-                          aria-label="Close inspector panel"
+                          aria-label={t("inspector.closeInspectorPanelAria")}
                           onClick={() => {
                             const current = activePanel();
                             const launcherKey = `${current.plugin}:${current.panel_id}`;
@@ -1196,8 +1195,8 @@ export function InspectorPane(props: InspectorPaneProps) {
                 fallback={
                   <p class="m-0 text-[13px] text-dim-foreground" data-component="panels-empty">
                     {props.panelsSupported
-                      ? "No plugin panels registered for this host or session."
-                      : "Panel runtime is unavailable on this host (requires webserver.list_panels)."}
+                      ? t("inspector.panelsEmpty")
+                      : t("inspector.panelsUnavailable")}
                   </p>
                 }
               >
@@ -1219,11 +1218,17 @@ export function InspectorPane(props: InspectorPaneProps) {
                             const prov = createMemo(() =>
                               resolvePanelProvenance(panel(), props.webAssets),
                             );
-                            const reason = createMemo(() =>
-                              panel().ready
-                                ? null
-                                : formatUnavailableReason(panel().unavailable_reason),
+                            const provDisplay = createMemo(() =>
+                              localizedProvenanceDisplay(prov()),
                             );
+                            const reason = createMemo(() => {
+                              if (panel().ready) return null;
+                              const raw = formatUnavailableReason(panel().unavailable_reason);
+                              return {
+                                code: raw.code,
+                                detail: formatLocalizedUnavailableDetail(raw),
+                              };
+                            });
                             const isActive = () =>
                               (panel().slot === "main" &&
                                 props.activeMainPanel?.plugin === panel().plugin &&
@@ -1237,7 +1242,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                                 class="inspector-row"
                                 data-panel-entry={`${panel().plugin}:${panel().panel_id}`}
                                 data-panel-ready={String(panel().ready)}
-                                title={prov().summary}
+                                title={provDisplay().summary}
                               >
                                 <div class="flex items-center justify-between gap-2">
                                   <span class="inline-flex items-center gap-1.5 min-w-0">
@@ -1258,7 +1263,9 @@ export function InspectorPane(props: InspectorPaneProps) {
                                           panel().ready ? "unsupported-slot" : "unavailable"
                                         }
                                       >
-                                        {panel().ready ? "Unsupported slot" : "Unavailable"}
+                                        {panel().ready
+                                          ? t("inspector.unsupportedSlot")
+                                          : t("inspector.unavailable")}
                                       </span>
                                     }
                                   >
@@ -1290,7 +1297,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                                         props.onOpenPanel?.(current, e.currentTarget);
                                       }}
                                     >
-                                      {isActive() ? "Close" : "Open"}
+                                      {isActive() ? t("inspector.close") : t("inspector.open")}
                                     </Button>
                                   </Show>
                                 </div>
@@ -1326,7 +1333,7 @@ export function InspectorPane(props: InspectorPaneProps) {
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
                   <Gauge size={14} class="text-muted-foreground" />
-                  <span>Context & usage</span>
+                  <span>{t("inspector.contextUsageTitle")}</span>
                 </span>
                 <Show when={contextPct() !== null}>
                   <span class="tool-meta-inline">{contextPct()}%</span>
@@ -1342,33 +1349,33 @@ export function InspectorPane(props: InspectorPaneProps) {
               </Show>
               <div class="inspector-list">
                 <div class="inspector-kv-row">
-                  <span class="inspector-kv-key">Context</span>
+                  <span class="inspector-kv-key">{t("inspector.contextLabel")}</span>
                   <span class="inspector-kv-val">
                     {formatCompactNum(props.usage?.context_tokens ?? 0)}
                     {props.model?.context_window ? ` / ${formatCompactNum(props.model.context_window)}` : ""}
                   </span>
                 </div>
                 <Show when={props.usage?.totals}>
-                  {(t) => (
+                  {(totals) => (
                     <>
                       <div class="inspector-kv-row">
-                        <span class="inspector-kv-key">Input / Output</span>
+                        <span class="inspector-kv-key">{t("inspector.inputOutput")}</span>
                         <span class="inspector-kv-val">
-                          {formatCompactNum(t().input ?? 0)} / {formatCompactNum(t().output ?? 0)}
+                          {formatCompactNum(totals().input ?? 0)} / {formatCompactNum(totals().output ?? 0)}
                         </span>
                       </div>
                       <div class="inspector-kv-row">
-                        <span class="inspector-kv-key">Cache read / write</span>
+                        <span class="inspector-kv-key">{t("inspector.cacheReadWrite")}</span>
                         <span class="inspector-kv-val">
-                          {formatCompactNum(t().cache_read ?? 0)} / {formatCompactNum(t().cache_write ?? 0)}
+                          {formatCompactNum(totals().cache_read ?? 0)} / {formatCompactNum(totals().cache_write ?? 0)}
                         </span>
                       </div>
-                      <Show when={(t().cost ?? 0) > 0 || (t().requests ?? 0) > 0}>
+                      <Show when={(totals().cost ?? 0) > 0 || (totals().requests ?? 0) > 0}>
                         <div class="inspector-kv-row">
-                          <span class="inspector-kv-key">Requests / Cost</span>
+                          <span class="inspector-kv-key">{t("inspector.requestsCost")}</span>
                           <span class="inspector-kv-val">
-                            {t().requests ?? 0}
-                            {(t().cost ?? 0) > 0 ? ` · $${t().cost!.toFixed(4)}` : ""}
+                            {totals().requests ?? 0}
+                            {(totals().cost ?? 0) > 0 ? ` · $${totals().cost!.toFixed(4)}` : ""}
                           </span>
                         </div>
                       </Show>
@@ -1382,14 +1389,14 @@ export function InspectorPane(props: InspectorPaneProps) {
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
                   <Activity size={14} class="text-muted-foreground" />
-                  <span>Rate limits</span>
+                  <span>{t("inspector.rateLimitsTitle")}</span>
                 </span>
               </div>
               <Show
                 when={rateLimitEntries().length > 0}
                 fallback={
                   <p class="m-0 text-[13px] text-dim-foreground">
-                    Provider rate limit windows appear after the first metered response.
+                    {t("inspector.rateLimitsEmpty")}
                   </p>
                 }
               >
@@ -1422,8 +1429,8 @@ export function InspectorPane(props: InspectorPaneProps) {
                               <div class="flex items-center justify-between text-[13px] text-muted-foreground tabular-nums">
                                 <span>
                                   {rl.primary?.window_minutes
-                                    ? formatWindowLabel(rl.primary.window_minutes)
-                                    : "Primary window"}
+                                    ? formatLocalizedWindowLabel(rl.primary.window_minutes)
+                                    : t("inspector.primaryWindow")}
                                   {primaryReset() ? ` · ${primaryReset()}` : ""}
                                 </span>
                                 <span class="font-mono">{primaryPct()}%</span>
@@ -1441,8 +1448,8 @@ export function InspectorPane(props: InspectorPaneProps) {
                               <div class="flex items-center justify-between text-[13px] text-muted-foreground tabular-nums">
                                 <span>
                                   {rl.secondary?.window_minutes
-                                    ? formatWindowLabel(rl.secondary.window_minutes)
-                                    : "Secondary window"}
+                                    ? formatLocalizedWindowLabel(rl.secondary.window_minutes)
+                                    : t("inspector.secondaryWindow")}
                                   {secondaryReset() ? ` · ${secondaryReset()}` : ""}
                                 </span>
                                 <span class="font-mono">{secondaryPct()}%</span>
@@ -1467,44 +1474,48 @@ export function InspectorPane(props: InspectorPaneProps) {
               <div class="inspector-section-title">
                 <span class="inline-flex items-center gap-2">
                   <GitCommitHorizontal size={14} class="text-muted-foreground" />
-                  <span>Runtime & provenance</span>
+                  <span>{t("inspector.provenanceTitle")}</span>
                 </span>
               </div>
               <div class="inspector-list">
                 <div class="inspector-kv-row">
-                  <span class="inspector-kv-key">Model</span>
+                  <span class="inspector-kv-key">{t("inspector.modelLabel")}</span>
                   <span class="inspector-kv-val" title={props.model?.ref}>
-                    {props.model?.ref ?? "none"}
-                    <span class="text-dim-foreground"> · {props.modelScope}</span>
+                    {props.model?.ref ?? t("inspector.none")}
+                    <span class="text-dim-foreground">
+                      {" "}· {props.modelScope === "session" ? t("inspector.scopeSession") : t("inspector.scopeGlobal")}
+                    </span>
                   </span>
                 </div>
                 <Show when={props.effort}>
                   <div class="inspector-kv-row">
-                    <span class="inspector-kv-key">Reasoning effort</span>
+                    <span class="inspector-kv-key">{t("inspector.effortLabel")}</span>
                     <span class="inspector-kv-val">
                       {props.effort}
-                      <span class="text-dim-foreground"> · {props.effortScope}</span>
+                      <span class="text-dim-foreground">
+                        {" "}· {props.effortScope === "session" ? t("inspector.scopeSession") : t("inspector.scopeGlobal")}
+                      </span>
                     </span>
                   </div>
                 </Show>
                 <div class="inspector-kv-row">
-                  <span class="inspector-kv-key">Permission</span>
+                  <span class="inspector-kv-key">{t("inspector.permissionLabel")}</span>
                   <span class="inspector-kv-val">
                     {props.permission.label || props.permission.preset}
-                    {props.permission.partial ? " (partial)" : ""}
+                    {props.permission.partial ? t("inspector.partialSuffix") : ""}
                   </span>
                 </div>
                 <div class="inspector-kv-row">
-                  <span class="inspector-kv-key">UI lease</span>
+                  <span class="inspector-kv-key">{t("inspector.uiLeaseLabel")}</span>
                   <span class="inspector-kv-val">
-                    {props.uiResponder ? "interactive responder" : "read-only"}
+                    {props.uiResponder ? t("inspector.leaseInteractive") : t("inspector.leaseReadonly")}
                   </span>
                 </div>
                 <Show when={props.serverInfo}>
                   {(srv) => (
                     <>
                       <div class="inspector-kv-row">
-                        <span class="inspector-kv-key">Host</span>
+                        <span class="inspector-kv-key">{t("inspector.hostLabel")}</span>
                         <span class="inspector-kv-val">
                           {srv().name} {srv().version}
                           {props.protocolVersion ? ` (RPC ${props.protocolVersion})` : ""}
@@ -1512,9 +1523,9 @@ export function InspectorPane(props: InspectorPaneProps) {
                       </div>
                       <Show when={srv().branch || srv().commit}>
                         <div class="inspector-kv-row">
-                          <span class="inspector-kv-key">Build</span>
+                          <span class="inspector-kv-key">{t("inspector.buildLabel")}</span>
                           <span class="inspector-kv-val">
-                            {[srv().branch, srv().commit?.slice(0, 9), srv().dirty ? "dirty" : undefined]
+                            {[srv().branch, srv().commit?.slice(0, 9), srv().dirty ? t("inspector.dirtyFlag") : undefined]
                               .filter(Boolean)
                               .join(" · ")}
                           </span>
@@ -1522,13 +1533,13 @@ export function InspectorPane(props: InspectorPaneProps) {
                       </Show>
                       <Show when={srv().locked_commit}>
                         <div class="inspector-kv-row">
-                          <span class="inspector-kv-key">Locked commit</span>
+                          <span class="inspector-kv-key">{t("inspector.lockedCommit")}</span>
                           <span class="inspector-kv-val">{srv().locked_commit!.slice(0, 9)}</span>
                         </div>
                       </Show>
                       <Show when={srv().dist_digest}>
                         <div class="inspector-kv-row">
-                          <span class="inspector-kv-key">Asset digest</span>
+                          <span class="inspector-kv-key">{t("inspector.assetDigest")}</span>
                           <span class="inspector-kv-val" title={srv().dist_digest ?? undefined}>
                             {srv().dist_digest!.slice(0, 14)}
                           </span>
@@ -1536,8 +1547,10 @@ export function InspectorPane(props: InspectorPaneProps) {
                       </Show>
                       <Show when={srv().local !== undefined}>
                         <div class="inspector-kv-row">
-                          <span class="inspector-kv-key">Source mode</span>
-                          <span class="inspector-kv-val">{srv().local ? "local checkout" : "bundled"}</span>
+                          <span class="inspector-kv-key">{t("inspector.sourceMode")}</span>
+                          <span class="inspector-kv-val">
+                            {srv().local ? t("inspector.sourceLocal") : t("inspector.sourceBundled")}
+                          </span>
                         </div>
                       </Show>
                     </>
@@ -1547,13 +1560,13 @@ export function InspectorPane(props: InspectorPaneProps) {
                   {(sess) => (
                     <>
                       <div class="inspector-kv-row">
-                        <span class="inspector-kv-key">Session</span>
+                        <span class="inspector-kv-key">{t("inspector.sessionLabel")}</span>
                         <span class="inspector-kv-val" title={sess().session_id}>
                           {sess().session_id.slice(0, 14)}
                         </span>
                       </div>
                       <div class="inspector-kv-row">
-                        <span class="inspector-kv-key">Workspace</span>
+                        <span class="inspector-kv-key">{t("inspector.workspaceLabel")}</span>
                         <span class="inspector-kv-val" title={sess().cwd}>
                           {sess().cwd}
                         </span>
@@ -1569,7 +1582,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                 <div class="inspector-section-title">
                   <span class="inline-flex items-center gap-2">
                     <ShieldCheck size={15} class="text-primary" />
-                    <span>Web assets</span>
+                    <span>{t("inspector.webAssetsTitle")}</span>
                   </span>
                   <span class="tool-meta-inline">{props.webAssets!.length}</span>
                 </div>
@@ -1577,6 +1590,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                   <For each={props.webAssets ?? []}>
                     {(asset) => {
                       const prov = createMemo(() => formatProvenanceDisplay(asset));
+                      const provDisplay = createMemo(() => localizedProvenanceDisplay(prov()));
                       return (
                         <div class="inspector-row" data-web-asset={asset.asset_id}>
                           <div class="flex items-center justify-between gap-2">
@@ -1586,15 +1600,15 @@ export function InspectorPane(props: InspectorPaneProps) {
                             </span>
                             <ProvenanceBadge provenance={prov()} />
                           </div>
-                          <div class="text-[11px] font-mono text-dim-foreground truncate" title={prov().summary}>
-                            {prov().summary}
+                          <div class="text-[11px] font-mono text-dim-foreground truncate" title={provDisplay().summary}>
+                            {provDisplay().summary}
                           </div>
                           <Show when={asset.dist_digest}>
                             <div
                               class="text-[11px] font-mono text-dim-foreground truncate"
                               title={asset.dist_digest}
                             >
-                              digest {shortDigest(asset.dist_digest!)}
+                              {t("inspector.digestPrefix", { digest: shortDigest(asset.dist_digest!) })}
                             </div>
                           </Show>
                         </div>
