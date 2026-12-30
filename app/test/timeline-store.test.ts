@@ -424,7 +424,7 @@ describe("createMareStore baseline + callbacks", () => {
         }
       }, 5);
 
-      await Bun.sleep(60);
+      for (let i = 0; i < 200 && store.syncState() !== "live"; i += 1) await Bun.sleep(10);
       clearInterval(responder);
 
       expect(store.permission().preset).toBe("read-only");
