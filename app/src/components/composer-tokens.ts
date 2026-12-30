@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { isWebAvailableCommand } from "../lib/utils";
 import type { CommandInfo } from "../rpc/types";
 
@@ -80,17 +81,20 @@ export interface TokenPopupDescriptor {
 export function mentionPopupDescriptor(files: readonly string[]): TokenPopupDescriptor {
   return {
     component: "mention-popup",
-    label: "Workspace files",
+    label: t("composer.workspaceFilesAria"),
     idPrefix: "mention-file",
     sigil: "@",
-    items: files.map((p) => ({ text: p, detail: p.endsWith("/") ? "directory" : "file" })),
+    items: files.map((p) => ({
+      text: p,
+      detail: p.endsWith("/") ? t("composer.detailDirectory") : t("composer.detailFile"),
+    })),
   };
 }
 
 export function skillPopupDescriptor(skills: readonly SkillCandidate[]): TokenPopupDescriptor {
   return {
     component: "skill-popup",
-    label: "Skills",
+    label: t("composer.skillsAria"),
     idPrefix: "skill-item",
     sigil: "$",
     items: skills.map((s) => ({ text: s.name, detail: s.description })),

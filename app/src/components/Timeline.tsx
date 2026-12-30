@@ -28,7 +28,7 @@ import {
 } from "@mare-web/node-renderer";
 import { createVirtualizer, elementScroll } from "@tanstack/solid-virtual";
 import { createComputed, createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
-import { historyStrings } from "../lib/strings/history";
+import { t, tCount } from "../i18n";
 import { focusElementSafely, formatErrorText, isComposingKeyEvent, workspaceBasename } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
 import { hasOlder, type HistoryWindow } from "../state/historyWindow";
@@ -130,13 +130,13 @@ export function ReasoningBlock(props: {
   });
   const lineCount = () => (props.text ? props.text.split("\n").length : 0);
   const titleText = () => {
-    if (props.streaming) return "Thinking…";
-    if (open()) return "Thinking";
+    if (props.streaming) return t("timeline.thinkingStreaming");
+    if (open()) return t("timeline.thinking");
     if (typeof props.durationMs === "number") {
-      return `Thought for ${Math.max(0.1, props.durationMs / 1000).toFixed(1)}s`;
+      return t("timeline.thoughtFor", { secs: Math.max(0.1, props.durationMs / 1000).toFixed(1) });
     }
     const n = lineCount();
-    return `Thought (${n} ${n === 1 ? "line" : "lines"})`;
+    return tCount(n, "timeline.thoughtLinesOne", "timeline.thoughtLinesOther");
   };
 
   return (
@@ -332,12 +332,12 @@ function TurnActions(props: {
           type="button"
           class="btn btn-ghost btn-sm"
           style={{ padding: "2px 6px" }}
-          aria-label="Copy Markdown"
-          title="Copy Markdown"
+          aria-label={t("timeline.copyMarkdown")}
+          title={t("timeline.copyMarkdown")}
           onClick={() => copyCodeToClipboard(() => serializeEntryToMarkdown(props.entry), setCopied)}
         >
           {copied() ? <Check size={13} /> : <Copy size={13} />}
-          <span>{copied() ? "Copied" : "Copy"}</span>
+          <span>{copied() ? t("timeline.copied") : t("timeline.copy")}</span>
         </button>
         <Show when={props.onForkEntry && forkTarget()}>
           {(targetId) => (
@@ -345,12 +345,12 @@ function TurnActions(props: {
               type="button"
               class="btn btn-ghost btn-sm"
               style={{ padding: "2px 6px" }}
-              aria-label="Fork from here"
-              title="Fork session from this turn"
+              aria-label={t("timeline.forkFromHere")}
+              title={t("timeline.forkTitle")}
               onClick={() => props.onForkEntry?.(targetId())}
             >
               <GitFork size={13} />
-              <span>Fork</span>
+              <span>{t("timeline.fork")}</span>
             </button>
           )}
         </Show>
@@ -563,11 +563,11 @@ function SubagentRunCard(props: {
       else cancelled += 1;
     }
     const parts: string[] = [];
-    if (running > 0) parts.push(`${running} running`);
-    if (completed > 0) parts.push(`${completed} completed`);
-    if (failed > 0) parts.push(`${failed} failed`);
-    if (interrupted > 0) parts.push(`${interrupted} interrupted`);
-    if (cancelled > 0) parts.push(`${cancelled} cancelled`);
+    if (running > 0) parts.push(t("timeline.subagentsRunning", { count: running }));
+    if (completed > 0) parts.push(t("timeline.subagentsCompleted", { count: completed }));
+    if (failed > 0) parts.push(t("timeline.subagentsFailed", { count: failed }));
+    if (interrupted > 0) parts.push(t("timeline.subagentsInterrupted", { count: interrupted }));
+    if (cancelled > 0) parts.push(t("timeline.subagentsCancelled", { count: cancelled }));
     return parts.join(" · ");
   });
 
@@ -611,7 +611,7 @@ function SubagentRunCard(props: {
       <div class="subagent-run-header">
         <span class="subagent-run-title">
           <Bot size={13} class="text-dim-foreground shrink-0" />
-          <span>Subagents</span>
+          <span>{t("timeline.subagentsTitle")}</span>
         </span>
         <span class="subagent-run-summary tabular-nums">{summaryText()}</span>
       </div>
@@ -657,11 +657,11 @@ function SubagentRunCard(props: {
                       <button
                         type="button"
                         class="btn btn-ghost btn-sm"
-                        aria-label={`Peek subagent ${cleanTitle()}`}
+                        aria-label={t("timeline.peekSubagentAria", { title: cleanTitle() })}
                         onClick={() => props.onPeekSubagent?.(sub.subagent_id)}
                       >
                         <Eye size={12} />
-                        <span>Peek</span>
+                        <span>{t("timeline.peek")}</span>
                       </button>
                     </Show>
                     <Show when={sub.status === "running" && props.onSteerSubagent}>
@@ -669,7 +669,7 @@ function SubagentRunCard(props: {
                         ref={(el) => steerBtnRefs.set(sub.subagent_id, el)}
                         type="button"
                         class="btn btn-ghost btn-sm"
-                        aria-label={`Steer subagent ${cleanTitle()}`}
+                        aria-label={t("timeline.steerSubagentAria", { title: cleanTitle() })}
                         onClick={() => {
                           if (steeringId() === sub.subagent_id) {
                             setSteeringId(null);
@@ -680,7 +680,7 @@ function SubagentRunCard(props: {
                         }}
                       >
                         <Send size={12} />
-                        <span>Steer</span>
+                        <span>{t("timeline.steer")}</span>
                       </button>
                     </Show>
                     <Show when={sub.status === "running" && props.onCancelSubagent}>
@@ -688,14 +688,14 @@ function SubagentRunCard(props: {
                         type="button"
                         class="btn btn-ghost btn-sm text-destructive"
                         disabled={busyId() === sub.subagent_id}
-                        aria-label={`Cancel subagent ${cleanTitle()}`}
+                        aria-label={t("timeline.cancelSubagentAria", { title: cleanTitle() })}
                         onClick={(e) => {
                           cancelRestoreEl = e.currentTarget;
                           setConfirmCancel({ id: sub.subagent_id, title: cleanTitle() });
                         }}
                       >
                         <Square size={11} />
-                        <span>Cancel</span>
+                        <span>{t("timeline.cancel")}</span>
                       </button>
                     </Show>
                   </div>
@@ -721,8 +721,8 @@ function SubagentRunCard(props: {
                       }}
                       type="text"
                       class="input input-sm"
-                      aria-label={`Steer prompt for ${cleanTitle()}`}
-                      placeholder="Send steering instruction…"
+                      aria-label={t("timeline.steerPromptAria", { title: cleanTitle() })}
+                      placeholder={t("timeline.steerPlaceholder")}
                       value={steerText()}
                       onInput={(e) => setSteerText(e.currentTarget.value)}
                       onKeyDown={(e) => {
@@ -749,7 +749,7 @@ function SubagentRunCard(props: {
                       type="submit"
                       disabled={!steerText().trim() || busyId() === sub.subagent_id}
                     >
-                      Send
+                      {t("timeline.send")}
                     </Button>
                     <Button
                       size="sm"
@@ -759,7 +759,7 @@ function SubagentRunCard(props: {
                         queueMicrotask(() => focusElementSafely(steerBtnRefs.get(sub.subagent_id)));
                       }}
                     >
-                      Close
+                      {t("timeline.close")}
                     </Button>
                   </form>
                 </Show>
@@ -788,17 +788,19 @@ function SubagentRunCard(props: {
           {(target) => (
             <>
               <AppDialogHeader>
-                <AppDialogTitle>Cancel subagent</AppDialogTitle>
+                <AppDialogTitle>{t("timeline.cancelSubagentTitle")}</AppDialogTitle>
               </AppDialogHeader>
               <AppDialogBody>
                 <AppDialogDescription>
-                  Cancel running subagent <strong><BidiLabel text={target().title} /></strong>?
+                  {t("timeline.cancelSubagentPromptBefore")}{" "}
+                  <strong><BidiLabel text={target().title} /></strong>
+                  {t("timeline.cancelSubagentPromptAfter")}
                 </AppDialogDescription>
               </AppDialogBody>
               <AppDialogFooter>
-                <Button onClick={() => setConfirmCancel(null)}>Keep running</Button>
+                <Button onClick={() => setConfirmCancel(null)}>{t("timeline.keepRunning")}</Button>
                 <Button variant="danger" onClick={() => executeCancel(target().id)}>
-                  Cancel subagent
+                  {t("timeline.cancelSubagentTitle")}
                 </Button>
               </AppDialogFooter>
             </>
@@ -883,7 +885,7 @@ function AssistantEntry(props: {
               onClick={() => props.onRetryTurn?.()}
             >
               <RotateCcw size={12} aria-hidden="true" />
-              <span>Retry</span>
+              <span>{t("timeline.retry")}</span>
             </Button>
           </Show>
         </div>
@@ -906,8 +908,8 @@ function AssistantEntry(props: {
                 <button
                   type="button"
                   class="turn-file-chip"
-                  title={`Inspect changes in ${safePath()}`}
-                  aria-label={`Inspect changes in ${safePath()}`}
+                  title={t("timeline.inspectChangesAria", { path: safePath() })}
+                  aria-label={t("timeline.inspectChangesAria", { path: safePath() })}
                   onClick={() => props.onInspectChanges?.(file.path)}
                 >
                   <Show when={label().ext}>
@@ -941,7 +943,7 @@ function AssistantEntry(props: {
         <Show when={props.entry.streaming}>
           <span class="msg-streaming-pill">
             <span class="status-dot dot-running" />
-            <span>streaming…</span>
+            <span>{t("timeline.streaming")}</span>
           </span>
         </Show>
       </div>
@@ -1007,7 +1009,7 @@ export function TimelineEntryView(props: {
                     <Show when={img.data}>
                       <img
                         src={`data:${img.mime};base64,${img.data}`}
-                        alt={img.path ? stripBidiControls(img.path) : "attachment"}
+                        alt={img.path ? stripBidiControls(img.path) : t("timeline.attachmentAlt")}
                         style={{ "max-height": "160px", "border-radius": "6px" }}
                       />
                     </Show>
@@ -1051,7 +1053,7 @@ export function TimelineEntryView(props: {
         <div class="notice-card">
           <div class="flex items-center gap-2">
             <Layers size={14} class="text-muted-foreground shrink-0" aria-hidden="true" />
-            <strong>Context compacted</strong>
+            <strong>{t("timeline.contextCompacted")}</strong>
           </div>
           <Show
             when={
@@ -1060,18 +1062,37 @@ export function TimelineEntryView(props: {
             }
           >
             <span style={{ color: "var(--text-dim)", "margin-left": "8px" }}>
-              {compactionEntry().tokensBefore} → {compactionEntry().tokensAfter} tokens
+              {t("timeline.tokensRange", {
+                before: compactionEntry().tokensBefore!,
+                after: compactionEntry().tokensAfter!,
+              })}
             </span>
           </Show>
           <div style={{ "margin-top": "4px", color: "var(--text-muted)" }}>
-            <BidiText text={compactionEntry().summary} />
+            <BidiText
+              text={
+                compactionEntry().summary === "Compacting conversation..."
+                  ? t("timeline.compactingSummary")
+                  : compactionEntry().summary === "Conversation compacted"
+                    ? t("timeline.compactedSummary")
+                    : compactionEntry().summary
+              }
+            />
           </div>
         </div>
       </Match>
       <Match when={props.entry.kind === "notice"}>
         <div class={`notice-card ${noticeEntry().level === "error" ? "error" : ""}`}>
           <Show when={noticeEntry().title}>
-            <strong><BidiLabel text={noticeEntry().title!} /></strong>
+            <strong>
+              <BidiLabel
+                text={
+                  noticeEntry().title === "Turn failed"
+                    ? t("timeline.turnFailed")
+                    : noticeEntry().title!
+                }
+              />
+            </strong>
           </Show>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="min-w-0 flex-1">
@@ -1092,7 +1113,7 @@ export function TimelineEntryView(props: {
                 onClick={() => props.onRetryTurn?.()}
               >
                 <RotateCcw size={12} aria-hidden="true" />
-                <span>Retry</span>
+                <span>{t("timeline.retry")}</span>
               </Button>
             </Show>
           </div>
@@ -1126,7 +1147,7 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
       return String(props.entry.data);
     }
   };
-  const heading = () => props.entry.title || props.entry.customType || "Custom entry";
+  const heading = () => props.entry.title || props.entry.customType || t("timeline.customEntry");
 
   return (
     <div class="notice-card" data-component="custom-entry-card">
@@ -1144,7 +1165,7 @@ function CustomEntryCard(props: { entry: Extract<TimelineEntry, { kind: "custom"
             aria-controls={dataPanelId}
             onClick={() => setOpen((v) => !v)}
           >
-            {open() ? "Hide data ▾" : "Show data ▸"}
+            {open() ? t("timeline.hideData") : t("timeline.showData")}
           </Button>
         </Show>
       </div>
@@ -1627,8 +1648,8 @@ export function Timeline(props: {
             ref={searchInputRef}
             type="text"
             class="sidebar-search"
-            aria-label="Search transcript"
-            placeholder="Search messages, tools, or diffs…"
+            aria-label={t("timeline.searchAria")}
+            placeholder={t("timeline.searchPlaceholder")}
             value={searchQuery()}
             onInput={(e) => {
               setSearchQuery(e.currentTarget.value);
@@ -1648,16 +1669,19 @@ export function Timeline(props: {
           />
           <span class="text-[13px] text-dim-foreground tabular-nums shrink-0" data-component="search-match-count">
             {searchOccurrences().length > 0
-              ? `${matchCursor() + 1} of ${searchOccurrences().length}`
+              ? t("timeline.searchMatchOf", {
+                  current: matchCursor() + 1,
+                  total: searchOccurrences().length,
+                })
               : searchQuery().trim()
-                ? "0 matches"
+                ? t("timeline.searchZeroMatches")
                 : ""}
           </span>
           <Button
             size="sm"
             variant="ghost"
             disabled={searchOccurrences().length === 0}
-            aria-label="Previous match"
+            aria-label={t("timeline.previousMatch")}
             onClick={() => jumpToMatch(-1)}
           >
             <ChevronUp size={14} />
@@ -1666,7 +1690,7 @@ export function Timeline(props: {
             size="sm"
             variant="ghost"
             disabled={searchOccurrences().length === 0}
-            aria-label="Next match"
+            aria-label={t("timeline.nextMatch")}
             onClick={() => jumpToMatch(1)}
           >
             <ChevronDown size={14} />
@@ -1674,7 +1698,7 @@ export function Timeline(props: {
           <Button
             size="sm"
             variant="ghost"
-            aria-label="Close transcript search"
+            aria-label={t("timeline.closeSearch")}
             onClick={() => props.onCloseSearch?.()}
           >
             <X size={14} />
@@ -1693,7 +1717,7 @@ export function Timeline(props: {
         class="timeline-scroll"
         role="log"
         tabIndex={0}
-        aria-label="Conversation messages"
+        aria-label={t("timeline.conversationLogAria")}
         aria-live="off"
         onScroll={handleScroll}
       >
@@ -1704,7 +1728,9 @@ export function Timeline(props: {
               <div class="empty-brand-mark" aria-hidden="true">
                 <MareLogoMark size={24} />
               </div>
-              <h1 class="hero-title">{props.loading ? "Loading thread…" : "What are we building?"}</h1>
+              <h1 class="hero-title">
+                {props.loading ? t("timeline.loadingThread") : t("timeline.emptyHeroTitle")}
+              </h1>
               <Show when={!props.loading && workspaceLabel()}>
                 {(label) => (
                   <span class="empty-workspace-meta" title={props.workspaceCwd}>
@@ -1729,10 +1755,10 @@ export function Timeline(props: {
                   role="status"
                   style={{ height: `${OLDER_SENTINEL_HEIGHT}px` }}
                 >
-                  <Show when={props.history?.error} fallback={historyStrings.loadingEarlier}>
-                    <span>{historyStrings.loadEarlierFailed}</span>
+                  <Show when={props.history?.error} fallback={t("history.loadingEarlier")}>
+                    <span>{t("history.loadEarlierFailed")}</span>
                     <Button size="sm" variant="ghost" onClick={() => props.onLoadOlder?.()}>
-                      {historyStrings.retry}
+                      {t("history.retry")}
                     </Button>
                   </Show>
                 </div>
@@ -1805,8 +1831,8 @@ export function Timeline(props: {
         <button
           type="button"
           class="jump-bottom-btn"
-          aria-label="Jump to latest"
-          title="Jump to latest"
+          aria-label={t("timeline.jumpToLatest")}
+          title={t("timeline.jumpToLatest")}
           onClick={scrollToBottom}
         >
           <ArrowDown size={15} aria-hidden="true" />

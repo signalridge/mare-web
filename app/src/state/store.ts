@@ -34,7 +34,7 @@ import {
   type AttentionState,
   type AttentionStep,
 } from "./attention";
-import { attentionStrings } from "../lib/strings/attention";
+import { t } from "../i18n";
 import { measureViewport } from "../lib/viewport";
 import {
   loadPersistedSessionPreviews,
@@ -138,7 +138,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const attentionNotifier = createAttentionNotifier((kind) => attentionClickHandler?.(kind));
   const notifyAttention = (attention: Attention) => {
     const s = activeSession();
-    const title = s ? resolveSessionDisplayTitle(s, sessionPreviews()) : attentionStrings.appName;
+    const title = s ? resolveSessionDisplayTitle(s, sessionPreviews()) : t("attention.appName");
     attentionNotifier.notify(attention, s?.session_id, title);
   };
   // Every write of the current status (live event, snapshot, status.get) also folds the attention.

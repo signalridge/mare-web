@@ -1,3 +1,4 @@
+import { t, tCount } from "../i18n";
 import { RpcCallError } from "../rpc/client";
 import type {
   InitializeResult,
@@ -113,21 +114,25 @@ export function createSessionsSlice(ctx: StoreContext) {
     const dropped = consumeDroppedDraftAttachments(sid, {
       persistHistory: runtime.promptHistoryMode !== "memory",
     });
-    const describe = (names: string[]) =>
-      `Unsent attachment${names.length > 1 ? "s" : ""} (${names.slice(0, 3).join(", ")}${
-        names.length > 3 ? ` (+${names.length - 3})` : ""
-      })`;
+    const describe = (names: string[]) => {
+      const shown = names.slice(0, 3).join(", ");
+      const formatted =
+        names.length > 3
+          ? t("toast.unsentAttachmentMore", { names: shown, count: names.length - 3 })
+          : shown;
+      return tCount(names.length, "toast.unsentAttachmentOne", "toast.unsentAttachmentOther", {
+        names: formatted,
+      });
+    };
     if (dropped.tooLarge.length > 0) {
-      actions.pushToast(
-        `${describe(dropped.tooLarge)} exceeded the 512 KB draft limit and must be re-attached.`,
-        "warning",
-      );
+      actions.pushLocalizedToast("toast.droppedTooLarge", "warning", {
+        label: describe(dropped.tooLarge),
+      });
     }
     if (dropped.quota.length > 0) {
-      actions.pushToast(
-        `${describe(dropped.quota)} could not be saved in browser draft storage and must be re-attached.`,
-        "warning",
-      );
+      actions.pushLocalizedToast("toast.droppedQuota", "warning", {
+        label: describe(dropped.quota),
+      });
     }
     if (loaded) {
       runtime.composerDraftsMap.set(sid, loaded);
@@ -572,6 +577,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     const methods = Array.isArray(init.capabilities?.methods) ? init.capabilities.methods : [];
     const hasPanels = methods.includes("webserver.list_panels");
     const hasAssets = methods.includes("webserver.list_assets");
+    const hasLocale = methods.includes("locale.get");
     const shouldLoadServicesCatalog = methods.includes("services.list");
     const initialCatalogOpts = prevSid
       ? init.session?.session_id === prevSid
@@ -595,6 +601,7 @@ export function createSessionsSlice(ctx: StoreContext) {
         actions.refreshCommands(),
         actions.refreshStatus(),
         actions.refreshTheme(),
+        ...(hasLocale ? [actions.refreshLocale()] : []),
         actions.refreshMarkdownPresenters(),
         ...(hasAssets ? [actions.refreshWebAssets()] : []),
         ...(hasPanels ? [actions.refreshHostPanels()] : []),
@@ -602,7 +609,7 @@ export function createSessionsSlice(ctx: StoreContext) {
         rpc
           .call("events.subscribe", {
             scope: "all",
-            include: ["theme/changed", "option/changed"],
+            include: ["theme/changed", "option/changed", ...(hasLocale ? ["locale/changed"] : [])],
           })
           .catch(() => undefined),
       ]);
@@ -621,7 +628,7 @@ export function createSessionsSlice(ctx: StoreContext) {
             if (persistedSid && !liveSid) {
               persistTabSessionId(null);
             } else {
-              actions.pushToast("Previous thread is unavailable; switched to another session.", "warning");
+              actions.pushLocalizedToast("toast.previousThreadUnavailable", "warning");
             }
           }
         }
@@ -921,11 +928,12 @@ export function createSessionsSlice(ctx: StoreContext) {
     prevSessionId: string | null | undefined,
   ): Promise<void> {
     if (!prevSessionId) return;
+    const hasLocale = serverMethods().includes("locale.get");
     const ops: Promise<unknown>[] = [
       rpc
         .call("events.subscribe", {
           scope: "all",
-          include: ["theme/changed", "option/changed"],
+          include: ["theme/changed", "option/changed", ...(hasLocale ? ["locale/changed"] : [])],
         })
         .catch(() => undefined),
     ];
@@ -1308,7 +1316,7 @@ export function createSessionsSlice(ctx: StoreContext) {
 
   async function deleteSession(sessionId: string): Promise<void> {
     if (isSessionTransitionInFlight()) {
-      actions.pushToast("Please wait for the current session transition to finish before deleting.", "warning");
+      actions.pushLocalizedToast("toast.waitBeforeDelete", "warning");
       return;
     }
     const prevActive = activeSession();
@@ -1370,7 +1378,7 @@ export function createSessionsSlice(ctx: StoreContext) {
 
   async function archiveSession(sessionId: string): Promise<void> {
     if (isSessionTransitionInFlight()) {
-      actions.pushToast("Please wait for the current session transition to finish before archiving.", "warning");
+      actions.pushLocalizedToast("toast.waitBeforeArchive", "warning");
       return;
     }
     const prevActive = activeSession();
@@ -1378,7 +1386,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     const targetSummary = sessions().find((s) => s.session_id === sessionId);
     const wasLikelyUnsaved = isSessionLikelyUnsaved(wasActive, targetSummary);
     if (wasLikelyUnsaved) {
-      actions.pushToast("Only saved threads with conversation history can be archived.", "warning");
+      actions.pushLocalizedToast("toast.onlySavedCanArchive", "warning");
       return;
     }
     const myTransGen = wasActive ? beginSessionTransition() : runtime.sessionTransitionGen;
@@ -1411,7 +1419,7 @@ export function createSessionsSlice(ctx: StoreContext) {
       if (partialFailure) {
         actions.pushToast(partialFailure, "warning");
       } else {
-        actions.pushToast("Session archived.", "info");
+        actions.pushLocalizedToast("toast.sessionArchived", "info");
       }
       archivingPending = false;
       await retireSessionAndSelectNext(sessionId, wasActive, myTransGen, true);
@@ -1448,7 +1456,7 @@ export function createSessionsSlice(ctx: StoreContext) {
       if (partialFailure) {
         actions.pushToast(partialFailure, "warning");
       } else {
-        actions.pushToast("Session restored from archive.", "success");
+        actions.pushLocalizedToast("toast.sessionRestored", "success");
       }
     } catch (err) {
       actions.pushToast(formatSessionMutationError("unarchive", err), "error");

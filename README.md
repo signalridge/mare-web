@@ -60,6 +60,17 @@ MARE_BIN=/path/to/mare bun run verify:rpc-schema
 MARE_BIN=/path/to/mare bun run e2e:real
 ```
 
+## Language
+
+The browser UI ships with typed English (`en`), Simplified Chinese (`zh-CN`), and Japanese (`ja`) message catalogs under [`app/src/i18n/`](app/src/i18n/) (English is loaded in the entry chunk; other catalogs load on demand). The active language is resolved in order:
+
+1. A browser-local override chosen in **Settings → This browser → Language** (stored in `localStorage` under `mare:locale-override`).
+2. The host's active language from `locale.get` and live `locale/changed` events when supported by the connected `mare` server.
+3. `navigator.languages` (full tag, then primary subtag).
+4. English (`en`).
+
+The first host locale value seen records the baseline without clearing a local override; a later change to a different host locale value clears the local override and removes `mare:locale-override` so browsers stay aligned with `/language` in the host. Host-supplied notices, model replies, command names, option keys, and tool names are never translated on the client. To add a language, create `app/src/i18n/<code>.ts` satisfying `Messages`, register it in `SUPPORTED_LOCALES`, `LOCALE_LABELS`, `CATALOG_LOADERS`, and `matchSupportedLocale` in `app/src/i18n/index.ts`, and add an `<option>` in `SettingsView`.
+
 ## License
 
 [MIT](LICENSE). Bundled Nerd Font symbol glyphs retain their upstream [font license](app/src/assets/fonts/LICENSE).

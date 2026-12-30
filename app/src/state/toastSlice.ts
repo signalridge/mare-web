@@ -1,3 +1,4 @@
+import { t, type TranslationKey, type TranslationParams } from "../i18n";
 import { nonEmptyStr } from "./storeHelpers";
 import {
   COMPACTION_CORE_NOTICE_RE,
@@ -6,6 +7,7 @@ import {
   MAX_QUEUED_TOASTS,
   MAX_VISIBLE_TOASTS,
   type StoreContext,
+  type ToastI18nPayload,
   type ToastNotice,
 } from "./storeTypes";
 
@@ -43,10 +45,11 @@ export function createToastSlice(ctx: StoreContext) {
   function pushToast(
     text: string,
     level: ToastNotice["level"] = "info",
-    opts?: { notifyId?: string | null },
+    opts?: { notifyId?: string | null; i18n?: ToastI18nPayload },
   ): void {
     runtime.toastActivitySeq += 1;
     const notifyId = nonEmptyStr(opts?.notifyId) ?? undefined;
+    const i18n = opts?.i18n;
     if (notifyId) {
       const existingVisible = toasts().find((t) => t.notifyId === notifyId);
       if (existingVisible) {
@@ -54,7 +57,9 @@ export function createToastSlice(ctx: StoreContext) {
         const newId = runtime.nextToastId++;
         setToasts((prev) =>
           prev.map((t) =>
-            t.id === existingVisible.id ? { id: newId, notifyId, level, text } : t,
+            t.id === existingVisible.id
+              ? { id: newId, notifyId, level, text, ...(i18n ? { i18n } : {}) }
+              : t,
           ),
         );
         startToastTimer(newId, level);
@@ -62,7 +67,7 @@ export function createToastSlice(ctx: StoreContext) {
       }
       const queuedIdx = runtime.toastOverflowQueue.findIndex((q) => q.notifyId === notifyId);
       if (queuedIdx >= 0) {
-        runtime.toastOverflowQueue[queuedIdx] = { level, text, notifyId };
+        runtime.toastOverflowQueue[queuedIdx] = { level, text, notifyId, ...(i18n ? { i18n } : {}) };
         return;
       }
     } else {
@@ -83,7 +88,13 @@ export function createToastSlice(ctx: StoreContext) {
         setToasts((prev) =>
           prev.map((t) =>
             t.id === dupVisible.id
-              ? { ...t, id: newId, level: nextLevel, ...(nextCount ? { count: nextCount } : {}) }
+              ? {
+                  ...t,
+                  id: newId,
+                  level: nextLevel,
+                  ...(i18n ? { i18n } : {}),
+                  ...(nextCount ? { count: nextCount } : {}),
+                }
               : t,
           ),
         );
@@ -121,6 +132,7 @@ export function createToastSlice(ctx: StoreContext) {
             level,
             text,
             ...(notifyId ? { notifyId } : {}),
+            ...(i18n ? { i18n } : {}),
           });
           setToastOverflowCount(runtime.toastOverflowQueue.length);
         }
@@ -134,6 +146,7 @@ export function createToastSlice(ctx: StoreContext) {
           level: victim.level,
           text: victim.text,
           ...(victim.notifyId ? { notifyId: victim.notifyId } : {}),
+          ...(victim.i18n ? { i18n: victim.i18n } : {}),
           ...(victim.count ? { count: victim.count } : {}),
         });
         setToastOverflowCount(runtime.toastOverflowQueue.length);
@@ -141,7 +154,7 @@ export function createToastSlice(ctx: StoreContext) {
       const newId = runtime.nextToastId++;
       setToasts((prev) => [
         ...prev.filter((t) => t.id !== victim.id),
-        { id: newId, ...(notifyId ? { notifyId } : {}), level, text },
+        { id: newId, ...(notifyId ? { notifyId } : {}), ...(i18n ? { i18n } : {}), level, text },
       ]);
       startToastTimer(newId, level);
       return;
@@ -150,9 +163,18 @@ export function createToastSlice(ctx: StoreContext) {
     const id = runtime.nextToastId++;
     setToasts((prev) => [
       ...prev,
-      { id, ...(notifyId ? { notifyId } : {}), level, text },
+      { id, ...(notifyId ? { notifyId } : {}), ...(i18n ? { i18n } : {}), level, text },
     ]);
     startToastTimer(id, level);
+  }
+
+  function pushLocalizedToast(
+    key: TranslationKey,
+    level: ToastNotice["level"] = "info",
+    params?: TranslationParams,
+    opts?: { notifyId?: string | null },
+  ): void {
+    pushToast(t(key, params), level, { ...opts, i18n: { key, ...(params ? { params } : {}) } });
   }
 
   function pauseToast(id: number): void {
@@ -183,6 +205,7 @@ export function createToastSlice(ctx: StoreContext) {
         {
           id: nextId,
           ...(next.notifyId ? { notifyId: next.notifyId } : {}),
+          ...(next.i18n ? { i18n: next.i18n } : {}),
           ...(next.count ? { count: next.count } : {}),
           level: next.level,
           text: next.text,
@@ -239,6 +262,7 @@ export function createToastSlice(ctx: StoreContext) {
 
   return {
     pushToast,
+    pushLocalizedToast,
     pauseToast,
     resumeToast,
     dismissToast,

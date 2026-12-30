@@ -1,5 +1,6 @@
 import { batch } from "solid-js";
 import type { ThemeSnapshot } from "@mare-web/node-renderer";
+import { t } from "../i18n";
 import { formatErrorText } from "../lib/utils";
 import { RpcCallError } from "../rpc/client";
 import type {
@@ -334,6 +335,10 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     if (themeEv?.styles) {
       actions.applyThemeSnapshot(themeEv);
     }
+    const localeEv = retained.events?.["locale/changed"] as { locale?: string } | undefined;
+    if (typeof localeEv?.locale === "string" && localeEv.locale.trim()) {
+      actions.applyLocaleSnapshot(localeEv.locale);
+    }
     if (retained.events?.["ui/keymap-changed"]) {
       setKeymapRevision((n) => n + 1);
     }
@@ -526,10 +531,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
               myTransGen,
               snap.session_epoch,
             );
-            actions.pushToast(
-              "Loaded partial session history; an oversized baseline entry could not be transferred.",
-              "warning",
-            );
+            actions.pushLocalizedToast("toast.partialHistory", "warning");
             return;
           }
         }
@@ -612,7 +614,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       runtime.hydratingBaseline = false;
       runtime.hydratingSnapshot = false;
       setSyncState("error");
-      actions.pushToast("Stream sync paused after repeated retries; reconnect or reload thread.", "warning");
+      actions.pushLocalizedToast("toast.streamSyncPaused", "warning");
       return;
     }
     void subscribeToSession(sid, undefined, true, transGen);
@@ -830,20 +832,16 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
               : null;
           const b = fmtTok(data.tokens_before);
           const a = fmtTok(data.tokens_after);
-          actions.pushToast(
-            b && a
-              ? `Compacted conversation (${b} → ${a} tokens)`
-              : "Conversation compacted.",
-            "success",
-          );
+          if (b && a) {
+            actions.pushLocalizedToast("toast.compactedTokens", "success", { before: b, after: a });
+          } else {
+            actions.pushLocalizedToast("toast.compacted", "success");
+          }
         } else {
           const errText = formatErrorText(data.error);
-          const fallbackText =
-            !errText || /not_compacted/i.test(errText)
-              ? "Nothing to compact right now."
-              : errText;
-          const fallbackLevel: ToastNotice["level"] =
-            fallbackText === "Nothing to compact right now." ? "info" : "error";
+          const isNothing = !errText || /not_compacted/i.test(errText);
+          const fallbackText = isNothing ? t("toast.nothingToCompact") : errText;
+          const fallbackLevel: ToastNotice["level"] = isNothing ? "info" : "error";
           if (runtime.lastCompactionCoreNoticeAt > 0 && Date.now() - runtime.lastCompactionCoreNoticeAt < 2_000) {
             runtime.lastCompactionCoreNoticeAt = 0;
           } else {
@@ -852,7 +850,11 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
               text: fallbackText,
               kind: fallbackLevel === "info" ? "skipped" : "failed",
             };
-            actions.pushToast(fallbackText, fallbackLevel);
+            if (isNothing) {
+              actions.pushLocalizedToast("toast.nothingToCompact", fallbackLevel);
+            } else {
+              actions.pushToast(fallbackText, fallbackLevel);
+            }
           }
         }
       }
@@ -869,6 +871,9 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
           ? (data.snapshot as ThemeSnapshot | undefined)
           : (data as unknown as ThemeSnapshot);
       actions.applyThemeSnapshot(candidate);
+    } else if (ev.type === "locale/changed") {
+      const loc = typeof data.locale === "string" ? data.locale : undefined;
+      if (loc) actions.applyLocaleSnapshot(loc);
     } else if (ev.type === "option/changed" && data.name === "reduce_motion") {
       applyReduceMotion(Boolean(data.value));
     } else if (ev.type === "option/changed" && data.name === "prompt_history") {
@@ -1155,7 +1160,9 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
 
   function registerTimelineHandlers(): void {
     rpc.onNotification<{ error: string }>("stream.failed", (params) => {
-      actions.pushToast(`Event stream failed: ${params?.error ?? "unknown"}`, "error");
+      actions.pushLocalizedToast("toast.eventStreamFailed", "error", {
+        error: params?.error ?? t("toast.unknown"),
+      });
       const s = activeSession();
       if (s) {
         triggerRecoverySubscribe(s.session_id, runtime.sessionTransitionGen);
@@ -1184,6 +1191,11 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     });
 
     rpc.onNotification<AgentEventEnvelope>("event", (ev) => {
+      if (ev.type === "locale/changed") {
+        const loc = typeof ev.data?.locale === "string" ? ev.data.locale : undefined;
+        if (loc) actions.applyLocaleSnapshot(loc);
+        return;
+      }
       const active = activeSession();
       if (!active) return;
       if (ev.session_id && ev.session_id !== active.session_id) return;

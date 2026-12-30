@@ -48,6 +48,7 @@ import {
   summarizeFileChangeTotals,
 } from "./components/tool-registry";
 import { titleFor } from "./state/attention";
+import { t } from "./i18n";
 import { hasOlder } from "./state/historyWindow";
 import { resolveSessionDisplayTitle } from "./state/composerDrafts";
 import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
@@ -1201,17 +1202,17 @@ export function App(props: AppProps) {
   const connLabel = () => {
     switch (store.connectionState()) {
       case "connected":
-        return "Connected";
+        return t("connection.connected");
       case "connecting":
-        return "Connecting…";
+        return t("connection.connecting");
       case "reconnecting":
-        return "Reconnecting…";
+        return t("connection.reconnecting");
       case "auth_required":
-        return "Login required";
+        return t("connection.authRequired");
       case "incompatible":
-        return "Incompatible version";
+        return t("connection.incompatible");
       case "disconnected":
-        return "Disconnected";
+        return t("connection.disconnected");
     }
   };
 
@@ -1547,10 +1548,10 @@ export function App(props: AppProps) {
 
             <div class="topbar-right">
               <Show when={store.connectionState() === "connected" && store.syncState() === "syncing"}>
-                <span class="conn-status-text">Syncing…</span>
+                <span class="conn-status-text">{t("connection.syncing")}</span>
               </Show>
               <Show when={store.connectionState() === "connected" && store.syncState() === "error"}>
-                <span class="conn-status-text text-warning">Sync error</span>
+                <span class="conn-status-text text-warning">{t("connection.syncError")}</span>
               </Show>
               <Show when={store.connectionState() !== "connected"}>
                 <span class="conn-status-text" title={connLabel()}>
@@ -1559,7 +1560,7 @@ export function App(props: AppProps) {
                 </span>
                 <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
                   <RefreshCw size={13} aria-hidden="true" />
-                  <span>Reconnect</span>
+                  <span>{t("connection.reconnect")}</span>
                 </button>
               </Show>
 
@@ -1627,12 +1628,13 @@ export function App(props: AppProps) {
               <Show when={store.connectionState() === "auth_required"}>
                 <div class="auth-banner" role="alert">
                   <div>
-                    <strong>Not authenticated.</strong>{" "}
-                    Run <code>mare web url</code> in your terminal and open the printed{" "}
-                    <code>/?token=...</code> link to establish a session cookie.
+                    <strong>{t("connection.authBannerTitle")}</strong>{" "}
+                    {t("connection.authBannerPrefix")} <code>mare web url</code>{" "}
+                    {t("connection.authBannerMiddle")} <code>/?token=...</code>{" "}
+                    {t("connection.authBannerSuffix")}
                   </div>
                   <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-                    Retry
+                    {t("connection.retry")}
                   </button>
                 </div>
               </Show>
@@ -1640,15 +1642,17 @@ export function App(props: AppProps) {
               <Show when={store.connectionState() === "incompatible"}>
                 <div class="auth-banner" role="alert" data-component="version-banner">
                   <div>
-                    <strong>Incompatible mare RPC protocol version.</strong> Please upgrade{" "}
-                    <code>mare</code> or <code>mare-web</code>.
+                    <strong>{t("connection.incompatibleTitle")}</strong>{" "}
+                    {t("connection.incompatiblePrefix") ? `${t("connection.incompatiblePrefix")} ` : ""}
+                    <code>mare</code> {t("connection.incompatibleOr")} <code>mare-web</code>
+                    {t("connection.incompatibleSuffix")}
                     <Show when={store.connectionDetail()}>
                       {" "}
                       <span style={{ color: "var(--text-muted)" }}>({store.connectionDetail()})</span>
                     </Show>
                   </div>
                   <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-                    Retry
+                    {t("connection.retry")}
                   </button>
                 </div>
               </Show>
@@ -1656,12 +1660,16 @@ export function App(props: AppProps) {
               <Show when={store.connectionState() === "disconnected" || store.connectionState() === "reconnecting"}>
                 <div class="auth-banner" role="status">
                   <div>
-                    Connection lost ({store.connectionDetail() || "retrying automatically"}).{" "}
-                    Make sure <code>mare --web</code> is running, or run <code>mare web url</code>{" "}
-                    to reopen with <code>/?token=...</code> if the token changed.
+                    {t("connection.lostPrefix", {
+                      detail: store.connectionDetail() || t("connection.retryingAutomatically"),
+                    })}{" "}
+                    {t("connection.lostMakeSure") ? `${t("connection.lostMakeSure")} ` : ""}
+                    <code>mare --web</code> {t("connection.lostOrRun")}{" "}
+                    <code>mare web url</code>{" "}
+                    {t("connection.lostReopenSuffix", { token: "/?token=..." })}
                   </div>
                   <button type="button" class="btn btn-sm" onClick={() => store.reconnect()}>
-                    Reconnect now
+                    {t("connection.reconnectNow")}
                   </button>
                 </div>
               </Show>
@@ -1669,15 +1677,15 @@ export function App(props: AppProps) {
               <Show when={!store.uiResponder() && store.connectionState() === "connected"}>
                 <div class="auth-banner" role="status" data-component="readonly-banner">
                   <div>
-                    <strong>Read-only UI session.</strong> Interactive dialogs and approvals are currently
-                    inactive here because another tab/client holds the UI responder lease.
+                    <strong>{t("connection.readonlyTitle")}</strong>{" "}
+                    {t("connection.readonlyBody")}
                   </div>
                   <button
                     type="button"
                     class="btn btn-sm"
                     onClick={() => void store.reclaimUiResponder()}
                   >
-                    Take control
+                    {t("connection.takeControl")}
                   </button>
                 </div>
               </Show>
@@ -1828,7 +1836,9 @@ export function App(props: AppProps) {
                 </Show>
 
                 <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-                  {store.busy() ? "Assistant is working" : `${connLabel()} · ${sessionTitle()}`}
+                  {store.busy()
+                    ? t("connection.assistantWorking")
+                    : `${connLabel()} · ${sessionTitle()}`}
                 </div>
 
                 <Show when={!elevatedApproval() && visibleApproval()}>
@@ -2051,31 +2061,38 @@ export function App(props: AppProps) {
         <div
           class="toast-stack"
           role="region"
-          aria-label="Notifications"
+          aria-label={t("connection.notificationsRegion")}
           aria-live="polite"
         >
           <For each={store.toasts()}>
-            {(t) => (
+            {(toast) => (
               <div
-                class={`toast-item ${t.level}`}
-                role={t.level === "error" ? "alert" : "status"}
-                onMouseEnter={() => store.pauseToast(t.id)}
-                onMouseLeave={() => store.resumeToast(t.id)}
-                onFocusIn={() => store.pauseToast(t.id)}
-                onFocusOut={() => store.resumeToast(t.id)}
+                class={`toast-item ${toast.level}`}
+                role={toast.level === "error" ? "alert" : "status"}
+                onMouseEnter={() => store.pauseToast(toast.id)}
+                onMouseLeave={() => store.resumeToast(toast.id)}
+                onFocusIn={() => store.pauseToast(toast.id)}
+                onFocusOut={() => store.resumeToast(toast.id)}
               >
-                <span class="toast-text"><BidiText text={t.text} /></span>
-                <Show when={(t.count ?? 1) > 1}>
-                  <span class="toast-count-badge" aria-label={`Repeated ${t.count} times`}>
-                    ×{t.count}
+                <span class="toast-text">
+                  <BidiText
+                    text={toast.i18n ? t(toast.i18n.key, toast.i18n.params) : toast.text}
+                  />
+                </span>
+                <Show when={(toast.count ?? 1) > 1}>
+                  <span
+                    class="toast-count-badge"
+                    aria-label={t("connection.repeatedTimes", { count: toast.count! })}
+                  >
+                    ×{toast.count}
                   </span>
                 </Show>
                 <button
                   type="button"
                   class="btn btn-ghost btn-sm btn-icon-sm toast-dismiss"
-                  aria-label="Dismiss notification"
+                  aria-label={t("connection.dismissNotification")}
                   onClick={() => {
-                    store.dismissToast(t.id);
+                    store.dismissToast(toast.id);
                     queueMicrotask(() => {
                       const nextDismiss = document.querySelector<HTMLElement>(
                         ".toast-stack .toast-dismiss",
@@ -2093,7 +2110,7 @@ export function App(props: AppProps) {
           </For>
           <Show when={store.toastOverflowCount() > 0}>
             <div class="toast-overflow-note" role="status">
-              +{store.toastOverflowCount()} more queued
+              {t("connection.moreQueued", { count: store.toastOverflowCount() })}
             </div>
           </Show>
         </div>

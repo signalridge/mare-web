@@ -13,7 +13,7 @@ import {
   nonEmptyStr,
 } from "./storeHelpers";
 import type { ComposerAttachment, QueueMergeMode, StoreContext } from "./storeTypes";
-import { historyStrings } from "../lib/strings/history";
+import { t } from "../i18n";
 import { hasOlder } from "./historyWindow";
 import { findLastForkableUserEntry } from "./timeline";
 
@@ -281,8 +281,8 @@ export function createQueueSlice(ctx: StoreContext) {
     attachments?: ComposerAttachment[],
   ): Promise<void> {
     if (runtime.switchingSession || runtime.pendingSwitchSessionId !== null || sessionLoading()) {
-      const msg = "Please wait for the new session to finish loading before sending.";
-      actions.pushToast(msg, "warning");
+      const msg = t("toast.waitBeforeSend");
+      actions.pushLocalizedToast("toast.waitBeforeSend", "warning");
       throw new Error(msg);
     }
     const s = activeSession();
@@ -295,9 +295,8 @@ export function createQueueSlice(ctx: StoreContext) {
     // Never forward `!` / `!!` shell-mode submissions to agent.prompt, agent.steer, or ui.send_editor.
     if (trimmed.startsWith("!")) {
       runtime.failedPromptRetry = null;
-      const msg =
-        "Shell commands (! / !!) are not supported in Web and are blocked from being sent to the model.";
-      actions.pushToast(msg, "warning");
+      const msg = t("toast.shellBlocked");
+      actions.pushLocalizedToast("toast.shellBlocked", "warning");
       throw new Error(msg);
     }
 
@@ -308,8 +307,8 @@ export function createQueueSlice(ctx: StoreContext) {
       ((typeof input === "string" && input.length === 0) ||
         (Array.isArray(input) && input.length === 0))
     ) {
-      const msg = "Attachment payload is missing; please re-attach the file and try again.";
-      actions.pushToast(msg, "warning");
+      const msg = t("toast.missingAttachment");
+      actions.pushLocalizedToast("toast.missingAttachment", "warning");
       throw new Error(msg);
     }
     const retryMethod = mode === "steer" && busy() ? "agent.steer" : "agent.prompt";
@@ -340,10 +339,7 @@ export function createQueueSlice(ctx: StoreContext) {
           if (busy()) {
             const turnId = nonEmptyStr(activeTurnId());
             if (!turnId) {
-              actions.pushToast(
-                "Wait for the current turn to finish before starting a new session.",
-                "warning",
-              );
+              actions.pushLocalizedToast("toast.waitBeforeNew", "warning");
               return;
             }
             const cancelRes = await rpc.call<{
@@ -362,10 +358,7 @@ export function createQueueSlice(ctx: StoreContext) {
             const acknowledged =
               cancelRes?.cancelled !== false && cancelRes?.turn_id === turnId;
             if (!acknowledged) {
-              actions.pushToast(
-                "Current turn could not be cancelled yet; wait for it to finish before starting a new session.",
-                "warning",
-              );
+              actions.pushLocalizedToast("toast.cancelFailedBeforeNew", "warning");
               return;
             }
           }
@@ -375,14 +368,14 @@ export function createQueueSlice(ctx: StoreContext) {
         if (/^\/clone(?:\s|$)/.test(trimmed)) {
           runtime.failedPromptRetry = null;
           if (busy()) {
-            actions.pushToast("Wait for the current turn to finish before cloning.", "warning");
+            actions.pushLocalizedToast("toast.waitBeforeClone", "warning");
             return;
           }
           const hasAnyTurn =
             timeline().some((e) => e.kind === "user" || e.kind === "assistant") ||
             Boolean(s.leaf_entry_id);
           if (!hasAnyTurn) {
-            actions.pushToast("Cannot clone an empty thread yet; send a message first.", "warning");
+            actions.pushLocalizedToast("toast.cannotCloneEmpty", "warning");
             return;
           }
           await actions.forkSession(s.session_id);
@@ -392,7 +385,7 @@ export function createQueueSlice(ctx: StoreContext) {
         if (forkMatch) {
           runtime.failedPromptRetry = null;
           if (busy()) {
-            actions.pushToast("Wait for the current turn to finish before forking.", "warning");
+            actions.pushLocalizedToast("toast.waitBeforeFork", "warning");
             return;
           }
           const forkArg = (forkMatch[1] ?? "").trim();
@@ -403,27 +396,24 @@ export function createQueueSlice(ctx: StoreContext) {
             while (!target && (await actions.loadOlderHistory())) target = findTarget();
             if (activeSession()?.session_id !== s.session_id) return;
             if (!target?.entryId && historyWindow()?.error) {
-              actions.pushToast(historyStrings.loadEarlierFailed, "error");
+              actions.pushLocalizedToast("history.loadEarlierFailed", "error");
               return;
             }
             if (!target?.entryId) {
-              actions.pushToast(
-                "Fork is available after the first completed turn (or use /clone to duplicate the whole thread).",
-                "warning",
-              );
+              actions.pushLocalizedToast("toast.forkUnavailable", "warning");
               return;
             }
             await actions.forkSession(s.session_id, target.entryId);
             return;
           }
-          actions.pushToast("Use the Fork button on a message or in the sidebar to fork from a turn.", "info");
+          actions.pushLocalizedToast("toast.forkHint", "info");
           return;
         }
         const resumeMatch = /^\/(?:resume|sessions)(?:\s+(.*))?$/.exec(trimmed);
         if (resumeMatch) {
           runtime.failedPromptRetry = null;
           if (busy()) {
-            actions.pushToast("Wait for the current turn to finish before switching sessions.", "warning");
+            actions.pushLocalizedToast("toast.waitBeforeSwitch", "warning");
             return;
           }
           const targetArg = (resumeMatch[1] ?? "").trim();
@@ -472,19 +462,18 @@ export function createQueueSlice(ctx: StoreContext) {
               return;
             }
             if (candidates.length > 1) {
-              actions.pushToast(
-                `Ambiguous session match for "${targetArg}" (${candidates.length} sessions match). Use the full session ID or the sidebar.`,
-                "warning",
-              );
+              actions.pushLocalizedToast("toast.ambiguousSessionMatch", "warning", {
+                query: targetArg,
+                count: candidates.length,
+              });
               return;
             }
-            actions.pushToast(
-              `No session matches "${targetArg}". Use the sidebar or Command Palette (Ctrl+K) to switch sessions.`,
-              "warning",
-            );
+            actions.pushLocalizedToast("toast.noSessionMatch", "warning", {
+              query: targetArg,
+            });
             return;
           }
-          actions.pushToast("Use the sidebar or Command Palette (Ctrl+K) to switch sessions in Web.", "info");
+          actions.pushLocalizedToast("toast.switchSessionsHint", "info");
           return;
         }
         const prevSummary = sessions().find((item) => item.session_id === s.session_id);
@@ -513,10 +502,7 @@ export function createQueueSlice(ctx: StoreContext) {
           if (msg) {
             actions.pushToast(msg.text, msg.level);
           } else if (isExitCmd) {
-            actions.pushToast(
-              "Close this browser tab to leave the Web UI (the mare server stays running until stopped in the terminal).",
-              "info",
-            );
+            actions.pushLocalizedToast("toast.exitHint", "info");
           } else if (isBareMermaidCmd) {
             actions.pushToast(
               "Usage: /mermaid [view|on|off|toggle|prefs|copy [index]|zoom <50-200|in|out|reset|status>|status]",
@@ -526,6 +512,8 @@ export function createQueueSlice(ctx: StoreContext) {
         }
         if (/^\/theme(?:\s|$)/.test(trimmed)) {
           void actions.refreshTheme();
+        } else if (/^\/language(?:\s|$)/.test(trimmed)) {
+          void actions.refreshLocale();
         } else if (/^\/name(?:\s|$)/.test(trimmed)) {
           await actions.refreshSessions();
           actions.broadcastSessionSync("catalog-changed", s.session_id);
