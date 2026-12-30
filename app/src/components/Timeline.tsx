@@ -32,6 +32,7 @@ import { historyStrings } from "../lib/strings/history";
 import { focusElementSafely, formatErrorText, isComposingKeyEvent, workspaceBasename } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
 import { hasOlder, type HistoryWindow } from "../state/historyWindow";
+import { LoadedHistoryNotice } from "./LoadedHistoryNotice";
 import {
   canForkTimelineEntry,
   firstCompletedTurnIndex,
@@ -1169,7 +1170,9 @@ export function Timeline(props: {
   loading?: boolean;
   /** What is loaded of the history; null when `entries` hold all of it. */
   history?: HistoryWindow | null;
+  loadingAll?: boolean;
   onLoadOlder?: () => void;
+  onLoadAll?: () => void;
   busy?: boolean;
   workspaceCwd?: string;
   widthCols?: number;
@@ -1671,6 +1674,12 @@ export function Timeline(props: {
           >
             <X size={14} />
           </Button>
+          <LoadedHistoryNotice
+            history={props.history}
+            loadingAll={props.loadingAll}
+            onLoadAll={props.onLoadAll}
+            compact
+          />
         </div>
       </Show>
 

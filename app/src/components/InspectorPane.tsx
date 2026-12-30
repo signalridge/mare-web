@@ -50,8 +50,10 @@ import type {
   WebAssetInfo,
 } from "../rpc/types";
 import type { ModelTargetScope, PermissionState } from "../state/store";
+import { hasOlder, type HistoryWindow } from "../state/historyWindow";
 import type { TimelineEntry, ToolCallView } from "../state/timeline";
 import { DiffView } from "./DiffView";
+import { LoadedHistoryNotice } from "./LoadedHistoryNotice";
 import { PanelHost } from "./PanelHost";
 import { PanelIcon, PanelMetadataBadges, ProvenanceBadge } from "./PanelProvenance";
 import {
@@ -89,6 +91,10 @@ export interface InspectorPaneProps {
   onSteerSubagent?: (subagentId: string, text: string) => Promise<void>;
   onCancelSubagent?: (subagentId: string) => Promise<void>;
   entries: TimelineEntry[];
+  /** Loaded history window when only part of the session is in `entries`. */
+  history?: HistoryWindow | null;
+  loadingAll?: boolean;
+  onLoadAll?: () => void;
   /** Precomputed `collectTimelineToolCalls(entries)`; derived locally when omitted. */
   toolCalls?: ToolCallView[];
   /** Precomputed file changes for `entries`; derived locally when omitted. */
@@ -493,9 +499,9 @@ export function InspectorPane(props: InspectorPaneProps) {
     return Math.min(100, Math.round((ctx / win) * 100));
   });
 
-  const tabs: Array<{ id: InspectorTab; label: string; count?: () => number }> = [
-    { id: "changes", label: "Changes", count: () => fileChanges().length },
-    { id: "tasks", label: "Tasks", count: () => todoTotalCount() + agentRows().length },
+  const tabs: Array<{ id: InspectorTab; label: string; count?: () => number; partial?: boolean }> = [
+    { id: "changes", label: "Changes", count: () => fileChanges().length, partial: true },
+    { id: "tasks", label: "Tasks", count: () => todoTotalCount() + agentRows().length, partial: true },
     { id: "runtime", label: "Runtime", count: () => (props.panels?.length ?? 0) },
   ];
 
@@ -565,7 +571,10 @@ export function InspectorPane(props: InspectorPaneProps) {
                 >
                   <span>{tab.label}</span>
                   <Show when={tab.count && tab.count() > 0}>
-                    <span class="text-dim-foreground tabular-nums">({tab.count!()})</span>
+                    <span class="text-dim-foreground tabular-nums">
+                      ({tab.count!()}
+                      {tab.partial && hasOlder(props.history) ? "+" : ""})
+                    </span>
                   </Show>
                 </span>
               );
@@ -616,6 +625,11 @@ export function InspectorPane(props: InspectorPaneProps) {
                   </div>
                 </Show>
               </div>
+              <LoadedHistoryNotice
+                history={props.history}
+                loadingAll={props.loadingAll}
+                onLoadAll={props.onLoadAll}
+              />
               <Show
                 when={fileChanges().length > 0}
                 fallback={
@@ -687,6 +701,11 @@ export function InspectorPane(props: InspectorPaneProps) {
           </Match>
 
           <Match when={props.activeTab === "tasks"}>
+            <LoadedHistoryNotice
+              history={props.history}
+              loadingAll={props.loadingAll}
+              onLoadAll={props.onLoadAll}
+            />
             <Show when={props.pendingApprovalsCount > 0}>
               <section class="inspector-section" data-inspector-panel="approvals-summary">
                 <div class="inspector-section-title text-warning">
