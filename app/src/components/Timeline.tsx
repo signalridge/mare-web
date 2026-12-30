@@ -27,7 +27,7 @@ import {
   type WireNode,
 } from "@mare-web/node-renderer";
 import { createVirtualizer, elementScroll } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
+import { createComputed, createEffect, createMemo, createSignal, createUniqueId, For, Index, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import { historyStrings } from "../lib/strings/history";
 import { focusElementSafely, formatErrorText, isComposingKeyEvent, workspaceBasename } from "../lib/utils";
 import type { MarkdownPresentationSnapshot, SubagentSummary } from "../rpc/types";
@@ -1244,6 +1244,20 @@ export function Timeline(props: {
     if (matchCursor() >= hits.length) setMatchCursor(0);
   });
 
+  // An older page puts its hits before the loaded ones: move the cursor along with its hit, and
+  // aim a search scroll that is still running at the row's new index.
+  createComputed<{ olderCursor?: string | null; hits: number }>(
+    (prev) => {
+      const next = { olderCursor: props.history?.olderCursor, hits: searchOccurrences().length };
+      if (prev.hits > 0 && next.olderCursor !== prev.olderCursor) {
+        setMatchCursor((c) => Math.max(0, c + next.hits - prev.hits));
+        if (activeCancelSearchScroll) setSearchNavSeq((n) => n + 1);
+      }
+      return next;
+    },
+    { hits: 0 },
+  );
+
   const virtualizer = createVirtualizer({
     get count() {
       return props.entries.length;
@@ -1492,7 +1506,8 @@ export function Timeline(props: {
 
     const existingRow = scrollRef.querySelector(`[data-index="${cur.entryIdx}"]`);
     if (!existingRow) {
-      virtualizer.scrollToIndex(cur.entryIdx, { align: "center" });
+      // Untracked: it reads the entries, and a later change of them must not repeat this jump.
+      untrack(() => virtualizer.scrollToIndex(cur.entryIdx, { align: "center" }));
     } else {
       (virtualizer as { cancelScroll?: () => void }).cancelScroll?.();
     }

@@ -190,6 +190,37 @@ test("rows that stay on screen keep their heights when a short earlier page arri
   }
 });
 
+for (const [when, delay] of [
+  ["while the search still scrolls", 0],
+  ["after the search has scrolled", 700],
+] as const) {
+  test(`search keeps its match when an earlier page arrives ${when}`, async ({ page }) => {
+    const { server, reads } = await startHistoryServer(turns(400), (reply) => setTimeout(reply, delay));
+    const count = page.locator('[data-component="search-match-count"]');
+    const current = page.locator(".entry-row", { has: page.locator("mark.search-highlight-current") });
+    try {
+      await page.goto(`${server.baseUrl}/ui/`);
+      await waitForConnected(page, { requireLiveSync: true });
+      await expect(page.getByText("Question 399.")).toBeVisible();
+      await page.keyboard.press("Control+f");
+      await page.getByPlaceholder("Search messages, tools, or diffs…").fill("Question");
+      // 25 questions are loaded; the jump to the first one loads 100 more before it.
+      await expect(count).toHaveText("101 of 125");
+      await page.waitForTimeout(700);
+      await expect(current).toContainText("Question 375.");
+      await expect(current).toBeInViewport();
+
+      await page.getByRole("button", { name: "Next match" }).click();
+      await expect(count).toHaveText("102 of 125");
+      await expect(current).toContainText("Question 376.");
+      await expect(current).toBeInViewport();
+      expect(reads.length).toBe(2);
+    } finally {
+      await server.close();
+    }
+  });
+}
+
 test("a window shorter than the viewport loads earlier pages until it is filled", async ({ page }) => {
   // Injected context is not shown, so the newest 50 items draw a single row.
   const hidden = Array.from({ length: 49 }, (_, i) => ({
