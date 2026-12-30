@@ -23,6 +23,7 @@ export interface ComposerToolbarControls {
 
 export interface ComposerProps {
   sessionId?: string;
+  workspaceCwd?: string;
   disabled: boolean;
   canSubmit?: boolean;
   busy: boolean;
@@ -30,6 +31,7 @@ export interface ComposerProps {
   commands: CommandInfo[];
   workspaceFiles?: string[];
   onListFiles?: (dirPath?: string) => Promise<string[]>;
+  onSearchFiles?: (query: string) => Promise<string[] | null>;
   editorConfig?: UiEditorConfigParams | null;
   editorHint?: string | null;
   renderToolbar?: (controls: ComposerToolbarControls) => JSX.Element;
@@ -55,6 +57,8 @@ export interface ComposerProps {
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export const MAX_ATTACHMENT_COUNT = 16;
 export const MAX_TOTAL_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+const MENTION_LIMIT = 12;
+const WORKSPACE_FILE_SEARCH_DEBOUNCE_MS = 80;
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -167,6 +171,7 @@ export function Composer(props: ComposerProps) {
   const [mentionDismissed, setMentionDismissed] = createSignal(false);
   const [mentionIndex, setMentionIndex] = createSignal(0);
   const [remoteFiles, setRemoteFiles] = createSignal<string[]>([]);
+  const [searchResults, setSearchResults] = createSignal<string[] | null>(null);
   const [attachments, setAttachments] = createSignal<ComposerAttachment[]>([]);
 
   const [dragActive, setDragActive] = createSignal(false);
@@ -180,6 +185,7 @@ export function Composer(props: ComposerProps) {
   const fetchedDirs = new Map<string, string[]>();
   const [hasBoundSession, setHasBoundSession] = createSignal(false);
   let prevSessionId: string | undefined;
+  let searchSeq = 0;
   let sessionGeneration = 0;
   let reservedAttachmentCount = 0;
   let reservedAttachmentBytes = 0;
@@ -212,9 +218,19 @@ export function Composer(props: ComposerProps) {
   };
 
   createEffect(() => {
+    void props.workspaceCwd;
+    fetchedDirs.clear();
+    searchSeq += 1;
+    setRemoteFiles([]);
+    setSearchResults(null);
+  });
+
+  createEffect(() => {
     const nextSid = props.sessionId;
     fetchedDirs.clear();
+    searchSeq += 1;
     setRemoteFiles([]);
+    setSearchResults(null);
     if (prevSessionId && prevSessionId !== nextSid) {
       if (nextSid) {
         persistCurrentDraft(prevSessionId);
@@ -331,23 +347,90 @@ export function Composer(props: ComposerProps) {
   createEffect(() => {
     const m = activeMention();
     const sid = props.sessionId;
-    if (!m || !props.onListFiles) return;
-    const slashIdx = m.query.lastIndexOf("/");
-    const dir = slashIdx >= 0 ? m.query.slice(0, slashIdx) : "";
-    const cached = fetchedDirs.get(dir);
-    if (cached) {
-      setRemoteFiles(cached);
+    const cwd = props.workspaceCwd;
+    const searchFiles = props.onSearchFiles;
+    if (!m) {
+      searchSeq += 1;
+      setSearchResults(null);
       return;
     }
+    const query = m.query;
+    const slashIdx = query.lastIndexOf("/");
+    const dir = slashIdx >= 0 ? query.slice(0, slashIdx) : "";
+    const mySeq = ++searchSeq;
     let cancelled = false;
-    void props.onListFiles(dir || undefined).then(
-      (entries) => {
-        if (cancelled || props.sessionId !== sid) return;
-        fetchedDirs.set(dir, entries);
-        setRemoteFiles(entries);
-      },
-      () => {},
-    );
+
+    const loadDirectoryFallback = () => {
+      if (
+        !props.onListFiles ||
+        cancelled ||
+        mySeq !== searchSeq ||
+        props.sessionId !== sid ||
+        props.workspaceCwd !== cwd
+      ) {
+        return;
+      }
+      const cached = fetchedDirs.get(dir);
+      if (cached) {
+        setRemoteFiles(cached);
+        return;
+      }
+      void props.onListFiles(dir || undefined).then(
+        (entries) => {
+          if (
+            cancelled ||
+            mySeq !== searchSeq ||
+            props.sessionId !== sid ||
+            props.workspaceCwd !== cwd
+          ) {
+            return;
+          }
+          fetchedDirs.set(dir, entries);
+          setRemoteFiles(entries);
+        },
+        () => {},
+      );
+    };
+
+    if (searchFiles) {
+      const timer = setTimeout(() => {
+        if (
+          cancelled ||
+          mySeq !== searchSeq ||
+          props.sessionId !== sid ||
+          props.workspaceCwd !== cwd
+        ) {
+          return;
+        }
+        void searchFiles(query).then(
+          (entries) => {
+            if (
+              cancelled ||
+              mySeq !== searchSeq ||
+              props.sessionId !== sid ||
+              props.workspaceCwd !== cwd
+            ) {
+              return;
+            }
+            if (entries === null) {
+              setSearchResults(null);
+              loadDirectoryFallback();
+              return;
+            }
+            setSearchResults(entries);
+          },
+          () => {},
+        );
+      }, WORKSPACE_FILE_SEARCH_DEBOUNCE_MS);
+      onCleanup(() => {
+        cancelled = true;
+        clearTimeout(timer);
+      });
+      return;
+    }
+
+    setSearchResults(null);
+    loadDirectoryFallback();
     onCleanup(() => {
       cancelled = true;
     });
@@ -356,11 +439,15 @@ export function Composer(props: ComposerProps) {
   const mentionCandidates = createMemo(() => {
     const m = activeMention();
     if (!m) return [];
+    const server = searchResults();
+    if (server !== null) {
+      return server.slice(0, MENTION_LIMIT);
+    }
     const q = m.query.toLowerCase();
     const pool = new Set<string>([...(props.workspaceFiles ?? []), ...remoteFiles()]);
     return Array.from(pool)
       .filter((p) => p.toLowerCase().includes(q))
-      .slice(0, 12);
+      .slice(0, MENTION_LIMIT);
   });
 
   createEffect(() => {

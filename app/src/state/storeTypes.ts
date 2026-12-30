@@ -56,7 +56,7 @@ import type {
   WebAssetInfo,
   WebCatalogChangedEvent,
 } from "../rpc/types";
-import type { AttentionState } from "./attention";
+import type { Attention, AttentionState } from "./attention";
 import type { SessionComposerDraft } from "./composerDrafts";
 import type { HistoryWindow } from "./historyWindow";
 import type { TimelineEntry } from "./timeline";
@@ -398,6 +398,8 @@ export interface StoreSignals {
   setServerMethods: Setter<string[]>;
   panelsSupported: Accessor<boolean>;
   setPanelsSupported: Setter<boolean>;
+  workspaceFileSearchSupported: Accessor<boolean>;
+  setWorkspaceFileSearchSupported: Setter<boolean>;
   panelsError: Accessor<string | null>;
   setPanelsError: Setter<string | null>;
   hostPanels: Accessor<PanelView[]>;
@@ -432,6 +434,7 @@ export interface StoreSignals {
 export interface StoreActions {
   hasMethod: (method: string) => boolean;
   methodExplicitlyMissing: (method: string) => boolean;
+  notifyAttention: (attention: Attention) => void;
   pushToast: (text: string, level?: ToastNotice["level"], opts?: { notifyId?: string | null }) => void;
   dismissToast: (id: number) => void;
   pauseToast: (id: number) => void;

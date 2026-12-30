@@ -25,6 +25,7 @@ import type {
 } from "../rpc/types";
 import {
   applyReduceMotion,
+  isMethodNotFoundError,
   resolvePersistedAppearanceOverride,
 } from "./storeHelpers";
 import type { ModelTargetScope, StoreContext } from "./storeTypes";
@@ -54,6 +55,8 @@ export function createManagementSlice(ctx: StoreContext) {
     setTheme,
     setMarkdownPresenters,
     panelsSupported,
+    workspaceFileSearchSupported,
+    setWorkspaceFileSearchSupported,
   } = signals;
 
   async function refreshMotionPreference(
@@ -263,6 +266,37 @@ export function createManagementSlice(ctx: StoreContext) {
       ) {
         setSubagents([]);
       }
+    }
+  }
+
+  async function searchWorkspaceFiles(query: string): Promise<string[] | null> {
+    if (!actions.hasMethod("file_ref.search") || !workspaceFileSearchSupported()) {
+      return null;
+    }
+    const session = activeSession();
+    const sid = session?.session_id;
+    const cwd = session?.cwd;
+    if (!sid) return [];
+    try {
+      const res = await rpc.call<{
+        data?: Array<{ path: string; is_directory: boolean }>;
+        truncated?: boolean;
+      }>("file_ref.search", {
+        session_id: sid,
+        query,
+        limit: 12,
+      });
+      const current = activeSession();
+      if (current?.session_id !== sid || current?.cwd !== cwd) {
+        return [];
+      }
+      return (res?.data ?? []).map((e) => e.path);
+    } catch (err) {
+      if (isMethodNotFoundError(err)) {
+        setWorkspaceFileSearchSupported(false);
+        return null;
+      }
+      return [];
     }
   }
 
@@ -717,6 +751,7 @@ export function createManagementSlice(ctx: StoreContext) {
     refreshAgentState,
     refreshSubagents,
     listWorkspaceFiles,
+    searchWorkspaceFiles,
     applyPermissionSnapshot,
     refreshPermissions,
     selectModel,

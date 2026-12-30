@@ -294,6 +294,7 @@ export function App(props: AppProps) {
   let renameInputRef: HTMLInputElement | undefined;
   let sidebarApi: { focusFirst: () => void; openArchived: () => void; clearFilter?: () => void } | undefined;
   let settingsApi: { discardDrafts: () => void; pendingCount: () => number } | undefined;
+  let timelineApi: { scrollToBottom: () => void } | undefined;
   let statusTriggers: { openModel: () => void; openPermission: () => void } | undefined;
   let composerApi:
     | {
@@ -1226,6 +1227,29 @@ export function App(props: AppProps) {
   };
 
   createEffect(() => {
+    store.setAttentionClickHandler((kind) => {
+      if (kind === "needs_you") {
+        const target = document.querySelector<HTMLElement>(
+          '[data-component="approval-card"], [role="dialog"], [role="alertdialog"]',
+        );
+        if (!focusElementSafely(target)) {
+          focusComposerOrView();
+        }
+        return;
+      }
+      if (activeView() !== "thread") {
+        setActiveView("thread");
+        queueMicrotask(() => timelineApi?.scrollToBottom());
+        return;
+      }
+      timelineApi?.scrollToBottom();
+    });
+    onCleanup(() => {
+      store.setAttentionClickHandler(null);
+    });
+  });
+
+  createEffect(() => {
     if (typeof document === "undefined") return;
     const title = sessionTitle();
     const state = store.connectionState();
@@ -1725,6 +1749,9 @@ export function App(props: AppProps) {
                         searchFocusSeq={searchFocusSeq()}
                         onCloseSearch={() => closeSearch(true)}
                         expandSignal={expandSignal()}
+                        onRegisterApi={(api) => {
+                          timelineApi = api;
+                        }}
                       />
                     </main>
                   }
@@ -1831,6 +1858,7 @@ export function App(props: AppProps) {
                   />
                   <Composer
                     sessionId={store.activeSession()?.session_id}
+                    workspaceCwd={store.activeSession()?.cwd}
                     disabled={store.connectionState() !== "connected" || store.creatingSession()}
                     canSubmit={Boolean(store.activeSession()) && !store.sessionLoading()}
                     busy={store.busy()}
@@ -1838,6 +1866,11 @@ export function App(props: AppProps) {
                     commands={store.commands()}
                     workspaceFiles={workspaceFilesFromTimeline()}
                     onListFiles={(dir) => store.listWorkspaceFiles(dir)}
+                    onSearchFiles={
+                      store.canSearchWorkspaceFiles()
+                        ? (query) => store.searchWorkspaceFiles(query)
+                        : undefined
+                    }
                     editorConfig={store.editorConfig()}
                     editorHint={store.editorHint()}
                     onSend={(text, mode, attachments) => store.sendPrompt(text, mode, attachments)}

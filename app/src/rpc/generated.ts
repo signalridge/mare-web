@@ -1582,6 +1582,7 @@ export type AgentEventEnvelope = ({
       offloaded_count?: number | null;
       changed?: boolean | null;
       summary?: unknown;
+      precomputed?: boolean | null;
       stalled?: boolean | null;
       error?: {
         code: string;
@@ -1686,6 +1687,7 @@ export type AgentEventEnvelope = ({
       offloaded_count?: number | null;
       changed?: boolean | null;
       summary?: unknown;
+      precomputed?: boolean | null;
       stalled?: boolean | null;
       error?: {
         code: string;
@@ -5720,6 +5722,7 @@ export interface RpcNotifications {
         offloaded_count?: number | null;
         changed?: boolean | null;
         summary?: unknown;
+        precomputed?: boolean | null;
         stalled?: boolean | null;
         error?: {
           code: string;
@@ -5824,6 +5827,7 @@ export interface RpcNotifications {
         offloaded_count?: number | null;
         changed?: boolean | null;
         summary?: unknown;
+        precomputed?: boolean | null;
         stalled?: boolean | null;
         error?: {
           code: string;
