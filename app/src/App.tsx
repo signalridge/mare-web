@@ -48,6 +48,7 @@ import {
   summarizeFileChangeTotals,
 } from "./components/tool-registry";
 import { titleFor } from "./state/attention";
+import { hasOlder } from "./state/historyWindow";
 import { resolveSessionDisplayTitle } from "./state/composerDrafts";
 import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
 import { APPEARANCE_STORAGE_KEY } from "./state/storeHelpers";
@@ -1414,7 +1415,7 @@ export function App(props: AppProps) {
           loadingMoreArchived={store.loadingMoreArchivedSessions()}
           subagents={store.subagents()}
           activeSessionId={store.activeSession()?.session_id}
-          activeThreadDiffStats={activeThreadDiffStats()}
+          activeThreadDiffStats={hasOlder(store.historyWindow()) ? undefined : activeThreadDiffStats()}
           focusedSubagentId={focusedSubagentId()}
           activeView={activeView()}
           onNavigateView={navigateView}
@@ -1724,7 +1725,9 @@ export function App(props: AppProps) {
                       <Timeline
                         entries={store.timeline()}
                         history={store.historyWindow()}
+                        loadingAll={store.loadingAllHistory()}
                         onLoadOlder={() => void store.loadOlderHistory()}
+                        onLoadAll={() => void store.loadAllHistory()}
                         loading={store.sessionLoading()}
                         busy={store.busy()}
                         workspaceCwd={store.activeSession()?.cwd}
@@ -1944,6 +1947,9 @@ export function App(props: AppProps) {
               onSteerSubagent={(id, text) => store.steerSubagent(id, text)}
               onCancelSubagent={(id) => store.cancelSubagent(id)}
               entries={store.timeline()}
+              history={store.historyWindow()}
+              loadingAll={store.loadingAllHistory()}
+              onLoadAll={() => void store.loadAllHistory()}
               toolCalls={activeThreadToolCalls()}
               fileChanges={activeThreadFileChanges()}
               subagents={store.subagents()}

@@ -82,6 +82,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     timeline,
     setTimeline,
     setHistoryWindow,
+    setLoadingAllHistory,
     busy,
     setQueue,
     subagents,
@@ -845,6 +846,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     }
     setTimeline([]);
     setHistoryWindow(null);
+    setLoadingAllHistory(false);
     setQueue([]);
     setSubagents([]);
     setSyncState("idle");
