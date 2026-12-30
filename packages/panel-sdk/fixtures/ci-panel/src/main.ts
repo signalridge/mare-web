@@ -64,6 +64,16 @@ export function renderFixturePanel(ctx: MarePanelContext, root: HTMLElement): ()
   updateThemeUi(ctx.theme);
   const stopTheme = ctx.onThemeChange(updateThemeUi);
 
+  const localeBadge = document.createElement("div");
+  localeBadge.className = "ci-panel-theme";
+  localeBadge.setAttribute("data-testid", "panel-locale-badge");
+  const updateLocaleUi = (loc: string) => {
+    root.dataset.locale = loc;
+    localeBadge.textContent = `locale=${loc}`;
+  };
+  updateLocaleUi(ctx.locale);
+  const stopLocale = ctx.onLocaleChange(updateLocaleUi);
+
   const output = document.createElement("pre");
   output.className = "ci-panel-output";
   output.setAttribute("data-testid", "panel-rpc-output");
@@ -130,11 +140,12 @@ export function renderFixturePanel(ctx: MarePanelContext, root: HTMLElement): ()
   window.addEventListener("keydown", onKeyDown);
 
   actions.append(callBtn, cancelBtn, focusBtn);
-  card.append(heading, meta, themeBadge, actions, output);
+  card.append(heading, meta, themeBadge, localeBadge, actions, output);
   root.appendChild(card);
 
   return () => {
     stopTheme();
+    stopLocale();
     inflightController?.abort();
     window.removeEventListener("keydown", onKeyDown);
     root.dataset.panelDisposed = "true";

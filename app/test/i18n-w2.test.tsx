@@ -183,6 +183,7 @@ describe("i18n W2 contracts", () => {
               name: "Alpha thread",
               cwd: "/repo",
               status: "idle",
+              loaded: true,
               created_at_ms: Date.now(),
               updated_at_ms: Date.now(),
             },

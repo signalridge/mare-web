@@ -1311,4 +1311,187 @@ describe("PanelHostBridge + PanelClient isolation (mare.panel/1)", () => {
     expect(secondCall.signal.aborted).toBe(true);
     ch.port1.close();
   });
+
+  test("locale channel delivers active locale, ignores invalid/duplicate tags, handles late subscribe, unsubscribe, listener errors, and missing INIT.locale", async () => {
+    // 1. Standard host with initial locale + live updates
+    const container = createContainer();
+    const bridge = createPanelHostBridge({
+      container,
+      entryUrl: "/panels/locale.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      binding: {
+        scope: "host",
+        plugin: "loc-plugin",
+        panel_id: "overview",
+        instance_id: "inst-loc",
+        mount_generation: "mg-loc",
+      },
+      methods: [],
+      locale: "zh-CN",
+      onCall: () => null,
+    });
+    bridgesToCleanup.push(bridge);
+
+    const fakeChildWin = createFakeChildWindow(bridge.iframe);
+    const earlyEvents: string[] = [];
+    const mounted = await mountMarePanel(
+      (ctx) => {
+        expect(ctx.locale).toBe("zh-CN");
+        // Throwing listener must not block other listeners
+        ctx.onLocaleChange(() => {
+          throw new Error("boom");
+        });
+        ctx.onLocaleChange((loc) => earlyEvents.push(loc));
+      },
+      { windowObj: fakeChildWin as unknown as Window },
+    );
+    await bridge.ready;
+
+    // Duplicate and malformed updates are ignored
+    expect(bridge.updateLocale("zh-CN")).toBe(false);
+    expect(bridge.updateLocale("not a locale!")).toBe(false);
+    expect(bridge.updateLocale("")).toBe(false);
+
+    // Valid change delivers to subscribers
+    expect(bridge.updateLocale("ja")).toBe(true);
+    await Bun.sleep(15);
+    expect(mounted.context.locale).toBe("ja");
+    expect(earlyEvents).toEqual(["ja"]);
+
+    // Late subscriber sees current locale via ctx.locale, receives only subsequent updates
+    const lateEvents: string[] = [];
+    const unsubLate = mounted.context.onLocaleChange((loc) => lateEvents.push(loc));
+    expect(mounted.context.locale).toBe("ja");
+    expect(lateEvents).toEqual([]);
+
+    expect(bridge.updateLocale("en")).toBe(true);
+    await Bun.sleep(15);
+    expect(lateEvents).toEqual(["en"]);
+    expect(earlyEvents).toEqual(["ja", "en"]);
+
+    // Unsubscribed listener stops firing
+    unsubLate();
+    expect(bridge.updateLocale("zh-CN")).toBe(true);
+    await Bun.sleep(15);
+    expect(lateEvents).toEqual(["en"]);
+    expect(earlyEvents).toEqual(["ja", "en", "zh-CN"]);
+
+    // Post-dispose updates are rejected and onLocaleChange returns a no-op
+    await bridge.dispose("test_done");
+    expect(bridge.updateLocale("ja")).toBe(false);
+    const unsubAfter = mounted.context.onLocaleChange(() => {});
+    unsubAfter();
+
+    // 2. Older host that omits INIT.locale -> client defaults to "en"
+    const legacyContainer = createContainer();
+    const legacyBridge = createPanelHostBridge({
+      container: legacyContainer,
+      entryUrl: "/panels/legacy.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      binding: {
+        scope: "host",
+        plugin: "legacy-plugin",
+        panel_id: "overview",
+        instance_id: "inst-legacy",
+        mount_generation: "mg-legacy",
+      },
+      methods: [],
+      onCall: () => null,
+    });
+    bridgesToCleanup.push(legacyBridge);
+
+    // Simulate a legacy host sending INIT without `locale`
+    const legacyWin = createFakeChildWindow(legacyBridge.iframe);
+    const realPostMessage = legacyWin.parent.postMessage.bind(legacyWin.parent);
+    let legacyPort!: MessagePort;
+    const legacyMountedPromise = mountMarePanel(
+      (ctx) => {
+        expect(ctx.locale).toBe("en");
+      },
+      {
+        windowObj: {
+          ...legacyWin,
+          parent: {
+            postMessage(data: unknown, _targetOrigin: string, transfer?: Transferable[]) {
+              legacyPort = (transfer?.[0] as MessagePort)!;
+              legacyPort.postMessage({
+                protocol: MARE_PANEL_PROTOCOL,
+                v: MARE_PANEL_VERSION,
+                type: "INIT",
+                binding: {
+                  scope: "host",
+                  plugin: "legacy-plugin",
+                  panel_id: "overview",
+                  instance_id: "inst-legacy",
+                  mount_generation: "mg-legacy",
+                },
+                methods: [],
+                theme: null,
+              });
+            },
+          },
+        } as unknown as Window,
+      },
+    );
+    const legacyMounted = await legacyMountedPromise;
+    const legacyEvents: string[] = [];
+    legacyMounted.context.onLocaleChange((loc) => legacyEvents.push(loc));
+    legacyPort.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "LOCALE",
+      locale: "ja",
+    });
+    await Bun.sleep(15);
+    expect(legacyMounted.context.locale).toBe("ja");
+    expect(legacyEvents).toEqual(["ja"]);
+    void realPostMessage;
+    legacyMounted.dispose();
+    await legacyBridge.dispose("test_done");
+  });
+
+  test("CI fixture panel displays ctx.locale and updates on onLocaleChange", async () => {
+    const container = createContainer();
+    const bridge = createPanelHostBridge({
+      container,
+      entryUrl: "/panels/fixture.html",
+      exactParentOrigin: ORIGIN,
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      binding: {
+        scope: "host",
+        plugin: "ci-fixture",
+        panel_id: "main",
+        instance_id: "inst-fix",
+        mount_generation: "mg-fix",
+      },
+      methods: [],
+      locale: "en",
+      onCall: () => null,
+    });
+    bridgesToCleanup.push(bridge);
+
+    const panelRoot = createContainer();
+    const fakeChildWin = createFakeChildWindow(bridge.iframe);
+    const mounted = await mountMarePanel((ctx) => renderFixturePanel(ctx, panelRoot), {
+      windowObj: fakeChildWin as unknown as Window,
+    });
+    await bridge.ready;
+
+    const badge = panelRoot.querySelector('[data-testid="panel-locale-badge"]');
+    expect(badge?.textContent).toBe("locale=en");
+    expect(panelRoot.dataset.locale).toBe("en");
+
+    expect(bridge.updateLocale("zh-CN")).toBe(true);
+    await Bun.sleep(15);
+    expect(badge?.textContent).toBe("locale=zh-CN");
+    expect(panelRoot.dataset.locale).toBe("zh-CN");
+
+    mounted.dispose();
+    await bridge.dispose("test_done");
+  });
 });

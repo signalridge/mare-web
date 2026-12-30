@@ -1,6 +1,7 @@
 import {
   DEFAULT_DISPOSE_ACK_TIMEOUT_MS,
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  DEFAULT_PANEL_LOCALE,
   MARE_PANEL_PROTOCOL,
   MARE_PANEL_VERSION,
   PanelSdkError,
@@ -8,10 +9,12 @@ import {
   isPanelProtocolEnvelope,
   isPlainObject,
   sanitizePanelBinding,
+  sanitizePanelLocale,
   validateExactParentOrigin,
   type FocusReleaseDirection,
   type PanelBinding,
   type PanelInitMessage,
+  type PanelLocaleMessage,
   type PanelPortErrorMessage,
   type PanelResultMessage,
   type PanelThemeMessage,
@@ -56,6 +59,8 @@ export interface PanelHostBridgeOptions {
   binding: PanelBinding;
   methods: readonly string[];
   theme?: PanelThemeSnapshotInput | SanitizedThemeSnapshot | null;
+  /** Active resolved UI locale forwarded in `INIT.locale` (defaults to `"en"`). */
+  locale?: string | null;
   connectionGeneration: number;
   viewGeneration: number;
   triggerElement?: HTMLElement | null | (() => HTMLElement | null | undefined);
@@ -82,6 +87,7 @@ export interface PanelHostBridge {
   readonly state: PanelHostState;
   readonly ready: Promise<void>;
   updateTheme(theme: PanelThemeSnapshotInput | SanitizedThemeSnapshot): boolean;
+  updateLocale(locale: string): boolean;
   dispose(reason?: string): Promise<void>;
 }
 
@@ -154,6 +160,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
 
   let currentTheme = sanitizeThemeSnapshot(options.theme ?? null);
   let lastThemeRevision = currentTheme ? currentTheme.revision : -Infinity;
+  let currentLocale = sanitizePanelLocale(options.locale) ?? DEFAULT_PANEL_LOCALE;
 
   const pendingCalls = new Map<string, AbortController>();
 
@@ -181,7 +188,14 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   // Prevent unhandled rejection crashes when callers only await dispose() after a failure.
   ready.catch(() => {});
 
-  const postToPort = (msg: PanelInitMessage | PanelResultMessage | PanelPortErrorMessage | PanelThemeMessage): void => {
+  const postToPort = (
+    msg:
+      | PanelInitMessage
+      | PanelResultMessage
+      | PanelPortErrorMessage
+      | PanelThemeMessage
+      | PanelLocaleMessage,
+  ): void => {
     port?.postMessage(msg);
   };
 
@@ -454,6 +468,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
         binding,
         methods: [...allowedMethods],
         theme: currentTheme,
+        locale: currentLocale,
       });
     } catch (err) {
       failAndDispose("init_failed", err instanceof Error ? err.message : "Failed to send INIT");
@@ -620,6 +635,30 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
             v: MARE_PANEL_VERSION,
             type: "THEME",
             theme: sanitized,
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    },
+    updateLocale(localeInput) {
+      if (state === "disposing" || state === "disposed" || state === "error") {
+        return false;
+      }
+      const sanitized = sanitizePanelLocale(localeInput);
+      if (!sanitized || sanitized === currentLocale) {
+        return false;
+      }
+      currentLocale = sanitized;
+      if (port && (state === "init_sent" || state === "ready")) {
+        try {
+          postToPort({
+            protocol: MARE_PANEL_PROTOCOL,
+            v: MARE_PANEL_VERSION,
+            type: "LOCALE",
+            locale: sanitized,
           });
           return true;
         } catch {

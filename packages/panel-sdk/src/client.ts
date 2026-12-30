@@ -1,5 +1,6 @@
 import {
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  DEFAULT_PANEL_LOCALE,
   MARE_PANEL_PROTOCOL,
   MARE_PANEL_VERSION,
   PanelSdkError,
@@ -7,6 +8,7 @@ import {
   isPanelProtocolEnvelope,
   isPlainObject,
   sanitizePanelBinding,
+  sanitizePanelLocale,
   validateExactParentOrigin,
   type FocusReleaseDirection,
   type PanelBinding,
@@ -23,15 +25,20 @@ export interface PanelClientOptions {
   windowObj?: Window;
   parentWindow?: Pick<Window, "postMessage">;
   onThemeChange?: (theme: SanitizedThemeSnapshot) => void;
+  onLocaleChange?: (locale: string) => void;
 }
 
 export interface MarePanelContext {
   readonly binding: PanelBinding;
   readonly methods: readonly string[];
   readonly theme: SanitizedThemeSnapshot | null;
+  /** Active resolved UI locale (defaults to `"en"` if an older host omits it). */
+  readonly locale: string;
   readonly signal: AbortSignal;
   call<T = unknown>(method: string, params?: unknown, opts?: { signal?: AbortSignal }): Promise<T>;
   onThemeChange(cb: (theme: SanitizedThemeSnapshot) => void): () => void;
+  /** Subscribe to subsequent active UI locale changes; read `ctx.locale` for the current value. */
+  onLocaleChange(cb: (locale: string) => void): () => void;
   releaseFocus(direction?: FocusReleaseDirection): void;
 }
 
@@ -76,11 +83,16 @@ async function connectPanelClient(
   if (options?.onThemeChange) {
     themeListeners.add(options.onThemeChange);
   }
+  const localeListeners = new Set<(locale: string) => void>();
+  if (options?.onLocaleChange) {
+    localeListeners.add(options.onLocaleChange);
+  }
 
   let disposed = false;
   let requestSeq = 0;
   let currentTheme: SanitizedThemeSnapshot | null = null;
   let lastThemeRevision = -Infinity;
+  let currentLocale: string = DEFAULT_PANEL_LOCALE;
 
   const pending = new Map<
     string,
@@ -112,6 +124,7 @@ async function connectPanelClient(
     }
     pending.clear();
     themeListeners.clear();
+    localeListeners.clear();
 
     if (!initReceived) {
       rejectInit(new PanelSdkError("disposed", "Panel disposed before INIT completed"));
@@ -166,9 +179,11 @@ async function connectPanelClient(
           ? data.methods.filter((m): m is string => typeof m === "string")
           : [];
         const theme = sanitizeThemeSnapshot(data.theme as SanitizedThemeSnapshot | null | undefined);
+        const locale = sanitizePanelLocale(data.locale) ?? DEFAULT_PANEL_LOCALE;
         initReceived = true;
         currentTheme = theme;
         lastThemeRevision = theme ? theme.revision : -Infinity;
+        currentLocale = locale;
         resolveInit({
           protocol: MARE_PANEL_PROTOCOL,
           v: MARE_PANEL_VERSION,
@@ -176,6 +191,7 @@ async function connectPanelClient(
           binding,
           methods,
           theme,
+          locale,
         });
       } catch (err) {
         rejectInit(
@@ -203,6 +219,23 @@ async function connectPanelClient(
           listener(nextTheme);
         } catch {
           // Keep other theme subscribers alive.
+        }
+      }
+      return;
+    }
+
+    if (data.type === "LOCALE") {
+      const nextLocale = sanitizePanelLocale(data.locale);
+      if (!nextLocale || nextLocale === currentLocale) {
+        return;
+      }
+      currentLocale = nextLocale;
+      for (const listener of [...localeListeners]) {
+        if (disposed) break;
+        try {
+          listener(nextLocale);
+        } catch {
+          // Keep other locale subscribers alive.
         }
       }
       return;
@@ -277,6 +310,9 @@ async function connectPanelClient(
     get theme() {
       return currentTheme;
     },
+    get locale() {
+      return currentLocale;
+    },
     signal: abortController.signal,
     call<T = unknown>(method: string, params?: unknown, callOpts?: { signal?: AbortSignal }): Promise<T> {
       if (disposed || abortController.signal.aborted) {
@@ -347,6 +383,15 @@ async function connectPanelClient(
       themeListeners.add(cb);
       return () => {
         themeListeners.delete(cb);
+      };
+    },
+    onLocaleChange(cb: (locale: string) => void): () => void {
+      if (disposed || abortController.signal.aborted) {
+        return () => {};
+      }
+      localeListeners.add(cb);
+      return () => {
+        localeListeners.delete(cb);
       };
     },
     releaseFocus(direction?: FocusReleaseDirection): void {

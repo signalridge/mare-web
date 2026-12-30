@@ -27,6 +27,8 @@ export interface PanelHostProps {
   sessionId?: string | null;
   sessionEpoch?: string | null;
   theme: ThemeSnapshot | PanelThemeSnapshotInput | null;
+  /** Active resolved UI locale forwarded to the panel iframe. */
+  locale?: string;
   connectionGeneration: number;
   viewGeneration?: number;
   exactParentOrigin?: string;
@@ -230,6 +232,7 @@ export function PanelHost(props: PanelHostProps) {
           binding,
           methods: opened.methods,
           theme: untrack(() => props.theme),
+          locale: untrack(() => props.locale),
           iframeTitle: panel.title || `${panel.plugin}/${panel.panel_id}`,
           connectionGeneration: connGen,
           viewGeneration: viewGen,
@@ -303,6 +306,14 @@ export function PanelHost(props: PanelHostProps) {
     const bridge = activeBridge();
     if (theme && bridge) {
       bridge.updateTheme(theme);
+    }
+  });
+
+  createEffect(() => {
+    const loc = props.locale;
+    const bridge = activeBridge();
+    if (loc && bridge) {
+      bridge.updateLocale(loc);
     }
   });
 

@@ -15,8 +15,10 @@ import {
   BidiLabel,
   BidiText,
   MareThemeProvider,
+  NodeRendererLabelsProvider,
   resolveThemeAppearance,
   stripBidiControls,
+  type NodeRendererLabels,
 } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
@@ -48,7 +50,7 @@ import {
   summarizeFileChangeTotals,
 } from "./components/tool-registry";
 import { titleFor } from "./state/attention";
-import { t, tCount } from "./i18n";
+import { locale, t, tCount } from "./i18n";
 import { createStableAnnouncement } from "./i18n/format";
 import { hasOlder } from "./state/historyWindow";
 import { resolveSessionDisplayTitle } from "./state/composerDrafts";
@@ -1275,6 +1277,30 @@ export function App(props: AppProps) {
       store.busy() ? t("connection.assistantWorking") : `${connLabel()} · ${sessionTitle()}`,
   );
 
+  const rendererLabels = createMemo<Partial<NodeRendererLabels>>(() => ({
+    copy: t("renderer.copy"),
+    copied: t("renderer.copied"),
+    codeCopiedAnnouncement: t("renderer.codeCopiedAnnouncement"),
+    codeBlockAria: t("renderer.codeBlockAria"),
+    markReviewed: t("renderer.markReviewed"),
+    diffLinesAria: t("renderer.diffLinesAria"),
+    showAllLines: t("renderer.showAllLines"),
+    showFewerLines: t("renderer.showFewerLines"),
+    moreLinesOne: t("renderer.moreLinesOne"),
+    moreLinesOther: t("renderer.moreLinesOther"),
+    showMore: t("renderer.showMore"),
+    omittedLinesOne: t("renderer.omittedLinesOne"),
+    omittedLinesOther: t("renderer.omittedLinesOther"),
+    checklistDone: t("renderer.checklistDone"),
+    checklistActive: t("renderer.checklistActive"),
+    checklistPending: t("renderer.checklistPending"),
+    unsupportedNode: t("renderer.unsupportedNode"),
+    imageFallback: t("renderer.imageFallback"),
+    imageFallbackKeyed: t("renderer.imageFallbackKeyed"),
+    imageAlt: t("renderer.imageAlt"),
+    imageAltId: t("renderer.imageAltId"),
+  }));
+
   createEffect(() => {
     store.setAttentionClickHandler((kind) => {
       if (kind === "needs_you") {
@@ -1421,6 +1447,7 @@ export function App(props: AppProps) {
 
   return (
     <MareThemeProvider theme={store.theme()} appearanceOverride={resolvedAppearanceOverride()}>
+      <NodeRendererLabelsProvider labels={rendererLabels}>
       <div
         class="app-layout"
         data-component="mare-app"
@@ -1873,6 +1900,7 @@ export function App(props: AppProps) {
                             sessionId={store.activeSession()?.session_id}
                             sessionEpoch={store.activeSession()?.session_epoch}
                             theme={effectivePanelTheme()}
+                            locale={locale()}
                             connectionGeneration={store.connectionGeneration()}
                             triggerElement={mainPanelTriggerEl()}
                             openPanel={(p, sig) => store.openPanel(p, sig)}
@@ -2033,6 +2061,7 @@ export function App(props: AppProps) {
               activeInspectorPanel={store.activeInspectorPanel()}
               selectedInspectorPanel={store.selectedInspectorPanel()}
               theme={effectivePanelTheme()}
+              locale={locale()}
               connectionGeneration={store.connectionGeneration()}
               onOpenPanel={(panel, triggerEl) => {
                 if (panel.slot === "main") {
@@ -2238,6 +2267,7 @@ export function App(props: AppProps) {
           items={paletteItems()}
         />
       </div>
+      </NodeRendererLabelsProvider>
     </MareThemeProvider>
   );
 }

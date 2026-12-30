@@ -1714,6 +1714,7 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
                 state: "handshaking",
                 ready: Promise.resolve(),
                 updateTheme: () => false,
+                updateLocale: () => false,
                 dispose: async (reason = "disposed") => {
                   opts.onCloseInstance?.({
                     instanceId: opts.binding.instance_id,
@@ -2659,6 +2660,7 @@ describe("Dynamic services.list panel RPC routing", () => {
                 state: "ready",
                 ready: Promise.resolve(),
                 updateTheme: () => false,
+                updateLocale: () => false,
                 dispose: async () => {
                   mountLog.push(`dispose:${opts.methods.join(",")}`);
                 },

@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import { applyPatch, createTwoFilesPatch, parsePatch, reversePatch } from "diff";
 import { BidiText, SplitHighlightPath, useSearchHighlight } from "./BidiText";
 import { stripBidiControls } from "./core/bidi";
+import { formatNodeLabel, useNodeRendererLabels, type NodeRendererLabels } from "./labels";
 
 /** Apply a unified diff patch to `text`, returning the patched string or `null` if it fails to apply. */
 export function applyUnifiedPatch(text: string, unified: string): string | null {
@@ -43,6 +44,7 @@ export interface DiffViewProps {
    * identical (cached diff lines keep the same reference, so `lines` alone would not change).
    */
   reviewKey?: string | number;
+  labels?: Partial<NodeRendererLabels>;
 }
 
 interface DiffLine {
@@ -156,6 +158,7 @@ export function countDiffLines(diff: {
 }
 
 export function DiffView(props: DiffViewProps) {
+  const labels = useNodeRendererLabels(() => props.labels);
   const lines = createMemo<readonly DiffLine[]>(() => extractDiffLines(props));
   const [showAll, setShowAll] = createSignal(false);
   const searchQuery = useSearchHighlight();
@@ -252,7 +255,7 @@ export function DiffView(props: DiffViewProps) {
               </span>
               <Show when={props.onFullDiffViewed && !reviewed()}>
                 <button ref={markBtnRef} type="button" class="btn btn-ghost btn-sm" onClick={markReviewed}>
-                  Mark reviewed
+                  {labels().markReviewed}
                 </button>
               </Show>
             </span>
@@ -263,7 +266,9 @@ export function DiffView(props: DiffViewProps) {
           class="diff-lines"
           role="region"
           tabIndex={0}
-          aria-label={`Diff lines for ${stripBidiControls(props.path ?? "file")}`}
+          aria-label={formatNodeLabel(labels().diffLinesAria, {
+            path: stripBidiControls(props.path ?? "file"),
+          })}
           onScroll={checkScrollCompletion}
         >
           <For each={visibleLines()}>
@@ -284,7 +289,10 @@ export function DiffView(props: DiffViewProps) {
               requestAnimationFrame(() => checkScrollCompletion());
             }}
           >
-            Show all {lines().length} lines ({lines().length - DIFF_PREVIEW_LINES} more)
+            {formatNodeLabel(labels().showAllLines, {
+              total: lines().length,
+              more: lines().length - DIFF_PREVIEW_LINES,
+            })}
           </button>
         </Show>
       </div>

@@ -803,6 +803,29 @@ export const en = {
   "mermaid.copiedAnnouncement": "Mermaid source copied to clipboard",
   "mermaid.sourceShown": "Mermaid source shown ({error})",
   "mermaid.renderedAria": "Rendered Mermaid diagram",
+
+  // Node renderer labels (passed via NodeRendererLabelsProvider)
+  "renderer.copy": "Copy",
+  "renderer.copied": "Copied",
+  "renderer.codeCopiedAnnouncement": "Code copied to clipboard",
+  "renderer.codeBlockAria": "{lang} block",
+  "renderer.markReviewed": "Mark reviewed",
+  "renderer.diffLinesAria": "Diff lines for {path}",
+  "renderer.showAllLines": "Show all {total} lines ({more} more)",
+  "renderer.showFewerLines": "Show fewer lines",
+  "renderer.moreLinesOne": "… {count} more line",
+  "renderer.moreLinesOther": "… {count} more lines",
+  "renderer.showMore": "… Show more",
+  "renderer.omittedLinesOne": "… {count} output line omitted",
+  "renderer.omittedLinesOther": "… {count} output lines omitted",
+  "renderer.checklistDone": "Completed: ",
+  "renderer.checklistActive": "In progress: ",
+  "renderer.checklistPending": "Pending: ",
+  "renderer.unsupportedNode": "[unsupported node: {type}]",
+  "renderer.imageFallback": "[image]",
+  "renderer.imageFallbackKeyed": "[image: {key}]",
+  "renderer.imageAlt": "mare image",
+  "renderer.imageAltId": "image {id}",
 } as const;
 
 export type TranslationKey = keyof typeof en;

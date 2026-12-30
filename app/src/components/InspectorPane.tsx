@@ -126,6 +126,7 @@ export interface InspectorPaneProps {
   activeInspectorPanel?: { plugin: string; panel_id: string } | null;
   selectedInspectorPanel?: PanelView | null;
   theme?: ThemeSnapshot | null;
+  locale?: string;
   connectionGeneration?: number;
   onOpenPanel?: (panel: PanelView, triggerEl?: HTMLElement | null) => void;
   onCloseMainPanel?: () => void;
@@ -1179,6 +1180,7 @@ export function InspectorPane(props: InspectorPaneProps) {
                         sessionId={props.session?.session_id}
                         sessionEpoch={props.session?.session_epoch}
                         theme={props.theme ?? null}
+                        locale={props.locale}
                         connectionGeneration={props.connectionGeneration ?? 0}
                         triggerElement={resolveInspectorTrigger(activePanel())}
                         openPanel={props.openPanelRpc}

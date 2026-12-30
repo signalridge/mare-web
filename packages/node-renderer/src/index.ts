@@ -19,5 +19,12 @@ export {
   type DiffViewProps,
 } from "./DiffView";
 export { Markdown, CodeBlock, isSafeHref } from "./Markdown";
+export {
+  DEFAULT_NODE_RENDERER_LABELS,
+  NodeRendererLabelsProvider,
+  formatNodeLabel,
+  useNodeRendererLabels,
+  type NodeRendererLabels,
+} from "./labels";
 export { NodeView, type CodeBlockRenderer, type NodeViewProps } from "./NodeView";
 export { formatDurationMs } from "./kinds";

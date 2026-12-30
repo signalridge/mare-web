@@ -28,6 +28,11 @@ import {
 } from "./core";
 import { BidiLabel, BidiText } from "./BidiText";
 import { DiffView } from "./DiffView";
+import {
+  NodeRendererLabelsProvider,
+  useNodeRendererLabels,
+  type NodeRendererLabels,
+} from "./labels";
 import { CodeBlock, Markdown } from "./Markdown";
 import {
   BlockView,
@@ -62,6 +67,7 @@ export interface NodeViewProps {
   widthCols?: number;
   class?: string;
   renderCodeBlock?: CodeBlockRenderer;
+  labels?: Partial<NodeRendererLabels>;
 }
 
 interface InnerNodeProps extends Omit<NodeViewProps, "node" | "class" | "renderCodeBlock"> {
@@ -193,6 +199,7 @@ function renderInnerNode(node: WireNode, props: InnerNodeProps): JSX.Element {
     case "split":
       return <SplitView node={node as WireSplitNode} widthCols={props.widthCols} renderNode={recurse} />;
     case "checklist": {
+      const labels = useNodeRendererLabels();
       const items = Array.isArray((node as { items?: unknown[] }).items)
         ? ((node as { items: Array<Record<string, unknown>> }).items)
         : [];
@@ -208,7 +215,11 @@ function renderInnerNode(node: WireNode, props: InnerNodeProps): JSX.Element {
                 <div class={`mare-checklist-row ${tone}`}>
                   <span class="mare-checklist-glyph" aria-hidden="true">{glyph}</span>
                   <span class="sr-only">
-                    {done ? "Completed: " : active ? "In progress: " : "Pending: "}
+                    {done
+                      ? labels().checklistDone
+                      : active
+                        ? labels().checklistActive
+                        : labels().checklistPending}
                   </span>
                   <span class="mare-checklist-text">
                     <BidiText text={String(item.text ?? item.label ?? item.content ?? "")} />
@@ -232,9 +243,21 @@ function renderInnerNode(node: WireNode, props: InnerNodeProps): JSX.Element {
           </div>
         );
       }
+      const labels = useNodeRendererLabels();
+      const rawType = String(type ?? "unknown");
+      const tmpl = () => labels().unsupportedNode;
+      const parts = () => tmpl().split("{type}");
       return (
         <div class="mare-node-unknown" data-node-type="unknown">
-          [unsupported node: <BidiLabel text={String(type ?? "unknown")} />]
+          {parts().length > 1 ? (
+            <>
+              {parts()[0]}
+              <BidiLabel text={rawType} />
+              {parts().slice(1).join("{type}")}
+            </>
+          ) : (
+            tmpl()
+          )}
         </div>
       );
     }
@@ -249,7 +272,7 @@ export function NodeView(props: NodeViewProps) {
   const resolvedAppearance = () =>
     props.appearance ??
     (props.theme?.appearance ? normalizeAppearance(props.theme.appearance) : ctxAppearance());
-  return (
+  const renderRoot = () => (
     <Show when={props.node !== null && props.node !== undefined}>
       <div
         class={props.class ? `mare-node-root ${props.class}` : "mare-node-root"}
@@ -263,5 +286,12 @@ export function NodeView(props: NodeViewProps) {
         })}
       </div>
     </Show>
+  );
+  return props.labels ? (
+    <NodeRendererLabelsProvider labels={() => props.labels}>
+      {renderRoot()}
+    </NodeRendererLabelsProvider>
+  ) : (
+    renderRoot()
   );
 }
