@@ -2807,6 +2807,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1;
   min-width: 0;
 }
 
@@ -2822,6 +2823,9 @@
   font-size: var(--text-sm);
   font-weight: 500;
   color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -3873,6 +3877,16 @@
   gap: 8px;
 }
 
+.mgmt-install-bar .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.mgmt-install-bar button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .mgmt-card-list {
   display: flex;
   flex-direction: column;
@@ -3914,6 +3928,8 @@
   font-weight: 550;
   font-size: 14px;
   color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .mgmt-card-actions {
@@ -4071,6 +4087,14 @@
 
 /* Narrow / Mobile viewport drawers & safe touch layout */
 @media (max-width: 760px) {
+  .mgmt-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .mgmt-header-actions {
+    flex-wrap: wrap;
+  }
   .mgmt-scroll-wrap {
     padding: 14px 12px 28px;
   }
