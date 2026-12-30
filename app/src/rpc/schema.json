@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocol_version": "3.2",
+  "protocol_version": "3.3",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -2050,6 +2050,13 @@
                 ]
               },
               "border": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "suggestion": {
+                "description": "Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged.",
                 "type": [
                   "string",
                   "null"
@@ -4104,6 +4111,64 @@
         "type": "object"
       }
     },
+    "file_ref.search": {
+      "description": "Fuzzy-search the session's workspace files and directories (gitignore-aware), best first. Paths are relative to the session cwd, absolute for other workspace directories, and use `/` as the separator on every platform; directories end in `/`. An empty query returns the first indexed paths.",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "expected_epoch": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "is_directory": {
+                  "type": "boolean"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "is_directory"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      }
+    },
     "fs.list": {
       "description": "List directory entries filtered by the active sandbox read policy.",
       "params": {
@@ -5590,6 +5655,9 @@
           "name": {
             "type": "string"
           },
+          "package": {
+            "type": "string"
+          },
           "source": {
             "type": "string"
           },
@@ -5758,6 +5826,9 @@
                 "name": {
                   "type": "string"
                 },
+                "package": {
+                  "type": "string"
+                },
                 "source": {
                   "type": "string"
                 },
@@ -5918,6 +5989,9 @@
             "type": "array"
           },
           "name": {
+            "type": "string"
+          },
+          "package": {
             "type": "string"
           },
           "source": {
@@ -6232,6 +6306,10 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "above_trust": {
+                  "description": "The folder is untrusted and this preset exceeds what it may start or resume with.",
+                  "type": "boolean"
+                },
                 "current": {
                   "type": "boolean"
                 },
@@ -6262,8 +6340,10 @@
                 "desc",
                 "like",
                 "level",
-                "current"
+                "current",
+                "above_trust"
               ],
+              "title": "mare.PermissionPreset",
               "type": "object"
             },
             "type": "array"
@@ -7674,13 +7754,20 @@
                 "type": "boolean"
               },
               "arguments": {},
+              "at_entry_id": {
+                "type": "string"
+              },
               "availability": {
                 "type": "string"
               },
+              "data": {},
               "entry_id": {
                 "type": "string"
               },
               "item_id": {
+                "type": "string"
+              },
+              "kind": {
                 "type": "string"
               },
               "matched_at_ms": {
@@ -7743,11 +7830,20 @@
               "snippet": {
                 "type": "string"
               },
+              "summary": {
+                "type": "string"
+              },
               "surface": {
                 "type": "string"
               },
               "title": {
                 "type": "string"
+              },
+              "tokens_after": {
+                "type": "integer"
+              },
+              "tokens_before": {
+                "type": "integer"
               },
               "tool_call_id": {
                 "type": "string"
@@ -7757,7 +7853,9 @@
                   "user_message",
                   "assistant_message",
                   "tool_call",
-                  "custom"
+                  "custom",
+                  "compaction",
+                  "record"
                 ],
                 "type": "string"
               },
@@ -7982,7 +8080,7 @@
       }
     },
     "session.list_items": {
-      "description": "List semantic items of the open session, optionally filtered by branch, item type, or order.",
+      "description": "List semantic items of the open session, optionally filtered by branch, item type, or order. Compaction items are included unless `types` excludes them. Custom records appear as `record` items only for the kinds in `record_kinds`, placed after the entry they were written at. A `desc` cursor on the current branch stays valid while new entries are appended.",
       "params": {
         "additionalProperties": false,
         "properties": {
@@ -8007,13 +8105,22 @@
             "minimum": 1,
             "type": "integer"
           },
+          "record_kinds": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "types": {
             "items": {
               "enum": [
                 "user_message",
                 "assistant_message",
                 "tool_call",
-                "custom"
+                "custom",
+                "compaction",
+                "record"
               ],
               "type": "string"
             },
@@ -8042,13 +8149,20 @@
                   "type": "boolean"
                 },
                 "arguments": {},
+                "at_entry_id": {
+                  "type": "string"
+                },
                 "availability": {
                   "type": "string"
                 },
+                "data": {},
                 "entry_id": {
                   "type": "string"
                 },
                 "item_id": {
+                  "type": "string"
+                },
+                "kind": {
                   "type": "string"
                 },
                 "matched_at_ms": {
@@ -8111,11 +8225,20 @@
                 "snippet": {
                   "type": "string"
                 },
+                "summary": {
+                  "type": "string"
+                },
                 "surface": {
                   "type": "string"
                 },
                 "title": {
                   "type": "string"
+                },
+                "tokens_after": {
+                  "type": "integer"
+                },
+                "tokens_before": {
+                  "type": "integer"
                 },
                 "tool_call_id": {
                   "type": "string"
@@ -8125,7 +8248,9 @@
                     "user_message",
                     "assistant_message",
                     "tool_call",
-                    "custom"
+                    "custom",
+                    "compaction",
+                    "record"
                   ],
                   "type": "string"
                 },
@@ -8769,13 +8894,20 @@
                   "type": "boolean"
                 },
                 "arguments": {},
+                "at_entry_id": {
+                  "type": "string"
+                },
                 "availability": {
                   "type": "string"
                 },
+                "data": {},
                 "entry_id": {
                   "type": "string"
                 },
                 "item_id": {
+                  "type": "string"
+                },
+                "kind": {
                   "type": "string"
                 },
                 "matched_at_ms": {
@@ -8838,11 +8970,20 @@
                 "snippet": {
                   "type": "string"
                 },
+                "summary": {
+                  "type": "string"
+                },
                 "surface": {
                   "type": "string"
                 },
                 "title": {
                   "type": "string"
+                },
+                "tokens_after": {
+                  "type": "integer"
+                },
+                "tokens_before": {
+                  "type": "integer"
                 },
                 "tool_call_id": {
                   "type": "string"
@@ -8852,7 +8993,9 @@
                     "user_message",
                     "assistant_message",
                     "tool_call",
-                    "custom"
+                    "custom",
+                    "compaction",
+                    "record"
                   ],
                   "type": "string"
                 },
@@ -9917,6 +10060,13 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "skills": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "system": {
                   "type": "string"
                 },
@@ -9948,7 +10098,7 @@
       }
     },
     "subagent.register_type": {
-      "description": "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates.",
+      "description": "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool and skill lists are dense, nonempty-string arrays without duplicates.",
       "params": {
         "additionalProperties": false,
         "properties": {
@@ -9977,6 +10127,13 @@
               "name": {
                 "minLength": 1,
                 "type": "string"
+              },
+              "skills": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
               },
               "system": {
                 "type": "string"
@@ -10212,6 +10369,13 @@
           },
           "seq": {
             "type": "integer"
+          },
+          "skills": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
           },
           "system": {
             "type": "string"
@@ -13487,6 +13651,55 @@
               "cost_unknown": {
                 "type": "boolean"
               },
+              "descendants": {
+                "additionalProperties": false,
+                "properties": {
+                  "cache_read": {
+                    "type": "integer"
+                  },
+                  "cache_write": {
+                    "type": "integer"
+                  },
+                  "cache_write_1h": {
+                    "type": "integer"
+                  },
+                  "cost": {
+                    "type": "number"
+                  },
+                  "cost_unknown": {
+                    "type": "boolean"
+                  },
+                  "input": {
+                    "type": "integer"
+                  },
+                  "output": {
+                    "type": "integer"
+                  },
+                  "reasoning": {
+                    "type": "integer"
+                  },
+                  "requests": {
+                    "type": "integer"
+                  },
+                  "runs": {
+                    "type": "integer"
+                  },
+                  "subscription_requests": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "requests",
+                  "subscription_requests",
+                  "input",
+                  "output",
+                  "cache_read",
+                  "cache_write",
+                  "cost",
+                  "cost_unknown"
+                ],
+                "type": "object"
+              },
               "input": {
                 "type": "integer"
               },
@@ -16056,6 +16269,7 @@
               ]
             },
             "usage": true,
+            "spend": true,
             "output_truncated": {
               "type": [
                 "boolean",
@@ -16736,6 +16950,13 @@
           ]
         },
         "border": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggestion": {
+          "description": "Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged.",
           "type": [
             "string",
             "null"
@@ -20128,6 +20349,7 @@
               ]
             },
             "usage": true,
+            "spend": true,
             "output_truncated": {
               "type": [
                 "boolean",
@@ -21948,6 +22170,7 @@
               ]
             },
             "usage": true,
+            "spend": true,
             "output_truncated": {
               "type": [
                 "boolean",
@@ -26611,6 +26834,9 @@
               },
               "reasoning": {
                 "type": "integer"
+              },
+              "service_tier": {
+                "type": "string"
               }
             },
             "type": "object"
@@ -26621,6 +26847,41 @@
           "model_ref",
           "provider_id",
           "purpose"
+        ],
+        "type": "object"
+      },
+      "example": null
+    },
+    "locale/changed": {
+      "name": "locale/changed",
+      "mode": "emit",
+      "scope": "host",
+      "delivery": "required",
+      "ignorable": false,
+      "retain": true,
+      "on_error": "continue",
+      "public": false,
+      "doc": "The active interface language changed.",
+      "data_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "chain": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "locale",
+          "chain",
+          "label"
         ],
         "type": "object"
       },
@@ -28727,6 +28988,7 @@
             ]
           },
           "usage": true,
+          "spend": true,
           "output_truncated": {
             "type": [
               "boolean",
@@ -30166,6 +30428,54 @@
       },
       "example": null
     },
+    "ui/block-activate": {
+      "name": "ui/block-activate",
+      "mode": "emit",
+      "scope": "session",
+      "delivery": "required",
+      "ignorable": false,
+      "retain": false,
+      "on_error": "continue",
+      "public": false,
+      "doc": "A transcript block was clicked in the fullscreen TUI (press and release on the same cell). `block_id` is its `ui.push` id, `row` the 0-based row within it, `expandable` whether it has an expanded form and `expanded` whether that is what it shows now. `source` is `mouse`, or `key` for a keyboard activation, whose `row` is 0. Answer with `ui.set_expanded` to open or close the block in place.",
+      "data_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "block_id": {
+            "type": "integer"
+          },
+          "expandable": {
+            "type": "boolean"
+          },
+          "expanded": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "row": {
+            "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "mouse",
+              "key"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id",
+          "kind",
+          "row",
+          "source",
+          "expandable",
+          "expanded"
+        ],
+        "type": "object"
+      },
+      "example": null
+    },
     "ui/caps": {
       "name": "ui/caps",
       "mode": "waterfall",
@@ -30731,7 +31041,7 @@
       "retain": true,
       "on_error": "continue",
       "public": true,
-      "doc": "Session token usage and cost totals changed.",
+      "doc": "Session token usage and cost totals changed. `cost` includes finished subagent runs; `descendants` is that part.",
       "data_schema": {
         "additionalProperties": false,
         "properties": {
@@ -30749,6 +31059,55 @@
           },
           "cost_unknown": {
             "type": "boolean"
+          },
+          "descendants": {
+            "additionalProperties": false,
+            "properties": {
+              "cache_read": {
+                "type": "integer"
+              },
+              "cache_write": {
+                "type": "integer"
+              },
+              "cache_write_1h": {
+                "type": "integer"
+              },
+              "cost": {
+                "type": "number"
+              },
+              "cost_unknown": {
+                "type": "boolean"
+              },
+              "input": {
+                "type": "integer"
+              },
+              "output": {
+                "type": "integer"
+              },
+              "reasoning": {
+                "type": "integer"
+              },
+              "requests": {
+                "type": "integer"
+              },
+              "runs": {
+                "type": "integer"
+              },
+              "subscription_requests": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "requests",
+              "subscription_requests",
+              "input",
+              "output",
+              "cache_read",
+              "cache_write",
+              "cost",
+              "cost_unknown"
+            ],
+            "type": "object"
           },
           "input": {
             "type": "integer"

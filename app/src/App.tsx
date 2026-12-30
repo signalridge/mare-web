@@ -1699,6 +1699,8 @@ export function App(props: AppProps) {
                       </Show>
                       <Timeline
                         entries={store.timeline()}
+                        history={store.historyWindow()}
+                        onLoadOlder={() => void store.loadOlderHistory()}
                         loading={store.sessionLoading()}
                         busy={store.busy()}
                         workspaceCwd={store.activeSession()?.cwd}

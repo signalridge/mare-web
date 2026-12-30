@@ -81,6 +81,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     setSyncState,
     timeline,
     setTimeline,
+    setHistoryWindow,
     busy,
     setQueue,
     subagents,
@@ -843,6 +844,7 @@ export function createSessionsSlice(ctx: StoreContext) {
       if (rec.scope === "session") runtime.activePanelInstances.delete(id);
     }
     setTimeline([]);
+    setHistoryWindow(null);
     setQueue([]);
     setSubagents([]);
     setSyncState("idle");
@@ -1446,6 +1448,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     saveComposerDraft,
     recordSessionPreview,
     extractPreviewFromTimeline,
+    prefetchLoadedSessionPreviews,
     broadcastSessionSync,
     startSessionSync,
     stopSessionSync,

@@ -27,7 +27,7 @@ mare --web
 
 | Path | Description |
 | --- | --- |
-| [`app/`](app/) | SolidJS + Tailwind CSS v4 browser workbench communicating with Mare over WebSocket JSON-RPC 3.2. |
+| [`app/`](app/) | SolidJS + Tailwind CSS v4 browser workbench communicating with Mare over WebSocket JSON-RPC 3.3. |
 | [`packages/node-renderer/`](packages/node-renderer/) | `@mare-web/node-renderer` — wire-node, Markdown, Shiki syntax highlighting, and unified diff renderer. |
 | [`packages/panel-sdk/`](packages/panel-sdk/) | `@mare-web/panel-sdk` — sandboxed iframe `PanelHost` / `PanelClient` protocol (`mare.panel/1`), theme sync, and build provenance verification. |
 | [`plugins/web-ui/`](plugins/web-ui/) | Mare plugin manifest and Lua entry point serving the built static UI bundle. |

@@ -58,6 +58,7 @@ import type {
 } from "../rpc/types";
 import type { AttentionState } from "./attention";
 import type { SessionComposerDraft } from "./composerDrafts";
+import type { HistoryWindow } from "./historyWindow";
 import type { TimelineEntry } from "./timeline";
 
 export interface ToastNotice {
@@ -227,6 +228,8 @@ export interface StoreRuntime {
   recoveryRetrySid: string | null;
   /** The retained timeline no longer matches the server branch (navigation / offset gap) until rebuilt. */
   baselineInvalidated: boolean;
+  /** False once this connection's mare rejected `record` items; history then loads whole. */
+  itemsCarryRecords: boolean;
   sessionTransitionGen: number;
   subscribeGeneration: number;
   attachGeneration: number;
@@ -324,6 +327,9 @@ export interface StoreSignals {
   setSyncState: Setter<"idle" | "syncing" | "live" | "error">;
   timeline: Accessor<TimelineEntry[]>;
   setTimeline: Setter<TimelineEntry[]>;
+  /** Null while no history is loaded or when all of it was loaded at once. */
+  historyWindow: Accessor<HistoryWindow | null>;
+  setHistoryWindow: Setter<HistoryWindow | null>;
   busy: Accessor<boolean>;
   setBusy: Setter<boolean>;
   activeTurnId: Accessor<string | null>;
@@ -470,8 +476,10 @@ export interface StoreActions {
   handleSnapshot: (snap: SnapshotNotification) => Promise<void>;
   triggerRecoverySubscribe: (sid: string, transGen: number) => void;
   applyLiveEvent: (ev: AgentEventEnvelope) => void;
+  loadOlderHistory: () => Promise<boolean>;
   subscribeToSession: (sessionId: string, sessionEpoch?: string, resetCursor?: boolean, transGen?: number) => Promise<void>;
   recordSessionPreview: (sessionId: string | null | undefined, rawText: string) => void;
+  prefetchLoadedSessionPreviews: (list: SessionSummary[]) => Promise<void>;
   extractPreviewFromTimeline: (sessionId: string, entries: readonly TimelineEntry[]) => void;
   broadcastSessionSync: (kind: SessionSyncMessage["kind"], sessionId?: string, extra?: { name?: string; preview?: string }) => void;
   startSessionSync: () => void;

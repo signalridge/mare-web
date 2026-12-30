@@ -1,3 +1,4 @@
+import { batch } from "solid-js";
 import type { ThemeSnapshot } from "@mare-web/node-renderer";
 import { formatErrorText } from "../lib/utils";
 import { RpcCallError } from "../rpc/client";
@@ -11,6 +12,17 @@ import type {
   WebCatalogChangedEvent,
 } from "../rpc/types";
 import { clearDone, onTurn } from "./attention";
+import {
+  applyLateResults,
+  dropReplayedCopies,
+  hasOlder,
+  openWindow,
+  prependEntries,
+  readNewest,
+  readOlder,
+  type HistoryPage,
+  type HistoryWindow,
+} from "./historyWindow";
 import {
   applyReduceMotion,
 } from "./storeHelpers";
@@ -48,6 +60,9 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     setSyncState,
     timeline,
     setTimeline,
+    historyWindow,
+    setHistoryWindow,
+    busy,
     setBusy,
     setActiveTurnId,
     setQueue,
@@ -121,6 +136,78 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       }
     }
     return null;
+  }
+
+  /** The newest page, or null when the server cannot carry the timeline's rows in items. */
+  async function readNewestWindow(sessionId: string, epoch: string | null): Promise<HistoryPage | null> {
+    if (!runtime.itemsCarryRecords || !actions.hasMethod("session.list_items")) return null;
+    try {
+      return await readNewest(rpc, sessionId, epoch);
+    } catch (err) {
+      if (!(err instanceof RpcCallError && err.rpcCode === "invalid_arguments")) throw err;
+      // A mare without `record` items: load the whole history on this connection.
+      runtime.itemsCarryRecords = false;
+      return null;
+    }
+  }
+
+  let olderRead: Promise<boolean> = Promise.resolve(false);
+
+  /** Put the next older page before the loaded rows, one read at a time. False when nothing was added. */
+  function loadOlderHistory(): Promise<boolean> {
+    const from = historyWindow();
+    if (!from?.olderCursor) return Promise.resolve(false);
+    if (!from.loading) olderRead = readAndPrepend(from);
+    return olderRead;
+  }
+
+  async function readAndPrepend(from: HistoryWindow): Promise<boolean> {
+    // A resubscribe can replace the window meanwhile; the page fits only the cursor it was read for.
+    const current = () => {
+      const w = historyWindow();
+      return w?.sessionId === from.sessionId && w.epoch === from.epoch && w.olderCursor === from.olderCursor
+        ? w
+        : null;
+    };
+    setHistoryWindow({ ...from, loading: true, error: false });
+    let page: HistoryPage;
+    try {
+      page = await readOlder(rpc, from);
+    } catch (err) {
+      const w = current();
+      if (!w) return false;
+      setHistoryWindow({ ...w, loading: false, error: true });
+      if (err instanceof RpcCallError && err.rpcCode === "stale_session") {
+        triggerRecoverySubscribe(from.sessionId, runtime.sessionTransitionGen);
+      }
+      return false;
+    }
+    const w = current();
+    if (!w) return false;
+    const next = { ...w, olderCursor: page.olderCursor, loading: false, error: false };
+    const older = buildTimelineFromSessionItems(page.items, { turnActive: busy(), hasOlder: hasOlder(next) });
+    next.lateResults = applyLateResults(older, w.lateResults);
+    batch(() => {
+      setHistoryWindow(next);
+      setTimeline(prependEntries(timeline(), older));
+    });
+    recordPreview(from.sessionId, timeline());
+    return true;
+  }
+
+  /** The thread's preview is its first message, which only a fully loaded history shows. */
+  function recordPreview(sessionId: string, entries: readonly TimelineEntry[]): void {
+    const active = activeSession();
+    if (!hasOlder(historyWindow())) actions.extractPreviewFromTimeline(sessionId, entries);
+    else if (active) void actions.prefetchLoadedSessionPreviews([{ ...active, loaded: true }]);
+  }
+
+  /** Fold a live event into the timeline; a result whose call is not loaded waits in the window. */
+  function foldLiveEvent(ev: AgentEventEnvelope): { next: TimelineEntry[]; offsetMismatch: boolean } {
+    const res = applyTimelineEventImmutable(timeline(), ev, { hasOlder: hasOlder(historyWindow()) });
+    if (res.unknownCall) setHistoryWindow((w) => w && { ...w, lateResults: [...w.lateResults, ev] });
+    setTimeline(res.next);
+    return res;
   }
 
   async function handleSnapshot(snap: SnapshotNotification): Promise<void> {
@@ -209,6 +296,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     if (retained.state === "running") setAttentionState(clearDone);
 
     try {
+      const newest = snap.session_id ? await readNewestWindow(snapSid, snap.session_epoch) : null;
       const rawEntries: unknown[] = [];
       const activeItems: BaselineActiveItem[] = Array.isArray(retained.active_items)
         ? retained.active_items
@@ -255,6 +343,23 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
         }
         return true;
       };
+
+      if (newest) {
+        if (!(await readActiveItemsFallbackSafe()) || !isCurrent()) {
+          bail();
+          return;
+        }
+        const window = openWindow(newest, snapSid, snap.session_epoch);
+        const entries = mergeActiveItemsIntoTimeline(
+          buildTimelineFromSessionItems(newest.items, {
+            turnActive: retained.state === "running",
+            hasOlder: hasOlder(window),
+          }),
+          activeItems,
+        );
+        commitHydratedTimeline(entries, snap.seq, snapSid, myGen, myTransGen, snap.session_epoch, window);
+        return;
+      }
 
       if (snap.baseline_id && Array.isArray(snap.parts)) {
         if (snap.parts.includes("entries")) {
@@ -437,7 +542,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       runtime.hydratingBaseline = false;
       runtime.hydratingSnapshot = false;
       setSyncState("error");
-      if (err instanceof RpcCallError && err.rpcCode === "baseline.stale") {
+      if (err instanceof RpcCallError && (err.rpcCode === "baseline.stale" || err.rpcCode === "stale_session")) {
         const sid = activeSession()?.session_id;
         if (sid && sid === snapSid) {
           triggerRecoverySubscribe(sid, myTransGen);
@@ -483,6 +588,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     myGen: number,
     myTransGen: number,
     expectedEpoch?: string | null,
+    window: HistoryWindow | null = null,
   ): boolean {
     if (
       myGen !== runtime.subscribeGeneration ||
@@ -504,10 +610,12 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     let mismatch = false;
     let navigated = false;
     const boundedCompletions: AgentEventEnvelope[] = [];
+    const paged = window && new Set(entries);
     for (const ev of pending) {
       if (resolvedSeq !== null && ev.seq <= resolvedSeq) continue;
       resolvedSeq = ev.seq;
-      const res = applyTimelineEvent(entries, ev);
+      const res = applyTimelineEvent(entries, ev, { hasOlder: hasOlder(window) });
+      if (res.unknownCall) window?.lateResults.push(ev);
       if (ev.type === "item/completed" && isBoundedCompletion(ev)) boundedCompletions.push(ev);
       applySideEffects(ev, { deferNavigationResync: true, live: false });
       if (ev.type === "session/navigated" && resolveNavigatedSessionId(ev) === sessionId) {
@@ -518,6 +626,8 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
         break;
       }
     }
+
+    if (paged) entries = dropReplayedCopies(paged, entries);
 
     const shouldResyncAfterNav =
       !mismatch && navigated && !isBlockedBySessionSwitch(sessionId);
@@ -531,8 +641,11 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       runtime.baselineInvalidated = true;
     }
     if (!shouldResyncAfterNav) {
-      setTimeline(entries);
-      actions.extractPreviewFromTimeline(sessionId, entries);
+      batch(() => {
+        setHistoryWindow(window);
+        setTimeline(entries);
+      });
+      recordPreview(sessionId, entries);
       setSyncState("live");
       if (!mismatch) {
         runtime.recoveryRetryCount = 0;
@@ -822,17 +935,12 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       return;
     }
     if (!item || typeof item !== "object" || (item.item_id && item.item_id !== itemId)) return;
-    const res = applyTimelineEventImmutable(timeline(), {
-      ...ev,
-      data: { ...data, item, item_omitted: false, truncated: false },
-    });
-    setTimeline(res.next);
+    foldLiveEvent({ ...ev, data: { ...data, item, item_omitted: false, truncated: false } });
   }
 
   function applyLiveEvent(ev: AgentEventEnvelope): void {
     applySideEffects(ev);
-    const res = applyTimelineEventImmutable(timeline(), ev);
-    setTimeline(res.next);
+    const res = foldLiveEvent(ev);
     const sid = activeSession()?.session_id;
     if (
       sid &&
@@ -843,7 +951,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       void hydrateBoundedItem(sid, ev);
     }
     if (sid && (ev.type === "item/started" || ev.type === "item/completed")) {
-      actions.extractPreviewFromTimeline(sid, res.next);
+      recordPreview(sid, res.next);
     }
     if (res.offsetMismatch && sid) {
       runtime.baselineInvalidated = true;
@@ -934,6 +1042,13 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
         runtime.baselineCutSeq = snapSeq ?? 0;
         runtime.bufferedEvents = [];
         try {
+          const newest = await readNewestWindow(sessionId, runtime.subscribedEpoch);
+          if (newest) {
+            const window = openWindow(newest, sessionId, runtime.subscribedEpoch);
+            const entries = buildTimelineFromSessionItems(newest.items, { hasOlder: hasOlder(window) });
+            commitHydratedTimeline(entries, snapSeq, sessionId, myGen, transGen, runtime.subscribedEpoch, window);
+            return;
+          }
           const items = await fetchAllCurrentBranchItems(
             sessionId,
             myGen,
@@ -1049,6 +1164,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     handleSnapshot,
     triggerRecoverySubscribe,
     applyLiveEvent,
+    loadOlderHistory,
     subscribeToSession,
     registerTimelineHandlers,
   };

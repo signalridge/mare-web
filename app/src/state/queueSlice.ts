@@ -13,6 +13,8 @@ import {
   nonEmptyStr,
 } from "./storeHelpers";
 import type { ComposerAttachment, QueueMergeMode, StoreContext } from "./storeTypes";
+import { historyStrings } from "../lib/strings/history";
+import { hasOlder } from "./historyWindow";
 import { findLastForkableUserEntry } from "./timeline";
 
 export function createQueueSlice(ctx: StoreContext) {
@@ -27,6 +29,7 @@ export function createQueueSlice(ctx: StoreContext) {
     sessionLoading,
     setSessionLoading,
     timeline,
+    historyWindow,
     busy,
     activeTurnId,
     queue,
@@ -394,7 +397,15 @@ export function createQueueSlice(ctx: StoreContext) {
           }
           const forkArg = (forkMatch[1] ?? "").trim();
           if (!forkArg) {
-            const target = findLastForkableUserEntry(timeline());
+            const findTarget = () => findLastForkableUserEntry(timeline(), hasOlder(historyWindow()));
+            let target = findTarget();
+            // The window can hold only the tail of a long turn, whose message is in an older page.
+            while (!target && (await actions.loadOlderHistory())) target = findTarget();
+            if (activeSession()?.session_id !== s.session_id) return;
+            if (!target?.entryId && historyWindow()?.error) {
+              actions.pushToast(historyStrings.loadEarlierFailed, "error");
+              return;
+            }
             if (!target?.entryId) {
               actions.pushToast(
                 "Fork is available after the first completed turn (or use /clone to duplicate the whole thread).",

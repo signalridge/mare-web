@@ -1,3 +1,4 @@
+import { inListOrder, olderMareReply } from "./list-items-mock";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
@@ -4514,7 +4515,7 @@ describe("Studio workbench shell & harness layout", () => {
             has_more: false,
           });
         } else if (msg.method === "session.list_items") {
-          emitRes({ data: editedSessionItems, has_more: false });
+          emitRes({ data: inListOrder(msg, editedSessionItems), has_more: false });
         } else if (msg.method === "events.subscribe") {
           emitRes({ mode: "live", session_epoch: "ep1", seq: 1 });
         } else if (msg.method === "ui.attach") {
@@ -5388,6 +5389,8 @@ describe("Studio workbench shell & harness layout", () => {
         const msg = JSON.parse(raw);
         sent.push(msg);
         if (!msg.method) return;
+        const older = olderMareReply(msg);
+        if (older) return queueMicrotask(() => this.emitMsg(older));
         if (msg.method === "initialize") {
           queueMicrotask(() =>
             this.emitMsg({
@@ -5947,7 +5950,7 @@ describe("Studio workbench shell & harness layout", () => {
                 jsonrpc: "2.0",
                 id: msg.id,
                 result: {
-                  data: [
+                  data: inListOrder(msg, [
                     {
                       item_id: "a-list",
                       type: "assistant_message",
@@ -5974,7 +5977,7 @@ describe("Studio workbench shell & harness layout", () => {
                         },
                       },
                     },
-                  ],
+                  ]),
                   next_cursor: null,
                 },
               }),

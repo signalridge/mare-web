@@ -1,7 +1,7 @@
 // AUTO-GENERATED from app/src/rpc/schema.json (`mare rpc schema`).
 // Do NOT edit manually — run `bun run gen:rpc-types` after updating schema.json.
 
-export const GENERATED_PROTOCOL_VERSION = "3.2" as const;
+export const GENERATED_PROTOCOL_VERSION = "3.3" as const;
 
 export type RequestId = number | string;
 
@@ -201,6 +201,19 @@ export type UsageTotals = {
   cache_write_1h?: number;
   cost: number;
   cost_unknown?: boolean;
+  descendants?: {
+    cache_read: number;
+    cache_write: number;
+    cache_write_1h?: number;
+    cost: number;
+    cost_unknown: boolean;
+    input: number;
+    output: number;
+    reasoning?: number;
+    requests: number;
+    runs?: number;
+    subscription_requests: number;
+  };
   input: number;
   last_cache_read: number;
   last_context: number;
@@ -245,6 +258,19 @@ export type UsageSnapshot = {
     cache_write_1h?: number;
     cost: number;
     cost_unknown?: boolean;
+    descendants?: {
+      cache_read: number;
+      cache_write: number;
+      cache_write_1h?: number;
+      cost: number;
+      cost_unknown: boolean;
+      input: number;
+      output: number;
+      reasoning?: number;
+      requests: number;
+      runs?: number;
+      subscription_requests: number;
+    };
     input: number;
     last_cache_read: number;
     last_context: number;
@@ -566,6 +592,7 @@ export type UiEditorConfigParams = {
   placeholder?: string | null;
   busy_placeholder?: string | null;
   border?: string | null;
+  suggestion?: string | null;
 };
 
 export type UiEditorAttachment = {
@@ -626,6 +653,7 @@ export type UiShellSnapshot = {
     placeholder?: string | null;
     busy_placeholder?: string | null;
     border?: string | null;
+    suggestion?: string | null;
   } | null;
   editor_hint?: string | null;
   editor_state: {
@@ -694,6 +722,7 @@ export type UiAttachResult = {
       placeholder?: string | null;
       busy_placeholder?: string | null;
       border?: string | null;
+      suggestion?: string | null;
     } | null;
     editor_hint?: string | null;
     editor_state: {
@@ -878,6 +907,7 @@ export type UiQuestionsResult = {
 };
 
 export type PermissionPresetEntry = {
+  above_trust: boolean;
   current: boolean;
   desc: string;
   label: string;
@@ -1166,6 +1196,7 @@ export type McpServerStatus = {
   error?: string;
   missing?: Array<string>;
   name: string;
+  package?: string;
   source?: string;
   state: string;
   target?: string;
@@ -1179,6 +1210,7 @@ export type McpListServersResult = {
     error?: string;
     missing?: Array<string>;
     name: string;
+    package?: string;
     source?: string;
     state: string;
     target?: string;
@@ -1733,6 +1765,7 @@ export type AgentEventEnvelope = ({
     } | null;
     error_kind?: string | null;
     usage?: unknown;
+    spend?: unknown;
     output_truncated?: boolean | null;
     stop_reason?: string | null;
     truncated?: boolean | null;
@@ -2325,6 +2358,21 @@ export interface RpcMethods {
     seq: number;
   };
   };
+  "file_ref.search": {
+    params: {
+    limit?: number;
+    query: string;
+    session_id: string;
+    expected_epoch?: string;
+  };
+    result: {
+    data: Array<{
+      is_directory: boolean;
+      path: string;
+    }>;
+    truncated?: boolean;
+  };
+  };
   "flags.get": {
     params: {
     name: string;
@@ -2786,6 +2834,7 @@ export interface RpcMethods {
     error?: string;
     missing?: Array<string>;
     name: string;
+    package?: string;
     source?: string;
     state: string;
     target?: string;
@@ -2831,6 +2880,7 @@ export interface RpcMethods {
       error?: string;
       missing?: Array<string>;
       name: string;
+      package?: string;
       source?: string;
       state: string;
       target?: string;
@@ -2875,6 +2925,7 @@ export interface RpcMethods {
     error?: string;
     missing?: Array<string>;
     name: string;
+    package?: string;
     source?: string;
     state: string;
     target?: string;
@@ -2997,6 +3048,7 @@ export interface RpcMethods {
   };
     result: {
     data: Array<{
+      above_trust: boolean;
       current: boolean;
       desc: string;
       label: string;
@@ -3386,9 +3438,12 @@ export interface RpcMethods {
     item?: {
       archived?: boolean;
       arguments?: unknown;
+      at_entry_id?: string;
       availability?: string;
+      data?: unknown;
       entry_id: string;
       item_id: string;
+      kind?: string;
       matched_at_ms?: number;
       message?: Record<string, unknown>;
       name?: string;
@@ -3406,10 +3461,13 @@ export interface RpcMethods {
       session_created_at_ms?: number;
       session_id?: string;
       snippet?: string;
+      summary?: string;
       surface?: string;
       title?: string;
+      tokens_after?: number;
+      tokens_before?: number;
       tool_call_id?: string;
-      type: "user_message" | "assistant_message" | "tool_call" | "custom";
+      type: "user_message" | "assistant_message" | "tool_call" | "custom" | "compaction" | "record";
       updated_at_ms?: number;
     };
     item_id: string;
@@ -3472,7 +3530,8 @@ export interface RpcMethods {
     cursor?: string;
     direction?: "asc" | "desc";
     limit?: number;
-    types?: Array<"user_message" | "assistant_message" | "tool_call" | "custom">;
+    record_kinds?: Array<string>;
+    types?: Array<"user_message" | "assistant_message" | "tool_call" | "custom" | "compaction" | "record">;
     session_id: string;
     expected_epoch?: string;
   };
@@ -3480,9 +3539,12 @@ export interface RpcMethods {
     data: Array<{
       archived?: boolean;
       arguments?: unknown;
+      at_entry_id?: string;
       availability?: string;
+      data?: unknown;
       entry_id: string;
       item_id: string;
+      kind?: string;
       matched_at_ms?: number;
       message?: Record<string, unknown>;
       name?: string;
@@ -3500,10 +3562,13 @@ export interface RpcMethods {
       session_created_at_ms?: number;
       session_id?: string;
       snippet?: string;
+      summary?: string;
       surface?: string;
       title?: string;
+      tokens_after?: number;
+      tokens_before?: number;
       tool_call_id?: string;
-      type: "user_message" | "assistant_message" | "tool_call" | "custom";
+      type: "user_message" | "assistant_message" | "tool_call" | "custom" | "compaction" | "record";
       updated_at_ms?: number;
     }>;
     leaf_entry_id?: string;
@@ -3663,9 +3728,12 @@ export interface RpcMethods {
     data: Array<{
       archived?: boolean;
       arguments?: unknown;
+      at_entry_id?: string;
       availability?: string;
+      data?: unknown;
       entry_id: string;
       item_id: string;
+      kind?: string;
       matched_at_ms?: number;
       message?: Record<string, unknown>;
       name?: string;
@@ -3683,10 +3751,13 @@ export interface RpcMethods {
       session_created_at_ms?: number;
       session_id?: string;
       snippet?: string;
+      summary?: string;
       surface?: string;
       title?: string;
+      tokens_after?: number;
+      tokens_before?: number;
       tool_call_id?: string;
-      type: "user_message" | "assistant_message" | "tool_call" | "custom";
+      type: "user_message" | "assistant_message" | "tool_call" | "custom" | "compaction" | "record";
       updated_at_ms?: number;
     }>;
     incomplete: boolean;
@@ -4018,6 +4089,7 @@ export interface RpcMethods {
       effort?: string;
       model?: string;
       name: string;
+      skills?: Array<string>;
       system?: string;
       tools?: Array<string>;
       when_to_use?: string;
@@ -4032,6 +4104,7 @@ export interface RpcMethods {
       effort?: string;
       model?: string;
       name: string;
+      skills?: Array<string>;
       system?: string;
       tools?: Array<string>;
       when_to_use?: string;
@@ -4089,6 +4162,7 @@ export interface RpcMethods {
     run_id?: string;
     sections?: Array<Record<string, unknown>>;
     seq?: number;
+    skills?: Array<string>;
     system?: string;
     task?: string;
     tools?: Array<string>;
@@ -4617,6 +4691,7 @@ export interface RpcMethods {
         placeholder?: string | null;
         busy_placeholder?: string | null;
         border?: string | null;
+        suggestion?: string | null;
       } | null;
       editor_hint?: string | null;
       editor_state: {
@@ -5018,6 +5093,19 @@ export interface RpcMethods {
       cache_write_1h?: number;
       cost: number;
       cost_unknown?: boolean;
+      descendants?: {
+        cache_read: number;
+        cache_write: number;
+        cache_write_1h?: number;
+        cost: number;
+        cost_unknown: boolean;
+        input: number;
+        output: number;
+        reasoning?: number;
+        requests: number;
+        runs?: number;
+        subscription_requests: number;
+      };
       input: number;
       last_cache_read: number;
       last_context: number;
@@ -5785,6 +5873,7 @@ export interface RpcNotifications {
       } | null;
       error_kind?: string | null;
       usage?: unknown;
+      spend?: unknown;
       output_truncated?: boolean | null;
       stop_reason?: string | null;
       truncated?: boolean | null;
@@ -5887,6 +5976,7 @@ export interface RpcNotifications {
     placeholder?: string | null;
     busy_placeholder?: string | null;
     border?: string | null;
+    suggestion?: string | null;
   };
   "ui.editor_hint": {
     session_id?: string | null;

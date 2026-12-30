@@ -1059,6 +1059,17 @@
   min-width: 0;
 }
 
+.timeline-older {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-dim);
+}
+
 /* Calm Editorial Empty Canvas */
 .timeline-empty-hero {
   max-width: 760px;

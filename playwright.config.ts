@@ -33,7 +33,7 @@ export default defineConfig({
     },
     {
       name: "real-mare",
-      testMatch: /(smoke|core|polish|plugins|layout-and-recovery|session-flows|workbench)\.spec\.ts/,
+      testMatch: /(smoke|core|polish|plugins|layout-and-recovery|session-flows|workbench|history)\.spec\.ts/,
     },
   ],
 });
