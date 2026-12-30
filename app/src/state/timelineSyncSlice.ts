@@ -62,6 +62,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     setTimeline,
     historyWindow,
     setHistoryWindow,
+    setLoadingAllHistory,
     busy,
     setBusy,
     setActiveTurnId,
@@ -152,6 +153,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
   }
 
   let olderRead: Promise<boolean> = Promise.resolve(false);
+  let allRead: { sessionId: string; epoch: string | null; promise: Promise<boolean> } | null = null;
 
   /** Put the next older page before the loaded rows, one read at a time. False when nothing was added. */
   function loadOlderHistory(): Promise<boolean> {
@@ -159,6 +161,54 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     if (!from?.olderCursor) return Promise.resolve(false);
     if (!from.loading) olderRead = readAndPrepend(from);
     return olderRead;
+  }
+
+  /**
+   * Read older pages until the start of history is loaded, yielding between pages so a long
+   * session keeps the tab responsive. Stops on a session/epoch switch, a resubscribe, or a failed
+   * read (leaving `historyWindow().error` true for Retry).
+   */
+  function loadAllHistory(): Promise<boolean> {
+    const start = historyWindow();
+    if (!start?.olderCursor) return Promise.resolve(false);
+    if (allRead && allRead.sessionId === start.sessionId && allRead.epoch === start.epoch) {
+      return allRead.promise;
+    }
+    const startTransGen = runtime.sessionTransitionGen;
+    const sameWindow = (w: HistoryWindow | null): w is HistoryWindow =>
+      w !== null &&
+      w.sessionId === start.sessionId &&
+      w.epoch === start.epoch &&
+      runtime.sessionTransitionGen === startTransGen &&
+      activeSession()?.session_id === start.sessionId;
+    const entry = {
+      sessionId: start.sessionId,
+      epoch: start.epoch,
+      promise: Promise.resolve(false),
+    };
+    setLoadingAllHistory(true);
+    const run = (async () => {
+      try {
+        while (true) {
+          const w = historyWindow();
+          if (!sameWindow(w)) return false;
+          if (!w.olderCursor) return true;
+          const ok = await loadOlderHistory();
+          const after = historyWindow();
+          if (!ok || !sameWindow(after)) return false;
+          if (!after.olderCursor) return true;
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      } finally {
+        if (allRead === entry) {
+          allRead = null;
+          setLoadingAllHistory(false);
+        }
+      }
+    })();
+    entry.promise = run;
+    allRead = entry;
+    return run;
   }
 
   async function readAndPrepend(from: HistoryWindow): Promise<boolean> {
@@ -1165,6 +1215,7 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
     triggerRecoverySubscribe,
     applyLiveEvent,
     loadOlderHistory,
+    loadAllHistory,
     subscribeToSession,
     registerTimelineHandlers,
   };

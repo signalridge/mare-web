@@ -330,6 +330,8 @@ export interface StoreSignals {
   /** Null while no history is loaded or when all of it was loaded at once. */
   historyWindow: Accessor<HistoryWindow | null>;
   setHistoryWindow: Setter<HistoryWindow | null>;
+  loadingAllHistory: Accessor<boolean>;
+  setLoadingAllHistory: Setter<boolean>;
   busy: Accessor<boolean>;
   setBusy: Setter<boolean>;
   activeTurnId: Accessor<string | null>;
@@ -477,6 +479,7 @@ export interface StoreActions {
   triggerRecoverySubscribe: (sid: string, transGen: number) => void;
   applyLiveEvent: (ev: AgentEventEnvelope) => void;
   loadOlderHistory: () => Promise<boolean>;
+  loadAllHistory: () => Promise<boolean>;
   subscribeToSession: (sessionId: string, sessionEpoch?: string, resetCursor?: boolean, transGen?: number) => Promise<void>;
   recordSessionPreview: (sessionId: string | null | undefined, rawText: string) => void;
   prefetchLoadedSessionPreviews: (list: SessionSummary[]) => Promise<void>;

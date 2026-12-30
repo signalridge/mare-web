@@ -107,6 +107,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
 
   const [timeline, setTimeline] = createSignal<TimelineEntry[]>([]);
   const [historyWindow, setHistoryWindow] = createSignal<HistoryWindow | null>(null);
+  const [loadingAllHistory, setLoadingAllHistory] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [activeTurnId, setActiveTurnId] = createSignal<string | null>(null);
   const [queue, setQueue] = createSignal<QueuedInput[]>([]);
@@ -236,6 +237,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     setTimeline,
     historyWindow,
     setHistoryWindow,
+    loadingAllHistory,
+    setLoadingAllHistory,
     busy,
     setBusy,
     activeTurnId,
@@ -564,7 +567,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     syncState,
     timeline,
     historyWindow,
+    loadingAllHistory,
     loadOlderHistory: timelineSlice.loadOlderHistory,
+    loadAllHistory: timelineSlice.loadAllHistory,
     busy,
     activeTurnId,
     queue,
@@ -680,6 +685,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       setArchivedSessions([]);
       setArchivedSessionsCursor(null);
       setSubagents([]);
+      setLoadingAllHistory(false);
       uiSlice.clearUiSurfaces(false);
       uiSlice.clearPendingInteractiveCallbacks(false);
     },
