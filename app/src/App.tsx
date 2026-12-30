@@ -1828,6 +1828,7 @@ export function App(props: AppProps) {
                   />
                   <Composer
                     sessionId={store.activeSession()?.session_id}
+                    workspaceCwd={store.activeSession()?.cwd}
                     disabled={store.connectionState() !== "connected" || store.creatingSession()}
                     canSubmit={Boolean(store.activeSession()) && !store.sessionLoading()}
                     busy={store.busy()}
@@ -1835,6 +1836,11 @@ export function App(props: AppProps) {
                     commands={store.commands()}
                     workspaceFiles={workspaceFilesFromTimeline()}
                     onListFiles={(dir) => store.listWorkspaceFiles(dir)}
+                    onSearchFiles={
+                      store.canSearchWorkspaceFiles()
+                        ? (query) => store.searchWorkspaceFiles(query)
+                        : undefined
+                    }
                     editorConfig={store.editorConfig()}
                     editorHint={store.editorHint()}
                     onSend={(text, mode, attachments) => store.sendPrompt(text, mode, attachments)}

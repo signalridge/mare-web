@@ -10817,4 +10817,240 @@ describe("UI interaction, focus, theme, and layout behaviors", () => {
     const split = splitMultiFileDiff(rawUnprojectedInput);
     expect(split.map((s) => s.path)).toEqual(["src/renamed.ts", "src/failed.ts", "src/skipped.ts"]);
   });
+
+  test("Composer debounces file_ref.search, keeps server order, renders names as text, and falls back to fs.list", async () => {
+    const searchCalls: Array<{ session_id: string; query: string; limit: number }> = [];
+    const listCalls: Array<{ path: string }> = [];
+
+    class MentionWs implements WebSocketLike {
+      readyState = 1;
+      private listeners: MockListenerMap = new Map();
+      constructor(
+        private readonly mode: "supported" | "omitted" | "method_not_found",
+      ) {}
+      addEventListener(type: string, fn: (ev: any) => void) {
+        addMockListener(this.listeners, type, fn);
+        if (type === "open") setTimeout(() => fn({}), 0);
+      }
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        removeMockListener(this.listeners, type, fn);
+      }
+      close() {
+        this.readyState = 3;
+      }
+      private emit(msg: unknown) {
+        this.listeners
+          .get("message")
+          ?.forEach((fn) => fn({ data: JSON.stringify(msg) }));
+      }
+      send(raw: string) {
+        const msg = JSON.parse(raw) as { id?: number; method?: string; params?: any };
+        const reply = (result: unknown) =>
+          queueMicrotask(() => this.emit({ jsonrpc: "2.0", id: msg.id, result }));
+        const fail = (code: number, message: string, dataCode: string) =>
+          queueMicrotask(() =>
+            this.emit({ jsonrpc: "2.0", id: msg.id, error: { code, message, data: { code: dataCode } } }),
+          );
+        if (msg.method === "initialize") {
+          return reply({
+            protocol_version: "3.1",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods:
+                this.mode === "supported"
+                  ? ["file_ref.search", "fs.list", "session.list_items"]
+                  : this.mode === "omitted"
+                    ? ["fs.list", "session.list_items"]
+                    : [],
+              callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true },
+            },
+            session: {
+              session_id: "s-mention",
+              session_epoch: "ep-m",
+              name: "Mentions",
+              cwd: "/repo",
+              loaded: true,
+              created_at_ms: 1,
+              updated_at_ms: 1,
+            },
+          });
+        }
+        if (msg.method === "events.subscribe") {
+          return reply({ mode: "live", session_epoch: "ep-m", seq: 1 });
+        }
+        if (msg.method === "session.list_items") {
+          return reply({ data: [], next_cursor: null });
+        }
+        if (msg.method === "status.get") {
+          return reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        }
+        if (msg.method === "ui.attach") {
+          return reply({
+            session_id: "s-mention",
+            session_epoch: "ep-m",
+            responder: true,
+            takeover: [],
+            snapshot: {},
+          });
+        }
+        if (msg.method === "file_ref.search") {
+          searchCalls.push(msg.params);
+          if (this.mode === "method_not_found") {
+            return fail(-32601, "Method not found", "method_not_found");
+          }
+          return reply({
+            data: [
+              { path: "app/src/state/store.ts", is_directory: false },
+              { path: "<img src=x onerror=alert(1)>.ts", is_directory: false },
+            ],
+            truncated: false,
+          });
+        }
+        if (msg.method === "fs.list") {
+          listCalls.push(msg.params);
+          return reply({
+            data: [{ file_name: "fallback-store.ts", is_directory: false }],
+          });
+        }
+        return reply({ data: [] });
+      }
+    }
+
+    const mountWithMode = async (mode: "supported" | "omitted" | "method_not_found") => {
+      const store = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => new MentionWs(mode),
+      });
+      const root = mount(() => <App store={store} />);
+      await Bun.sleep(40);
+      const ta = root.querySelector("#composer-input") as HTMLTextAreaElement;
+      const type = (value: string) => {
+        ta.value = value;
+        ta.selectionStart = ta.selectionEnd = value.length;
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      return { store, root, type };
+    };
+
+    // 1. Supported: debounces rapid typing into one call, preserves server fuzzy order, escapes names as text.
+    const supported = await mountWithMode("supported");
+    supported.type("@s");
+    await Bun.sleep(20);
+    supported.type("@st");
+    await Bun.sleep(20);
+    supported.type("@stts");
+    await Bun.sleep(10);
+    expect(searchCalls).toHaveLength(0);
+    await Bun.sleep(105);
+    expect(searchCalls).toEqual([{ session_id: "s-mention", query: "stts", limit: 12 }]);
+    expect(listCalls).toHaveLength(0);
+    const popup = supported.root.querySelector('[data-component="mention-popup"]')!;
+    const labels = Array.from(popup.querySelectorAll(".slash-name")).map((el) => el.textContent);
+    expect(labels).toEqual([
+      "@app/src/state/store.ts",
+      "@<img src=x onerror=alert(1)>.ts",
+    ]);
+    expect(popup.querySelector("img")).toBeNull();
+    supported.store.stop();
+
+    // 2. Omitted from capabilities.methods: falls back immediately to fs.list.
+    searchCalls.length = 0;
+    listCalls.length = 0;
+    const omitted = await mountWithMode("omitted");
+    omitted.type("@fall");
+    await Bun.sleep(20);
+    expect(searchCalls).toHaveLength(0);
+    expect(listCalls).toEqual([{ path: "/repo" }]);
+    expect(
+      omitted.root.querySelector('[data-component="mention-popup"]')?.textContent,
+    ).toContain("fallback-store.ts");
+    omitted.store.stop();
+
+    // 3. Empty methods list + method_not_found: falls back once and stops probing.
+    searchCalls.length = 0;
+    listCalls.length = 0;
+    const legacy = await mountWithMode("method_not_found");
+    legacy.type("@fall");
+    await Bun.sleep(115);
+    expect(searchCalls).toHaveLength(1);
+    expect(listCalls).toEqual([{ path: "/repo" }]);
+    expect(
+      legacy.root.querySelector('[data-component="mention-popup"]')?.textContent,
+    ).toContain("fallback-store.ts");
+    legacy.type("@fallb");
+    await Bun.sleep(115);
+    expect(searchCalls).toHaveLength(1);
+    legacy.store.stop();
+  });
+
+  test("Composer drops stale workspace file search replies across queries, directories, and sessions", async () => {
+    const pending: Array<{
+      query: string;
+      resolve: (entries: string[] | null) => void;
+    }> = [];
+    const [sid, setSid] = createSignal("s-1");
+    const [cwd, setCwd] = createSignal("/repo-1");
+    const root = mount(() => (
+      <Composer
+        sessionId={sid()}
+        workspaceCwd={cwd()}
+        disabled={false}
+        busy={false}
+        queue={[]}
+        commands={[]}
+        onSearchFiles={(query) =>
+          new Promise<string[] | null>((resolve) => {
+            pending.push({ query, resolve });
+          })
+        }
+        onSend={async () => {}}
+        onCancel={() => {}}
+        onDeleteQueued={() => {}}
+      />
+    ));
+    const ta = root.querySelector("textarea") as HTMLTextAreaElement;
+    const type = (value: string) => {
+      ta.value = value;
+      ta.selectionStart = ta.selectionEnd = value.length;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    // Out-of-order directory queries: @src/ resolves after @lib/.
+    type("@src/");
+    await Bun.sleep(105);
+    type("@lib/");
+    await Bun.sleep(105);
+    expect(pending.map((p) => p.query)).toEqual(["src/", "lib/"]);
+    pending[1]!.resolve(["lib/current.ts"]);
+    await Bun.sleep(5);
+    pending[0]!.resolve(["src/stale.ts"]);
+    await Bun.sleep(5);
+    expect(
+      Array.from(root.querySelectorAll('[data-component="mention-popup"] .slash-name')).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["@lib/current.ts"]);
+
+    // Session change while a search is in flight.
+    type("@old");
+    await Bun.sleep(105);
+    const oldReq = pending[2]!;
+    expect(oldReq.query).toBe("old");
+    setSid("s-2");
+    await Bun.sleep(5);
+    oldReq.resolve(["old-session/file.ts"]);
+    await Bun.sleep(5);
+    expect(root.querySelector('[data-component="mention-popup"]')).toBeNull();
+
+    // Directory (cwd) change while a search is in flight.
+    type("@new");
+    await Bun.sleep(105);
+    const cwdReq = pending[3]!;
+    expect(cwdReq.query).toBe("new");
+    setCwd("/repo-2");
+    await Bun.sleep(5);
+    cwdReq.resolve(["repo-1/stale.ts"]);
+    await Bun.sleep(5);
+    expect(root.querySelector('[data-component="mention-popup"]')).toBeNull();
+  });
 });

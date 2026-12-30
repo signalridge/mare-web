@@ -150,6 +150,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const [connectionGeneration, setConnectionGeneration] = createSignal(0);
   const [serverMethods, setServerMethods] = createSignal<string[]>([]);
   const [panelsSupported, setPanelsSupported] = createSignal(false);
+  const [workspaceFileSearchSupported, setWorkspaceFileSearchSupported] = createSignal(true);
   const [panelsError, setPanelsError] = createSignal<string | null>(null);
   const [hostPanels, setHostPanels] = createSignal<PanelView[]>([]);
   const [sessionPanels, setSessionPanels] = createSignal<PanelView[]>([]);
@@ -302,6 +303,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     setServerMethods,
     panelsSupported,
     setPanelsSupported,
+    workspaceFileSearchSupported,
+    setWorkspaceFileSearchSupported,
     panelsError,
     setPanelsError,
     hostPanels,
@@ -433,6 +436,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       }
       setServerMethods(methods);
       setPanelsSupported(methods.includes("webserver.list_panels"));
+      setWorkspaceFileSearchSupported(true);
       setPanelsError(null);
       runtime.inflightServicesByTarget.clear();
       runtime.serviceCatalogs.clear();
@@ -600,6 +604,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     markdownPresentations,
     connectionGeneration,
     panelsSupported,
+    canSearchWorkspaceFiles: () => hasMethod("file_ref.search") && workspaceFileSearchSupported(),
     panelsError,
     panels,
     hostPanels,
@@ -701,6 +706,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     openPanelInSlot: panelsSlice.openPanelInSlot,
     closePanelSlot: panelsSlice.closePanelSlot,
     listWorkspaceFiles: managementSlice.listWorkspaceFiles,
+    searchWorkspaceFiles: managementSlice.searchWorkspaceFiles,
     loadMoreSessions: sessionsSlice.loadMoreSessions,
     createSession: sessionsSlice.createSession,
     switchSession: sessionsSlice.switchSession,

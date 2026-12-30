@@ -396,6 +396,8 @@ export interface StoreSignals {
   setServerMethods: Setter<string[]>;
   panelsSupported: Accessor<boolean>;
   setPanelsSupported: Setter<boolean>;
+  workspaceFileSearchSupported: Accessor<boolean>;
+  setWorkspaceFileSearchSupported: Setter<boolean>;
   panelsError: Accessor<string | null>;
   setPanelsError: Setter<string | null>;
   hostPanels: Accessor<PanelView[]>;
