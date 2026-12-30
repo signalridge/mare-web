@@ -1846,4 +1846,134 @@ test.describe("workbench, search, and inspector verification", () => {
       await server.close();
     }
   });
+
+  test("renders approval environment line with truncation tooltip, omits for local, and preserves across reconnect replay", async ({ browser }) => {
+    const sockets: WebSocket[] = [];
+    const server = await startMockWebUiServer({
+      onWsOpen: (ws) => {
+        sockets.push(ws);
+      },
+      onWsMessage: (ws, parsed) => {
+        const msg = parsed as { id?: number; method?: string };
+        if (!msg.method) return;
+        const reply = (result: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") {
+          reply({
+            protocol_version: "3.3",
+            server: { name: "mare", version: "1.3.0" },
+            capabilities: {
+              methods: ["session.list", "session.load", "session.list_items", "subagent.list", "ui.attach", "events.subscribe", "llm.list_models", "llm.get_model", "theme.get", "status.get"],
+              callbacks: { callbacks: true, ui: true, approvals: true },
+            },
+            session: { session_id: "env-mock", session_epoch: "ep1", name: "Remote Env Test", cwd: "/repo", loaded: true },
+          });
+        } else if (msg.method === "theme.get") {
+          reply({ appearance: "dark", preference: "auto", revision: 1, styles: {} });
+        } else if (msg.method === "session.list") {
+          reply({ data: [{ session_id: "env-mock", name: "Remote Env Test", cwd: "/repo", loaded: true }] });
+        } else if (msg.method === "ui.attach") {
+          reply({ session_id: "env-mock", session_epoch: "ep1", responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } });
+        } else if (msg.method === "events.subscribe") {
+          reply({ mode: "live", session_epoch: "ep1", seq: 1 });
+        } else if (msg.method === "session.load") {
+          reply({ session_id: "env-mock", session_epoch: "ep1", name: "Remote Env Test", cwd: "/repo", loaded: true });
+        } else if (msg.method === "session.list_items") {
+          reply({ data: [], next_cursor: null });
+        } else if (msg.method === "status.get") {
+          reply({ state: "idle", message: "", cwd: "/repo", seq: 1 });
+        } else if (msg.method === "subagent.list" || msg.method === "llm.list_models") {
+          reply({ data: [] });
+        } else if (msg.method === "llm.get_model") {
+          reply({ model: null, effort: null });
+        } else {
+          reply({ data: [] });
+        }
+      },
+    });
+
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    try {
+      await page.goto(`${server.baseUrl}/ui/?rpc=ws://127.0.0.1:${server.port}/rpc`, { waitUntil: "domcontentloaded" });
+      await waitForConnected(page, { requireLiveSync: true });
+      const card = page.locator('[data-component="approval-card"]');
+      const envRow = page.locator('[data-component="approval-environment"]');
+
+      // Local approval: no environment row and no "local" label.
+      sockets[0]!.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9701,
+          method: "approval.request",
+          params: { session_id: "env-mock", kind: "tool", tool: "bash", cwd: "/repo", command: "pwd" },
+        }),
+      );
+      await card.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
+      expect(await envRow.count()).toBe(0);
+      expect(await card.getAttribute("aria-describedby")).toBeNull();
+      expect((await card.innerText()).toLowerCase()).not.toContain("local");
+      await card.getByRole("button", { name: "Deny" }).click();
+      await card.waitFor({ state: "hidden", timeout: scaleTimeout(5_000) });
+
+      // Remote approval with a long environment name: emphasized, truncated with full tooltip, before cwd/command.
+      const longEnv = "dev-box-" + "very-long-cluster-segment-".repeat(6) + "end";
+      sockets[0]!.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9702,
+          method: "approval.request",
+          params: { session_id: "env-mock", kind: "tool", tool: "bash", environment: longEnv, cwd: "/home/me/proj", command: "cargo test" },
+        }),
+      );
+      await envRow.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
+      const metrics = await page.evaluate(() => {
+        const c = document.querySelector('[data-component="approval-card"]') as HTMLElement;
+        const e = document.querySelector('[data-component="approval-environment"]') as HTMLElement;
+        const s = e.querySelector("strong") as HTMLElement;
+        const cs = getComputedStyle(s);
+        const bodyDivs = Array.from(c.querySelectorAll(".approval-body > div"));
+        const cmdIdx = bodyDivs.findIndex((d) => d.textContent?.includes("Command"));
+        return {
+          describedBy: c.getAttribute("aria-describedby"),
+          envId: e.id,
+          envIdx: bodyDivs.indexOf(e),
+          cmdIdx,
+          title: s.getAttribute("title"),
+          textOverflow: cs.textOverflow,
+          fontWeight: Number(cs.fontWeight),
+          overflows: s.scrollWidth > s.clientWidth,
+        };
+      });
+      expect(metrics.describedBy).toBe(metrics.envId);
+      expect(metrics.envIdx).toBeGreaterThanOrEqual(0);
+      expect(metrics.envIdx).toBeLessThan(metrics.cmdIdx);
+      expect(metrics.title).toBe(longEnv);
+      expect(metrics.textOverflow).toBe("ellipsis");
+      expect(metrics.fontWeight).toBeGreaterThanOrEqual(600);
+      expect(metrics.overflows).toBe(true);
+
+      // Simulate transport drop and reconnect replay of the pending remote approval.
+      sockets[0]!.close();
+      await page.waitForFunction(
+        () => document.querySelector('[data-component="mare-app"]')?.getAttribute("data-connection-state") !== "connected",
+        null,
+        { timeout: scaleTimeout(5_000) },
+      );
+      await waitForConnected(page, { requireLiveSync: true });
+      const reconnected = sockets[sockets.length - 1]!;
+      reconnected.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9703,
+          method: "approval.request",
+          params: { session_id: "env-mock", kind: "tool", tool: "bash", environment: "dev-box", cwd: "/home/me/proj", command: "cargo test" },
+        }),
+      );
+      await envRow.waitFor({ state: "visible", timeout: scaleTimeout(5_000) });
+      expect((await envRow.textContent())?.trim()).toBe("Environment: dev-box");
+    } finally {
+      await context.close();
+      await server.close();
+    }
+  });
 });

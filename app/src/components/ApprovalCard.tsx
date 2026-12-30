@@ -137,6 +137,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   );
   let cardRef: HTMLDivElement | undefined;
   const headingId = createUniqueId();
+  const envNoticeId = createUniqueId();
   const blockNoticeId = createUniqueId();
   const ruleNoticeId = createUniqueId();
   let composing = false;
@@ -185,6 +186,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
   };
 
   const p = () => props.approval.params;
+  const environmentName = () => {
+    const env = p().environment;
+    return typeof env === "string" && env.trim().length > 0 ? env : null;
+  };
   // false: mare applies `allow_session` / `allow_amend` as `allow`, so neither is offered.
   // Absent (older mare) means they are honoured.
   const sessionAllowed = () => p().session_allowed !== false;
@@ -246,6 +251,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
       data-component="approval-card"
       role="region"
       aria-labelledby={headingId}
+      aria-describedby={environmentName() ? envNoticeId : undefined}
       aria-busy={answered()}
       tabIndex={-1}
       on:keydown={onKeyDown}
@@ -331,6 +337,21 @@ export function ApprovalCard(props: ApprovalCardProps) {
               <span>{t("approval.taskLabel")} <BidiLabel text={provenance().origin!.task!} /></span>
             </Show>
           </div>
+        </Show>
+
+        <Show when={environmentName()}>
+          {(env) => (
+            <div
+              id={envNoticeId}
+              class="flex min-w-0 items-baseline gap-1.5 text-[13px] text-muted-foreground"
+              data-component="approval-environment"
+            >
+              <span class="shrink-0">{t("approval.environmentLabel")}</span>{" "}
+              <strong class="min-w-0 truncate font-semibold text-foreground" title={stripBidiControls(env())}>
+                <BidiLabel text={env()} />
+              </strong>
+            </div>
+          )}
         </Show>
 
         <Show when={p().reason}>

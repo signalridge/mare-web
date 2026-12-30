@@ -81,6 +81,7 @@ export const ja: Messages = {
   "approval.subagentLabel": "サブエージェント:",
   "approval.parentSessionLabel": "親セッション:",
   "approval.taskLabel": "タスク:",
+  "approval.environmentLabel": "環境:",
   "approval.cwdLabel": "作業ディレクトリ:",
   "approval.commandSection": "コマンド",
   "approval.reviewDiffNotice": "承認前に差分全体を確認してください（末尾までスクロールするか「確認済みにする」を押してください）。",
