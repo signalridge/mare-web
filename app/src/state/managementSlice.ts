@@ -63,14 +63,18 @@ export function createManagementSlice(ctx: StoreContext) {
     sessionId: string,
     transGen = runtime.sessionTransitionGen,
   ): Promise<void> {
+    const myHistorySeq = runtime.promptHistorySeq;
     try {
       const res = await rpc.call<Record<string, unknown>>("options.get", {
         session_id: sessionId,
-        keys: ["reduce_motion"],
+        keys: ["reduce_motion", "prompt_history"],
       });
       if (transGen !== runtime.sessionTransitionGen || activeSession()?.session_id !== sessionId) return;
       if (typeof res?.reduce_motion === "boolean") {
         applyReduceMotion(res.reduce_motion);
+      }
+      if (myHistorySeq === runtime.promptHistorySeq) {
+        runtime.promptHistoryMode = res?.prompt_history === "memory" ? "memory" : "save";
       }
     } catch {
       // Non-fatal on older hosts

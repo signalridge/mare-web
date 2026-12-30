@@ -239,6 +239,8 @@ export interface StoreRuntime {
   queueSyncGen: number;
   agentTurnSeq: number;
   effortChangeSeq: number;
+  promptHistoryMode: "save" | "memory";
+  promptHistorySeq: number;
   pendingSwitchSessionId: string | null;
   panelsFetchGenHost: number;
   panelsFetchGenSession: number;

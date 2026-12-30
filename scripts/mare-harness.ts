@@ -72,6 +72,7 @@ export function runGit(cwd: string, args: string[], env: Record<string, string |
 export async function startMareWebHarness(opts?: {
   fauxScript?: unknown[];
   preset?: string;
+  set?: string[];
   extraPlugins?: Record<string, string>;
   extraPluginDirs?: Record<string, string>;
 }): Promise<MareTestHarness> {
@@ -199,6 +200,11 @@ export async function startMareWebHarness(opts?: {
   ];
   if (opts?.preset) {
     args.push("--set", `plugins.permissions.preset=${opts.preset}`);
+  }
+  if (opts?.set) {
+    for (const pair of opts.set) {
+      args.push("--set", pair);
+    }
   }
 
   let mareProc: ChildProcess | null = null;

@@ -871,6 +871,9 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
       actions.applyThemeSnapshot(candidate);
     } else if (ev.type === "option/changed" && data.name === "reduce_motion") {
       applyReduceMotion(Boolean(data.value));
+    } else if (ev.type === "option/changed" && data.name === "prompt_history") {
+      runtime.promptHistorySeq += 1;
+      runtime.promptHistoryMode = data.value === "memory" ? "memory" : "save";
     } else if (ev.type === "ui/presenter-changed") {
       void actions.refreshMarkdownPresenters();
     } else if (ev.type === "webserver/panels-changed") {
