@@ -1084,26 +1084,34 @@ export function SettingsView(props: {
     pendingCount: () => pendingCount(),
   });
 
-  const rows = createMemo(() => {
+  const rowMap = createMemo(() => {
     const descMap = described()?.options ?? {};
-    const keys = Object.keys(descMap).sort();
+    const map = new Map<
+      string,
+      { key: string; desc: OptionDescriptor; current: unknown; isSecret: boolean }
+    >();
+    for (const key of Object.keys(descMap)) {
+      const desc: OptionDescriptor = descMap[key] ?? {};
+      const current = desc.effective;
+      const isSecret = Boolean(
+        desc.redacted || desc.effective === "[REDACTED]" || current === "[REDACTED]",
+      );
+      map.set(key, { key, desc, current, isSecret });
+    }
+    return map;
+  });
+
+  const rowKeys = createMemo(() => {
     const q = filter().trim().toLowerCase();
-    return keys
-      .map((key) => {
-        const desc: OptionDescriptor = descMap[key] ?? {};
-        const current = desc.effective;
-        const isSecret = Boolean(
-          desc.redacted || desc.effective === "[REDACTED]" || current === "[REDACTED]",
-        );
-        return { key, desc, current, isSecret };
-      })
-      .filter((row) => {
-        if (!q) return true;
-        return (
+    return Array.from(rowMap().values())
+      .filter(
+        (row) =>
+          !q ||
           row.key.toLowerCase().includes(q) ||
-          (row.desc.description ?? "").toLowerCase().includes(q)
-        );
-      });
+          (row.desc.description ?? "").toLowerCase().includes(q),
+      )
+      .map((row) => row.key)
+      .sort();
   });
 
   const pendingCount = () => Object.keys(draftEdits()).length;
@@ -1261,34 +1269,42 @@ export function SettingsView(props: {
       </div>
 
       <Show
-        when={rows().length > 0}
+        when={rowKeys().length > 0}
         fallback={<div class="mgmt-empty">{loading() ? "Loading configuration…" : "No matching options."}</div>}
       >
         <div class="mgmt-card-list">
-          <For each={rows()}>
-            {(row) => {
-              const draft = () => draftEdits()[row.key];
+          <For each={rowKeys()}>
+            {(key) => {
+              const row = () =>
+                rowMap().get(key) ?? {
+                  key,
+                  desc: {} as OptionDescriptor,
+                  current: undefined,
+                  isSecret: false,
+                };
+              const draft = () => draftEdits()[key];
               const effectiveVal = () =>
-                row.key in draftEdits() ? draft()!.value : row.current;
-              const typeInfo = () => parseOptionTypeInfo(row.desc.type ?? undefined, row.current);
+                key in draftEdits() ? draft()!.value : row().current;
+              const typeInfo = () => parseOptionTypeInfo(row().desc.type ?? undefined, row().current);
               const activeKind = () => draft()?.variant ?? typeInfo().kind;
               const updateDraft = (next: DraftOptionState) => {
-                if (row.isSecret) return;
+                if (row().isSecret) return;
+                const current = row().current;
                 setDraftEdits((prev) => {
                   const unchanged =
                     !next.error &&
-                    (next.value === row.current ||
+                    (next.value === current ||
                       (typeof next.value === "object" &&
-                        typeof row.current === "object" &&
+                        typeof current === "object" &&
                         next.value !== null &&
-                        row.current !== null &&
-                        JSON.stringify(next.value) === JSON.stringify(row.current)));
+                        current !== null &&
+                        JSON.stringify(next.value) === JSON.stringify(current)));
                   if (unchanged) {
                     const out = { ...prev };
-                    delete out[row.key];
+                    delete out[key];
                     return out;
                   }
-                  return { ...prev, [row.key]: next };
+                  return { ...prev, [key]: next };
                 });
               };
               const switchVariant = (nextKind: NormalizedOptionKind) => {
@@ -1309,7 +1325,7 @@ export function SettingsView(props: {
                       value: "",
                       rawText: "",
                       variant: nextKind,
-                      error: `${row.key} requires a valid integer.`,
+                      error: `${key} requires a valid integer.`,
                     });
                   }
                 } else if (nextKind === "number") {
@@ -1320,7 +1336,7 @@ export function SettingsView(props: {
                       value: "",
                       rawText: "",
                       variant: nextKind,
-                      error: `${row.key} requires a valid number.`,
+                      error: `${key} requires a valid number.`,
                     });
                   }
                 } else {
@@ -1335,7 +1351,7 @@ export function SettingsView(props: {
                       value: "",
                       rawText: "",
                       variant: nextKind,
-                      error: `${row.key} requires valid JSON.`,
+                      error: `${key} requires valid JSON.`,
                     });
                   }
                 }
@@ -1346,16 +1362,16 @@ export function SettingsView(props: {
                 return formatOptionValue(effectiveVal());
               };
               return (
-                <div class="mgmt-option-row" data-option-key={row.key}>
+                <div class="mgmt-option-row" data-option-key={key}>
                   <div class="mgmt-option-info">
                     <div class="flex flex-wrap items-center gap-2">
                       <SlidersHorizontal size={12} class="text-dim-foreground shrink-0" />
-                      <span class="font-mono text-[13px] font-medium text-foreground">{row.key}</span>
-                      <Show when={row.desc.source?.layer}>
+                      <span class="font-mono text-[13px] font-medium text-foreground">{key}</span>
+                      <Show when={row().desc.source?.layer}>
                         {(layer) => <span class="mgmt-pill">{layer()}</span>}
                       </Show>
                     </div>
-                    <Show when={row.desc.description}>
+                    <Show when={row().desc.description}>
                       {(desc) => <div class="text-[12px] text-muted-foreground mt-0.5">{desc()}</div>}
                     </Show>
                     <Show when={draft()?.error}>
@@ -1369,7 +1385,7 @@ export function SettingsView(props: {
 
                   <div class="mgmt-option-control">
                     <Show
-                      when={!row.isSecret}
+                      when={!row().isSecret}
                       fallback={
                         <span class="mgmt-redacted-badge" data-component="redacted-option">
                           <Lock size={12} />
@@ -1387,7 +1403,7 @@ export function SettingsView(props: {
                           <Show when={typeInfo().variants.length > 1}>
                             <select
                               class="input input-sm"
-                              aria-label={`Type for ${row.key}`}
+                              aria-label={`Type for ${key}`}
                               value={activeKind()}
                               onChange={(e) =>
                                 switchVariant(e.currentTarget.value as NormalizedOptionKind)
@@ -1404,7 +1420,7 @@ export function SettingsView(props: {
                                 <input
                                   type="text"
                                   class="input input-sm mgmt-option-input"
-                                  aria-label={`Option ${row.key}`}
+                                  aria-label={`Option ${key}`}
                                   placeholder={typeInfo().nullable && effectiveVal() === null ? "null" : undefined}
                                   value={inputValue()}
                                   onInput={(e) => {
@@ -1421,7 +1437,7 @@ export function SettingsView(props: {
                                             value: raw,
                                             rawText: raw,
                                             variant: kind,
-                                            error: `${row.key} requires a valid ${kind}.`,
+                                            error: `${key} requires a valid ${kind}.`,
                                           });
                                         }
                                         return;
@@ -1440,8 +1456,8 @@ export function SettingsView(props: {
                                               variant: kind,
                                               error:
                                                 kind === "integer"
-                                                  ? `${row.key} must be an integer.`
-                                                  : `${row.key} must be a valid number.`,
+                                                  ? `${key} must be an integer.`
+                                                  : `${key} must be a valid number.`,
                                             },
                                       );
                                       return;
@@ -1455,7 +1471,7 @@ export function SettingsView(props: {
                                             value: raw,
                                             rawText: raw,
                                             variant: kind,
-                                            error: `${row.key} requires valid JSON.`,
+                                            error: `${key} requires valid JSON.`,
                                           });
                                         }
                                         return;
@@ -1467,7 +1483,7 @@ export function SettingsView(props: {
                                             value: raw,
                                             rawText: raw,
                                             variant: kind,
-                                            error: `${row.key} must be a JSON object or array.`,
+                                            error: `${key} must be a JSON object or array.`,
                                           });
                                         } else {
                                           updateDraft({ value: parsed, rawText: raw, variant: kind });
@@ -1477,7 +1493,7 @@ export function SettingsView(props: {
                                           value: raw,
                                           rawText: raw,
                                           variant: kind,
-                                          error: `${row.key} must be valid JSON.`,
+                                          error: `${key} must be valid JSON.`,
                                         });
                                       }
                                       return;
@@ -1489,7 +1505,7 @@ export function SettingsView(props: {
                                   <Button
                                     size="sm"
                                     variant="ghost"
-                                    aria-label={`Reset ${row.key} to null`}
+                                    aria-label={`Reset ${key} to null`}
                                     onClick={() => updateDraft({ value: null, rawText: "" })}
                                   >
                                     Unset
@@ -1503,7 +1519,7 @@ export function SettingsView(props: {
                                 <Button
                                   size="sm"
                                   variant={effectiveVal() ? "primary" : "ghost"}
-                                  aria-label={`Toggle ${row.key}`}
+                                  aria-label={`Toggle ${key}`}
                                   aria-pressed={Boolean(effectiveVal())}
                                   onClick={() =>
                                     updateDraft({
@@ -1518,7 +1534,7 @@ export function SettingsView(props: {
                                   <Button
                                     size="sm"
                                     variant="ghost"
-                                    aria-label={`Reset ${row.key} to null`}
+                                    aria-label={`Reset ${key} to null`}
                                     onClick={() => updateDraft({ value: null })}
                                   >
                                     Unset

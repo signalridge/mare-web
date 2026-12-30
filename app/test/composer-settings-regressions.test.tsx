@@ -1001,4 +1001,79 @@ describe("Composer, Editor, Settings & UI takeover regressions", () => {
 
     store.stop();
   });
+
+  test("SettingsView preserves option input DOM nodes and focus across metadata refreshes", async () => {
+    let ws!: ControlledMockWs;
+    let fetches = 0;
+    const store = createMareStore({
+      url: "ws://localhost/rpc",
+      socketFactory: () =>
+        (ws = new ControlledMockWs((msg, reply) => {
+          if (msg.method === "initialize") {
+            reply({
+              protocol_version: "3.2",
+              server: { name: "mare", version: "1.4.0" },
+              capabilities: {
+                methods: ["session.list", "events.subscribe", "config.describe", "options.get", "options.set"],
+                callbacks: { callbacks: true, ui: true, approvals: true, elicitation: true },
+              },
+              session: { session_id: "s-keep", session_epoch: "ep-k", name: "Keep", cwd: "/repo", loaded: true },
+            });
+          } else if (msg.method === "events.subscribe") {
+            reply({ mode: "live", session_epoch: "ep-k", seq: 1 });
+          } else if (msg.method === "options.get" || msg.method === "config.describe") {
+            fetches += 1;
+            reply({
+              options: {
+                agents: {
+                  effective: { max_active: 4 },
+                  type: "json",
+                  source: { layer: "default" },
+                  description: `Refresh ${fetches}`,
+                },
+              },
+              agents: {
+                effective: { max_active: 4 },
+                type: "json",
+                source: { layer: "default" },
+                description: `Refresh ${fetches}`,
+              },
+            });
+          } else {
+            reply({ data: [] });
+          }
+        })),
+    });
+
+    const root = mount(() => <SettingsView store={store} onBack={() => {}} />);
+    store.start();
+    await Bun.sleep(0);
+    ws.open();
+    await Bun.sleep(40);
+
+    const inputBefore = root.querySelector('input[aria-label="Option agents"]') as HTMLInputElement;
+    expect(inputBefore).not.toBeNull();
+    inputBefore.focus();
+    inputBefore.value = "42";
+    inputBefore.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(document.activeElement).toBe(inputBefore);
+
+    const fetchesBefore = fetches;
+    const textBefore = root.textContent;
+    // Trigger a non-clearing reload (same as reconnect or Refresh while unsaved dialog is open).
+    const refreshBtn = root.querySelector('button[aria-label="Refresh Settings"]') as HTMLButtonElement;
+    expect(refreshBtn).not.toBeNull();
+    refreshBtn.click();
+    await Bun.sleep(40);
+    expect(fetches).toBeGreaterThan(fetchesBefore);
+    expect(root.textContent).not.toBe(textBefore);
+
+    const inputAfter = root.querySelector('input[aria-label="Option agents"]') as HTMLInputElement;
+    expect(inputAfter).toBe(inputBefore);
+    expect(inputBefore.isConnected).toBe(true);
+    expect(inputAfter.value).toBe("42");
+    expect(document.activeElement).toBe(inputBefore);
+
+    store.stop();
+  });
 });
