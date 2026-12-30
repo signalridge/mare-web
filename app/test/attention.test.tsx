@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { render } from "solid-js/web";
 import { App } from "../src/App";
 import { SettingsView } from "../src/components/ManagementViews";
-import { attentionStrings } from "../src/lib/strings/attention";
+import { en } from "../src/i18n/en";
 import type { WebSocketLike } from "../src/rpc/client";
 import {
   enableBrowserNotifications,
@@ -588,7 +588,7 @@ describe("opt-in browser notifications", () => {
     });
 
     const toggle = root.querySelector(
-      `button[aria-label="${attentionStrings.notifyToggleLabel}"]`,
+      `button[aria-label="${en["attention.notifyToggleLabel"]}"]`,
     ) as HTMLButtonElement;
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     toggle.click();
@@ -598,14 +598,14 @@ describe("opt-in browser notifications", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(
       root.querySelector('[data-component="notify-unavailable-reason"]')?.textContent,
-    ).toBe(attentionStrings.notifyPermissionDenied);
+    ).toBe(en["attention.notifyPermissionDenied"]);
 
     // 2. Missing Notification API
     removeFakeNotification();
     const missing = await enableBrowserNotifications();
     expect(missing).toEqual({
       enabled: false,
-      reason: attentionStrings.notifyUnsupported,
+      reason: en["attention.notifyUnsupported"],
     });
     expect(readNotifyPreference()).toBe(false);
 
@@ -615,7 +615,7 @@ describe("opt-in browser notifications", () => {
     const insecure = await enableBrowserNotifications();
     expect(insecure).toEqual({
       enabled: false,
-      reason: attentionStrings.notifyInsecureContext,
+      reason: en["attention.notifyInsecureContext"],
     });
     expect(readNotifyPreference()).toBe(false);
   });

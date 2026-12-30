@@ -1,4 +1,4 @@
-import { attentionStrings } from "../lib/strings/attention";
+import { t } from "../i18n";
 import type { AgentEventEnvelope, StatusSnapshot } from "../rpc/types";
 
 /**
@@ -42,7 +42,7 @@ export function onStatus(
   if (status.state === "blocked") {
     const message =
       (typeof status.message === "string" && status.message.trim()) ||
-      attentionStrings.waitingForInput;
+      t("attention.waitingForInput");
     // The first status after page load only sets the title: restored background tabs stay quiet.
     const notify = s.seenStatus && !s.notifiedStretch;
     const same =
@@ -104,9 +104,9 @@ export function onTurn(
 
 /** Tab title for an attention signal, e.g. `waiting: approve shell · Fix tests · mare`. */
 export function titleFor(a: Attention, sessionTitle: string): string {
-  const base = `${sessionTitle} · ${attentionStrings.appName}`;
+  const base = `${sessionTitle} · ${t("attention.appName")}`;
   if (a?.kind === "needs_you") return `${a.message} · ${base}`;
-  if (a?.kind === "done") return `${attentionStrings.done} · ${base}`;
+  if (a?.kind === "done") return `${t("attention.done")} · ${base}`;
   return base;
 }
 
@@ -138,13 +138,13 @@ export function writeNotifyPreference(enabled: boolean): void {
 
 export function notifyUnavailableReason(): string | null {
   if (typeof window !== "undefined" && window.isSecureContext === false) {
-    return attentionStrings.notifyInsecureContext;
+    return t("attention.notifyInsecureContext");
   }
   if (typeof Notification === "undefined") {
-    return attentionStrings.notifyUnsupported;
+    return t("attention.notifyUnsupported");
   }
   if (Notification.permission === "denied") {
-    return attentionStrings.notifyPermissionDenied;
+    return t("attention.notifyPermissionDenied");
   }
   return null;
 }
@@ -153,18 +153,18 @@ export function notifyUnavailableReason(): string | null {
 export async function enableBrowserNotifications(): Promise<NotifyToggleResult> {
   if (typeof window !== "undefined" && window.isSecureContext === false) {
     writeNotifyPreference(false);
-    return { enabled: false, reason: attentionStrings.notifyInsecureContext };
+    return { enabled: false, reason: t("attention.notifyInsecureContext") };
   }
   if (
     typeof Notification === "undefined" ||
     typeof Notification.requestPermission !== "function"
   ) {
     writeNotifyPreference(false);
-    return { enabled: false, reason: attentionStrings.notifyUnsupported };
+    return { enabled: false, reason: t("attention.notifyUnsupported") };
   }
   if (Notification.permission === "denied") {
     writeNotifyPreference(false);
-    return { enabled: false, reason: attentionStrings.notifyPermissionDenied };
+    return { enabled: false, reason: t("attention.notifyPermissionDenied") };
   }
   try {
     const permission =
@@ -173,13 +173,13 @@ export async function enableBrowserNotifications(): Promise<NotifyToggleResult> 
         : await Notification.requestPermission();
     if (permission !== "granted") {
       writeNotifyPreference(false);
-      return { enabled: false, reason: attentionStrings.notifyPermissionDenied };
+      return { enabled: false, reason: t("attention.notifyPermissionDenied") };
     }
     writeNotifyPreference(true);
     return { enabled: true, reason: null };
   } catch {
     writeNotifyPreference(false);
-    return { enabled: false, reason: attentionStrings.notifyUnsupported };
+    return { enabled: false, reason: t("attention.notifyUnsupported") };
   }
 }
 
@@ -223,8 +223,8 @@ export function createAttentionNotifier(
       const tag = notificationTag(sessionId, attention.kind);
       const title =
         attention.kind === "needs_you"
-          ? `${sessionTitle} · ${attentionStrings.appName}`
-          : `${attentionStrings.done} · ${attentionStrings.appName}`;
+          ? `${sessionTitle} · ${t("attention.appName")}`
+          : `${t("attention.done")} · ${t("attention.appName")}`;
       // Only reuse text that the tab title already exposes.
       const body = attention.kind === "needs_you" ? attention.message : sessionTitle;
       try {

@@ -1,5 +1,5 @@
 import { Show } from "solid-js";
-import { historyStrings } from "../lib/strings/history";
+import { t } from "../i18n";
 import { hasOlder, type HistoryWindow } from "../state/historyWindow";
 import { Button } from "./ui/button";
 
@@ -21,7 +21,7 @@ export function LoadedHistoryNotice(props: {
           when={props.history?.error}
           fallback={
             <>
-              <span>{historyStrings.coversLoadedHistory}</span>
+              <span>{t("history.coversLoadedHistory")}</span>
               <Show when={props.onLoadAll}>
                 <Button
                   size="sm"
@@ -30,17 +30,17 @@ export function LoadedHistoryNotice(props: {
                   onClick={() => props.onLoadAll?.()}
                 >
                   {props.loadingAll || props.history?.loading
-                    ? historyStrings.loadingAll
-                    : historyStrings.loadAll}
+                    ? t("history.loadingAll")
+                    : t("history.loadAll")}
                 </Button>
               </Show>
             </>
           }
         >
-          <span>{historyStrings.loadEarlierFailed}</span>
+          <span>{t("history.loadEarlierFailed")}</span>
           <Show when={props.onLoadAll}>
             <Button size="sm" variant="ghost" onClick={() => props.onLoadAll?.()}>
-              {historyStrings.retry}
+              {t("history.retry")}
             </Button>
           </Show>
         </Show>

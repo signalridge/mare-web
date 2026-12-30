@@ -1,4 +1,5 @@
 import { applyThemeToDocument, type ThemeSnapshot } from "@mare-web/node-renderer";
+import { recordHostLocale } from "../i18n";
 import { RpcCallError } from "../rpc/client";
 import type {
   CommandInfo,
@@ -93,6 +94,21 @@ export function createManagementSlice(ctx: StoreContext) {
       applyThemeSnapshot(snap);
     } catch {
       // Non-fatal
+    }
+  }
+
+  function applyLocaleSnapshot(raw: string | null | undefined): void {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    recordHostLocale(raw);
+  }
+
+  async function refreshLocale(): Promise<void> {
+    if (actions.methodExplicitlyMissing("locale.get")) return;
+    try {
+      const res = await rpc.call<{ locale?: string }>("locale.get", {});
+      applyLocaleSnapshot(res?.locale);
+    } catch {
+      // Older hosts without locale.get fall back to navigator languages
     }
   }
 
@@ -746,6 +762,8 @@ export function createManagementSlice(ctx: StoreContext) {
     refreshMotionPreference,
     applyThemeSnapshot,
     refreshTheme,
+    applyLocaleSnapshot,
+    refreshLocale,
     refreshMarkdownPresenters,
     refreshModels,
     refreshCommands,

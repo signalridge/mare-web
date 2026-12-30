@@ -1,4 +1,5 @@
 import type { ThemeSnapshot } from "@mare-web/node-renderer";
+import { t } from "../i18n";
 import { RpcCallError } from "../rpc/client";
 import type {
   ContentBlock,
@@ -77,32 +78,32 @@ export function overlayMatchesTarget(
 export function formatSessionInUseReason(reason?: string | null): string {
   const cleaned = nonEmptyStr(reason);
   if (!cleaned) {
-    return "Session is in use by another tab, client, or active task.";
+    return t("toast.sessionInUseDefault");
   }
   switch (cleaned) {
     case "in_use":
-      return "Session is in use by another tab, client, or active task.";
+      return t("toast.sessionInUseDefault");
     case "other_attachments":
     case "attached":
-      return "Session is in use in another tab or client.";
+      return t("toast.sessionInUseOtherTab");
     case "busy":
-      return "Session is in use by an active turn.";
+      return t("toast.sessionInUseBusy");
     case "running_subagents":
     case "subagents":
-      return "Session is in use by running subagents.";
+      return t("toast.sessionInUseSubagents");
     case "background_jobs":
     case "jobs":
-      return "Session is in use by running background jobs.";
+      return t("toast.sessionInUseJobs");
     case "pending_interactive":
     case "pending_approvals":
-      return "Session is in use by a pending approval or prompt.";
+      return t("toast.sessionInUsePending");
     default:
       if (/^session is in use/i.test(cleaned)) {
         return cleaned;
       }
       return cleaned.includes(" ")
-        ? `Session is in use: ${cleaned}`
-        : `Session is in use (${cleaned}).`;
+        ? t("toast.sessionInUseDetail", { reason: cleaned })
+        : t("toast.sessionInUseCode", { reason: cleaned });
   }
 }
 
@@ -112,14 +113,22 @@ export function formatSessionMutationError(action: "delete" | "archive" | "unarc
   // A partial failure means the parent was mutated and only some children
   // failed; the per-child reasons may mention locks, so keep the server text.
   if (rpcCode !== "session.partial_failure" && (/session is (?:already open|locked by another process)/i.test(raw) || rpcCode === "in_use")) {
-    return `Cannot ${action} this thread while it is open in another tab or client.`;
+    return action === "delete"
+      ? t("toast.cannotDeleteOtherTab")
+      : action === "archive"
+        ? t("toast.cannotArchiveOtherTab")
+        : t("toast.cannotUnarchiveOtherTab");
   }
   const sanitized = raw
     .replace(/\s*\((?:\/|[A-Za-z]:[\\/])[^)]*\)/g, "")
     .replace(/:\s*(?:\/|[A-Za-z]:[\\/])\S+/g, "")
     .trim();
   if (!sanitized && rpcCode === "busy") {
-    return `Cannot ${action} this thread while it is busy.`;
+    return action === "delete"
+      ? t("toast.cannotDeleteBusy")
+      : action === "archive"
+        ? t("toast.cannotArchiveBusy")
+        : t("toast.cannotUnarchiveBusy");
   }
   return sanitized;
 }

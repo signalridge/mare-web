@@ -1,5 +1,6 @@
 import { BidiLabel, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, createUniqueId, Show } from "solid-js";
+import { t } from "../i18n";
 import type { ApprovalDecision, ApprovalRequestParams, SessionSummary } from "../rpc/types";
 import type { PendingApproval } from "../state/store";
 import { DiffView } from "./DiffView";
@@ -63,7 +64,7 @@ function describeProposedAmendment(
   if (typeof amendment === "string") {
     return {
       ruleText: amendment,
-      lifetimeLabel: "Persistent rule (saved across sessions)",
+      lifetimeLabel: t("approval.lifetimePersistent"),
       scopeLabel: params.scope ?? null,
       broaderNote: null,
     };
@@ -71,7 +72,7 @@ function describeProposedAmendment(
   if (typeof amendment !== "object" || Array.isArray(amendment)) {
     return {
       ruleText: JSON.stringify(amendment),
-      lifetimeLabel: "Persistent rule (saved across sessions)",
+      lifetimeLabel: t("approval.lifetimePersistent"),
       scopeLabel: params.scope ?? null,
       broaderNote: null,
     };
@@ -92,29 +93,29 @@ function describeProposedAmendment(
   const ruleText =
     description ??
     (argv && argv.length > 0
-      ? `command prefix: ${argv.join(" ")}`
+      ? t("approval.ruleCommandPrefix", { prefix: argv.join(" ") })
       : toolName
-        ? `tool: ${toolName}`
+        ? t("approval.ruleTool", { tool: toolName })
         : JSON.stringify(amendment));
 
   const lifetimeLabel =
     expires === "session"
-      ? "This session only"
+      ? t("approval.lifetimeSession")
       : expires && expires !== "never"
-        ? `Expires: ${expires}`
-        : "Persistent rule (saved across sessions)";
+        ? t("approval.lifetimeExpires", { expires })
+        : t("approval.lifetimePersistent");
 
   const scopeParts = [
-    ruleScope ? `scope: ${ruleScope}` : null,
-    ruleCwd && ruleCwd !== params.cwd ? `cwd: ${ruleCwd}` : null,
+    ruleScope ? t("approval.scopeEntry", { scope: ruleScope }) : null,
+    ruleCwd && ruleCwd !== params.cwd ? t("approval.cwdEntry", { cwd: ruleCwd }) : null,
   ].filter(Boolean);
   const scopeLabel = scopeParts.length > 0 ? scopeParts.join(" · ") : null;
 
   let broaderNote: string | null = null;
   if (argv && argv.length > 0 && params.command && argv.join(" ").trim() !== params.command.trim()) {
-    broaderNote = `Covers all future commands starting with \`${argv.join(" ")}\` (broader than this single command).`;
+    broaderNote = t("approval.broaderCommandNote", { prefix: argv.join(" ") });
   } else if (!argv && toolName && expires !== "session") {
-    broaderNote = `Applies persistently to all \`${toolName}\` invocations matching this policy.`;
+    broaderNote = t("approval.broaderToolNote", { tool: toolName });
   }
 
   return { ruleText, lifetimeLabel, scopeLabel, broaderNote };
@@ -257,15 +258,19 @@ export function ApprovalCard(props: ApprovalCardProps) {
       <div class="approval-strip">
         <span id={headingId}>
           <span class="status-dot dot-running" aria-hidden="true" style={{ "margin-right": "8px" }} />
-          Approval required ·{" "}
+          {t("approval.heading")}{" "}
           <BidiLabel
-            text={p().kind === "network" ? `Network (${p().host ?? "unknown"})` : p().tool ?? "tool"}
+            text={
+              p().kind === "network"
+                ? t("approval.network", { host: p().host ?? t("approval.unknownHost") })
+                : p().tool ?? t("approval.defaultTool")
+            }
           />
         </span>
         <span class="inline-flex items-center gap-2" style={{ color: "var(--text-muted)", "font-weight": 400 }}>
           <span>
             <BidiLabel text={p().side_effect ?? ""} />
-            {p().unconfined ? " · unconfined" : ""}
+            {p().unconfined ? ` ${t("approval.unconfined")}` : ""}
           </span>
           <Show when={(props.queueCount ?? 1) > 1}>
             <span class="rich-chip" data-component="approval-queue">
@@ -284,10 +289,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
             <Show when={provenance().sessionLabel}>
               <span class="inline-flex flex-wrap items-center gap-1.5">
                 <span>
-                  session: <code><BidiLabel text={provenance().sessionLabel!} /></code>
+                  {t("approval.sessionLabel")} <code><BidiLabel text={provenance().sessionLabel!} /></code>
                 </span>
                 <Show when={provenance().isOtherSession}>
-                  <span class="rich-chip">Background session</span>
+                  <span class="rich-chip">{t("approval.backgroundSession")}</span>
                   <Show when={provenance().sid && props.onSwitchSession}>
                     <button
                       type="button"
@@ -295,7 +300,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       data-action="switch-approval-session"
                       onClick={() => props.onSwitchSession?.(provenance().sid!)}
                     >
-                      Switch to session
+                      {t("approval.switchToSession")}
                     </button>
                   </Show>
                 </Show>
@@ -303,7 +308,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             </Show>
             <Show when={provenance().subagentTitle}>
               <span>
-                subagent: <strong><BidiLabel text={provenance().subagentTitle!} /></strong>
+                {t("approval.subagentLabel")} <strong><BidiLabel text={provenance().subagentTitle!} /></strong>
                 <Show when={provenance().subagentId}>
                   <span> (<BidiLabel text={provenance().subagentId!} />)</span>
                 </Show>
@@ -314,11 +319,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
             </Show>
             <Show when={provenance().origin?.parent_session_id}>
               <span>
-                parent session: <code><BidiLabel text={provenance().origin!.parent_session_id!} /></code>
+                {t("approval.parentSessionLabel")} <code><BidiLabel text={provenance().origin!.parent_session_id!} /></code>
               </span>
             </Show>
             <Show when={provenance().origin?.task}>
-              <span>task: <BidiLabel text={provenance().origin!.task!} /></span>
+              <span>{t("approval.taskLabel")} <BidiLabel text={provenance().origin!.task!} /></span>
             </Show>
           </div>
         </Show>
@@ -329,13 +334,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
         <Show when={p().cwd && !p().reason?.includes(p().cwd)}>
           <div style={{ "font-size": "13px", color: "var(--text-muted)" }}>
-            cwd: <code><BidiLabel text={p().cwd} /></code>
+            {t("approval.cwdLabel")} <code><BidiLabel text={p().cwd} /></code>
           </div>
         </Show>
 
         <Show when={p().command}>
           <div>
-            <div class="tool-section-label">Command</div>
+            <div class="tool-section-label">{t("approval.commandSection")}</div>
             <pre class="tool-pre"><BidiLabel text={p().command!} /></pre>
           </div>
         </Show>
@@ -349,17 +354,17 @@ export function ApprovalCard(props: ApprovalCardProps) {
           />
           <Show when={approvalBlocked()}>
             <div id={blockNoticeId} style={{ "font-size": "13px", color: "var(--warning)" }}>
-              Review the full diff (scroll to end or click “Mark reviewed”) before approving.
+              {t("approval.reviewDiffNotice")}
             </div>
           </Show>
           <span class="sr-only" role="status" aria-live="polite">
-            {diffReviewed() ? "Diff reviewed, approval controls enabled" : ""}
+            {diffReviewed() ? t("approval.diffReviewedAnnouncement") : ""}
           </span>
         </Show>
 
         <Show when={!p().command && !p().diff && p().arguments}>
           <div>
-            <div class="tool-section-label">Arguments</div>
+            <div class="tool-section-label">{t("approval.argumentsSection")}</div>
             <pre class="tool-pre"><BidiLabel text={JSON.stringify(p().arguments, null, 2)} /></pre>
           </div>
         </Show>
@@ -367,7 +372,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <Show when={p().requested_permissions}>
           <div>
             <div class="tool-section-label">
-              Requested permissions {p().scope ? `(${stripBidiControls(p().scope!)})` : ""}
+              {t("approval.requestedPermissions")} {p().scope ? `(${stripBidiControls(p().scope!)})` : ""}
             </div>
             <pre class="tool-pre"><BidiLabel text={JSON.stringify(p().requested_permissions, null, 2)} /></pre>
           </div>
@@ -381,18 +386,18 @@ export function ApprovalCard(props: ApprovalCardProps) {
           >
             <div>
               <span>
-                <strong>Allow session:</strong>{" "}
+                <strong>{t("approval.allowSessionLabel")}</strong>{" "}
                 {typeof (p().arguments as Record<string, unknown> | undefined)?.path === "string"
-                  ? "Allow matching requests for this target in this session (until session or permissions change)"
-                  : "Allow matching requests in this session only (until session or permissions change)"}
+                  ? t("approval.allowSessionTarget")
+                  : t("approval.allowSessionAny")}
               </span>
             </div>
             <Show when={amendmentRule()}>
               {(rule) => (
                 <>
                   <div>
-                    <strong>Always allow:</strong> <BidiLabel text={rule().ruleText} /> ·{" "}
-                    <span>lifetime: <BidiLabel text={rule().lifetimeLabel} /></span>
+                    <strong>{t("approval.alwaysAllowLabel")}</strong> <BidiLabel text={rule().ruleText} /> ·{" "}
+                    <span>{t("approval.lifetimeLabel")} <BidiLabel text={rule().lifetimeLabel} /></span>
                     <Show when={rule().scopeLabel}>
                       <span> · <BidiLabel text={rule().scopeLabel!} /></span>
                     </Show>
@@ -411,8 +416,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <input
           type="text"
           class="sidebar-search"
-          aria-label="Optional reason for denial"
-          placeholder="Optional reason if denying (shown to model)…"
+          aria-label={t("approval.reasonAria")}
+          placeholder={t("approval.reasonPlaceholder")}
           disabled={answered()}
           value={reason()}
           onInput={(e) => setReason(e.currentTarget.value)}
@@ -444,7 +449,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           disabled={answered()}
           onClick={() => submit("abort")}
         >
-          Abort turn
+          {t("approval.abortTurn")}
         </button>
         <button
           type="button"
@@ -452,7 +457,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           disabled={answered()}
           onClick={() => submit("deny")}
         >
-          Deny
+          {t("approval.deny")}
         </button>
         <Show when={sessionAllowed()}>
           <button
@@ -462,7 +467,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             aria-describedby={allowBtnDescribedBy()}
             onClick={() => submit("allow_session")}
           >
-            Allow session
+            {t("approval.allowSession")}
           </button>
         </Show>
         <Show when={sessionAllowed() && p().proposed_amendment}>
@@ -473,7 +478,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             aria-describedby={amendBtnDescribedBy()}
             onClick={() => submit("allow_amend", p().proposed_amendment)}
           >
-            Always allow
+            {t("approval.alwaysAllow")}
           </button>
         </Show>
         <button
@@ -483,7 +488,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           aria-describedby={allowBtnDescribedBy()}
           onClick={() => submit("allow")}
         >
-          Allow once
+          {t("approval.allowOnce")}
         </button>
       </div>
     </div>

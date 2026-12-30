@@ -56,16 +56,23 @@ import type {
   WebAssetInfo,
   WebCatalogChangedEvent,
 } from "../rpc/types";
+import type { TranslationKey, TranslationParams } from "../i18n";
 import type { Attention, AttentionState } from "./attention";
 import type { SessionComposerDraft } from "./composerDrafts";
 import type { HistoryWindow } from "./historyWindow";
 import type { TimelineEntry } from "./timeline";
+
+export interface ToastI18nPayload {
+  key: TranslationKey;
+  params?: TranslationParams;
+}
 
 export interface ToastNotice {
   id: number;
   notifyId?: string;
   level: "info" | "success" | "warning" | "error";
   text: string;
+  i18n?: ToastI18nPayload;
   count?: number;
 }
 
@@ -205,6 +212,7 @@ export interface StoreRuntime {
   toastOverflowQueue: Array<{
     level: ToastNotice["level"];
     text: string;
+    i18n?: ToastI18nPayload;
     notifyId?: string;
     count?: number;
   }>;
@@ -437,7 +445,17 @@ export interface StoreActions {
   hasMethod: (method: string) => boolean;
   methodExplicitlyMissing: (method: string) => boolean;
   notifyAttention: (attention: Attention) => void;
-  pushToast: (text: string, level?: ToastNotice["level"], opts?: { notifyId?: string | null }) => void;
+  pushToast: (
+    text: string,
+    level?: ToastNotice["level"],
+    opts?: { notifyId?: string | null; i18n?: ToastI18nPayload },
+  ) => void;
+  pushLocalizedToast: (
+    key: TranslationKey,
+    level?: ToastNotice["level"],
+    params?: TranslationParams,
+    opts?: { notifyId?: string | null },
+  ) => void;
   dismissToast: (id: number) => void;
   pauseToast: (id: number) => void;
   resumeToast: (id: number) => void;
@@ -519,6 +537,8 @@ export interface StoreActions {
   refreshMotionPreference: (sessionId: string, transGen?: number) => Promise<void>;
   applyThemeSnapshot: (snap: ThemeSnapshot | null | undefined) => void;
   refreshTheme: () => Promise<void>;
+  applyLocaleSnapshot: (raw: string | null | undefined) => void;
+  refreshLocale: () => Promise<void>;
   refreshMarkdownPresenters: () => Promise<void>;
 }
 

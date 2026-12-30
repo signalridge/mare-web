@@ -1,6 +1,7 @@
 import { Activity, ChevronDown, Gauge, Shield, X } from "lucide-solid";
 import { BidiLabel, isEmptyNode, NodeView, stripBidiControls, type WireNode } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, Show, type JSX } from "solid-js";
+import { t } from "../i18n";
 import { formatCompactNum, formatWindowDuration } from "../lib/utils";
 import type {
   ModelInfo,
@@ -213,10 +214,10 @@ export function StatusBar(props: StatusBarProps) {
   });
 
   const costLabel = createMemo(() => {
-    const t = props.usage?.totals;
-    if (!t) return null;
-    if ((t.cost ?? 0) > 0) return `$${t.cost!.toFixed(4)}`;
-    if ((t.subscription_requests ?? 0) > 0) return "subscription";
+    const tSnap = props.usage?.totals;
+    if (!tSnap) return null;
+    if ((tSnap.cost ?? 0) > 0) return `$${tSnap.cost!.toFixed(4)}`;
+    if ((tSnap.subscription_requests ?? 0) > 0) return t("status.subscription");
     return null;
   });
 
@@ -264,7 +265,7 @@ export function StatusBar(props: StatusBarProps) {
 
   const modelLabel = () => {
     const m = props.model as (ModelInfo & { id?: string; label?: string }) | null;
-    return m?.ref ?? m?.label ?? m?.id ?? "No model";
+    return m?.ref ?? m?.label ?? m?.id ?? t("status.noModel");
   };
 
   const hostStateText = () =>
@@ -273,8 +274,10 @@ export function StatusBar(props: StatusBarProps) {
         ? `${props.workingLabel} · ${props.workingDetail}`
         : props.workingLabel
       : props.busy
-        ? "working"
-        : props.hostStatus?.state ?? "idle";
+        ? t("status.working")
+        : props.hostStatus?.state === "idle" || !props.hostStatus?.state
+          ? t("status.idle")
+          : props.hostStatus.state;
 
   const contextTooltip = createMemo(() => {
     const parts: string[] = [];
@@ -283,8 +286,11 @@ export function StatusBar(props: StatusBarProps) {
       const win = props.model?.context_window;
       parts.push(
         win
-          ? `ctx ${formatCompactNum(u.context_tokens)} / ${formatCompactNum(win)}`
-          : `ctx ${formatCompactNum(u.context_tokens)}`,
+          ? t("status.ctxWithWindow", {
+              used: formatCompactNum(u.context_tokens),
+              total: formatCompactNum(win),
+            })
+          : t("status.ctxPrefix", { used: formatCompactNum(u.context_tokens) }),
       );
     }
     const cost = costLabel();
@@ -317,14 +323,14 @@ export function StatusBar(props: StatusBarProps) {
             aria-haspopup="dialog"
             aria-expanded={modelOpen()}
             onClick={() => setModelOpen(true)}
-            title="Select model and reasoning effort"
+            title={t("status.selectModelTitle")}
           >
             <span class="truncate max-w-[200px]">{modelLabel()}</span>
             <Show when={props.effort}>
               <span class="text-dim-foreground">· {props.effort}</span>
             </Show>
             <Show when={props.modelScope === "session" || props.effortScope === "session"}>
-              <span class="text-muted-foreground">· session</span>
+              <span class="text-muted-foreground">{t("status.scopeSessionTag")}</span>
             </Show>
             <ChevronDown size={12} class="opacity-60 shrink-0" aria-hidden="true" />
           </button>
@@ -336,18 +342,18 @@ export function StatusBar(props: StatusBarProps) {
             aria-haspopup="dialog"
             aria-expanded={permOpen()}
             onClick={() => setPermOpen(true)}
-            title="Switch permission preset"
+            title={t("status.switchPermissionTitle")}
           >
             <Shield size={13} class="text-muted-foreground shrink-0 opacity-80" aria-hidden="true" />
             <span>{permLabel()}</span>
             <Show when={props.permission.partial}>
-              <span class="text-warning">· partial</span>
+              <span class="text-warning">{t("status.partialTag")}</span>
             </Show>
             <ChevronDown size={12} class="opacity-60 shrink-0" aria-hidden="true" />
           </button>
 
           <Show when={!props.canAnswerApprovals}>
-            <span class="status-telemetry-item text-warning">Read-only</span>
+            <span class="status-telemetry-item text-warning">{t("status.readonly")}</span>
           </Show>
 
           <For each={extraLeftSegments()}>
@@ -391,7 +397,7 @@ export function StatusBar(props: StatusBarProps) {
                   type="button"
                   class="status-trigger-btn"
                   data-component="statusbar-rate-limit"
-                  title={contextTooltip() || "View rate limit details in Runtime inspector"}
+                  title={contextTooltip() || t("status.rateLimitTitle")}
                   onClick={() => props.onOpenRuntime?.()}
                 >
                   <Activity size={13} class={rl().pct >= 85 ? "text-destructive" : "opacity-75"} aria-hidden="true" />
@@ -410,7 +416,7 @@ export function StatusBar(props: StatusBarProps) {
                 {(u) => (
                   <span class="status-telemetry-item" title={contextTooltip()}>
                     <Gauge size={13} class="opacity-75" aria-hidden="true" />
-                    <span>ctx {formatCompactNum(u().context_tokens)}</span>
+                    <span>{t("status.ctxLabel", { used: formatCompactNum(u().context_tokens) })}</span>
                     <Show when={props.model?.context_window}>
                       <span>/ {formatCompactNum(props.model!.context_window!)}</span>
                     </Show>
@@ -447,7 +453,7 @@ export function StatusBar(props: StatusBarProps) {
                 type="button"
                 class="context-meter-btn"
                 title={contextTooltip()}
-                aria-label={`Context usage ${contextPct()}%`}
+                aria-label={t("status.contextUsageAria", { pct: contextPct()! })}
                 onClick={() => {
                   if (isRateLimited() || props.onOpenRuntime) {
                     props.onOpenRuntime?.();
@@ -499,21 +505,21 @@ export function StatusBar(props: StatusBarProps) {
         onCloseAutoFocus={(e) => handlePickerCloseAutoFocus(e, modelOpen, modelTriggerRef)}
       >
         <AppDialogHeader>
-          <AppDialogTitle>Model & reasoning effort</AppDialogTitle>
+          <AppDialogTitle>{t("status.modelPickerTitle")}</AppDialogTitle>
           <Button
             variant="ghost"
             size="sm"
             class="btn-icon-sm"
             onClick={() => setModelOpen(false)}
-            aria-label="Close model picker"
+            aria-label={t("status.closeModelPicker")}
           >
             <X size={14} aria-hidden="true" />
           </Button>
         </AppDialogHeader>
         <AppDialogBody>
           <div class="flex items-center justify-between gap-3 flex-wrap">
-            <span class="text-[13px] font-medium text-muted-foreground">Apply change to</span>
-            <div class="segmented-tabs" role="radiogroup" aria-label="Model target scope">
+            <span class="text-[13px] font-medium text-muted-foreground">{t("status.applyChangeTo")}</span>
+            <div class="segmented-tabs" role="radiogroup" aria-label={t("status.modelTargetScopeAria")}>
               <span
                 ref={globalRadioRef}
                 role="radio"
@@ -537,7 +543,7 @@ export function StatusBar(props: StatusBarProps) {
                   }
                 }}
               >
-                Global default
+                {t("status.scopeGlobal")}
               </span>
               <span
                 ref={sessionRadioRef}
@@ -562,14 +568,14 @@ export function StatusBar(props: StatusBarProps) {
                   }
                 }}
               >
-                This session
+                {t("status.scopeSession")}
               </span>
             </div>
           </div>
 
           <Show when={(props.model?.efforts?.length ?? 0) > 0}>
             <div>
-              <div id="reasoning-effort-label" class="tool-section-label">Reasoning effort</div>
+              <div id="reasoning-effort-label" class="tool-section-label">{t("status.reasoningEffort")}</div>
               <div class="flex flex-wrap gap-1.5" role="group" aria-labelledby="reasoning-effort-label">
                 <For each={props.model!.efforts}>
                   {(eff) => (
@@ -592,8 +598,8 @@ export function StatusBar(props: StatusBarProps) {
           <input
             type="text"
             class="sidebar-search"
-            aria-label="Filter models"
-            placeholder="Filter models…"
+            aria-label={t("status.filterModelsAria")}
+            placeholder={t("status.filterModelsPlaceholder")}
             value={modelFilter()}
             onInput={(e) => setModelFilter(e.currentTarget.value)}
           />
@@ -603,7 +609,7 @@ export function StatusBar(props: StatusBarProps) {
               when={filteredModels().length > 0}
               fallback={
                 <div class="p-3 text-dim-foreground text-[13px]">
-                  No matching models
+                  {t("status.noMatchingModels")}
                 </div>
               }
             >
@@ -634,13 +640,15 @@ export function StatusBar(props: StatusBarProps) {
                           </Show>
                         </span>
                         <span class={`text-[13px] tabular-nums ${m.ready ? "text-success" : "text-warning"}`}>
-                          {m.ready ? "Ready" : "Unconfigured"}
+                          {m.ready ? t("status.modelReady") : t("status.modelUnconfigured")}
                         </span>
                       </div>
                       <div class="session-item-meta">
                         <span>
-                          {m.context_window ? `${formatCompactNum(m.context_window)} ctx` : provider()}
-                          {m.reasoning ? " · reasoning" : ""}
+                          {m.context_window
+                            ? t("status.modelContextSuffix", { size: formatCompactNum(m.context_window) })
+                            : provider()}
+                          {m.reasoning ? ` ${t("status.modelReasoningTag")}` : ""}
                         </span>
                         <Show when={!m.ready && m.ready_reason}>
                           <span class="truncate max-w-[260px]">{m.ready_reason}</span>
@@ -662,13 +670,13 @@ export function StatusBar(props: StatusBarProps) {
         onCloseAutoFocus={(e) => handlePickerCloseAutoFocus(e, permOpen, permTriggerRef)}
       >
         <AppDialogHeader>
-          <AppDialogTitle>Permission preset</AppDialogTitle>
+          <AppDialogTitle>{t("status.permissionPickerTitle")}</AppDialogTitle>
           <Button
             variant="ghost"
             size="sm"
             class="btn-icon-sm"
             onClick={() => setPermOpen(false)}
-            aria-label="Close permission picker"
+            aria-label={t("status.closePermissionPicker")}
           >
             <X size={14} aria-hidden="true" />
           </Button>

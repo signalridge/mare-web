@@ -11,6 +11,7 @@ import {
 } from "lucide-solid";
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
+import { t, tCount } from "../i18n";
 import { focusElementSafely, isComposingKeyEvent } from "../lib/utils";
 import {
   findActiveMention, findActiveSkillMention, formatMentionInsertion,
@@ -520,19 +521,19 @@ export function Composer(props: ComposerProps) {
     try {
       for (const file of files) {
         if (gen !== sessionGeneration) return;
-        const label = file.name || "file";
+        const label = file.name || t("composer.defaultFileName");
         if (file.size > MAX_ATTACHMENT_BYTES) {
-          rejected.push(`${label} exceeds 8 MB limit`);
+          rejected.push(t("composer.rejectTooLarge", { label }));
           continue;
         }
         const cur = attachments();
         const curBytes = cur.reduce((sum, a) => sum + a.size, 0);
         if (cur.length + reservedAttachmentCount + 1 > MAX_ATTACHMENT_COUNT) {
-          rejected.push(`${label} exceeds ${MAX_ATTACHMENT_COUNT} attachment limit`);
+          rejected.push(t("composer.rejectTooMany", { label, max: MAX_ATTACHMENT_COUNT }));
           continue;
         }
         if (curBytes + reservedAttachmentBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
-          rejected.push(`${label} exceeds 32 MB total attachment limit`);
+          rejected.push(t("composer.rejectTotalSize", { label }));
           continue;
         }
         reservedAttachmentCount += 1;
@@ -566,7 +567,7 @@ export function Composer(props: ComposerProps) {
           } catch {
             releaseSingle();
             if (gen !== sessionGeneration) return;
-            rejected.push(`Could not read image ${label}`);
+            rejected.push(t("composer.rejectImageRead", { label }));
           }
         } else {
           try {
@@ -574,7 +575,7 @@ export function Composer(props: ComposerProps) {
             if (gen !== sessionGeneration) return;
             if (head.includes(0)) {
               releaseSingle();
-              rejected.push(`${label} looks like a binary file (only images and text files are supported)`);
+              rejected.push(t("composer.rejectBinary", { label }));
               continue;
             }
             const textContent = await readFileAsText(file);
@@ -595,7 +596,7 @@ export function Composer(props: ComposerProps) {
           } catch {
             releaseSingle();
             if (gen !== sessionGeneration) return;
-            rejected.push(`Could not read ${label}`);
+            rejected.push(t("composer.rejectFileRead", { label }));
           }
         }
       }
@@ -914,8 +915,8 @@ export function Composer(props: ComposerProps) {
       type="button"
       class="composer-icon-btn"
       disabled={props.disabled}
-      title="Attach image or file"
-      aria-label="Attach image or file"
+      title={t("composer.attachTitle")}
+      aria-label={t("composer.attachAria")}
       onClick={() => fileInputRef?.click()}
     >
       <Paperclip size={15} aria-hidden="true" />
@@ -930,8 +931,8 @@ export function Composer(props: ComposerProps) {
           type="button"
           class="composer-send-btn btn-primary"
           disabled={!canSend()}
-          aria-label="Send"
-          title="Send (Enter)"
+          aria-label={t("composer.sendAria")}
+          title={t("composer.sendTitle")}
           onClick={() => void submit("prompt")}
         >
           <ArrowUp size={16} aria-hidden="true" />
@@ -942,18 +943,18 @@ export function Composer(props: ComposerProps) {
         <button
           type="button"
           class="btn btn-ghost btn-sm"
-          title="Steer running turn (Ctrl+S)"
+          title={t("composer.steerTitle")}
           onClick={() => void submit("steer")}
         >
           <CornerDownRight size={13} aria-hidden="true" />
-          <span>Steer</span>
+          <span>{t("composer.steer")}</span>
         </button>
       </Show>
       <button
         type="button"
         class="composer-stop-btn"
-        aria-label="Stop"
-        title="Stop (Esc)"
+        aria-label={t("composer.stopAria")}
+        title={t("composer.stopTitle")}
         onClick={props.onCancel}
       >
         <Square size={12} fill="currentColor" aria-hidden="true" />
@@ -981,14 +982,18 @@ export function Composer(props: ComposerProps) {
               };
               return (
                 <div class="queue-chip">
-                  <span class="queue-chip-lane">{item.lane === "follow_up" ? "queued" : "steer"}</span>
+                  <span class="queue-chip-lane">
+                    {item.lane === "follow_up"
+                      ? t("composer.queueLaneQueued")
+                      : t("composer.queueLaneSteer")}
+                  </span>
                   <Show
                     when={!isEditing()}
                     fallback={
                       <input
                         type="text"
                         class="queue-chip-edit"
-                        aria-label="Edit queued message"
+                        aria-label={t("composer.queueEditAria")}
                         value={editingQueueText()}
                         onInput={(e) => setEditingQueueText(e.currentTarget.value)}
                         onKeyDown={(e) => {
@@ -1007,16 +1012,31 @@ export function Composer(props: ComposerProps) {
                     }
                   >
                     <span class="queue-chip-text" title={stripBidiControls(item.text)}>
-                      <BidiText text={item.text || (mediaStats().imgs > 0 ? "[image]" : "[attachment]")} />
+                      <BidiText
+                        text={
+                          item.text ||
+                          (mediaStats().imgs > 0
+                            ? t("composer.queuePlaceholderImage")
+                            : t("composer.queuePlaceholderAttachment"))
+                        }
+                      />
                     </span>
                     <Show when={mediaStats().imgs > 0}>
-                      <span class="queue-chip-media" title="Includes image attachment">
-                        {mediaStats().imgs} img
+                      <span class="queue-chip-media" title={t("composer.queueImageTitle")}>
+                        {tCount(
+                          mediaStats().imgs,
+                          "composer.queueImageCountOne",
+                          "composer.queueImageCountOther",
+                        )}
                       </span>
                     </Show>
                     <Show when={mediaStats().files > 0}>
-                      <span class="queue-chip-media" title="Includes file attachment">
-                        {mediaStats().files} file
+                      <span class="queue-chip-media" title={t("composer.queueFileTitle")}>
+                        {tCount(
+                          mediaStats().files,
+                          "composer.queueFileCountOne",
+                          "composer.queueFileCountOther",
+                        )}
                       </span>
                     </Show>
                   </Show>
@@ -1029,8 +1049,8 @@ export function Composer(props: ComposerProps) {
                           onClick={() =>
                             void props.onUpdateQueued?.(queueId(), { lane: "steer" }).catch(() => {})
                           }
-                          title="Promote to steer"
-                          aria-label="Promote queued input to steer"
+                          title={t("composer.queuePromoteTitle")}
+                          aria-label={t("composer.queuePromoteAria")}
                         >
                           <CornerDownRight size={13} aria-hidden="true" />
                         </button>
@@ -1047,12 +1067,12 @@ export function Composer(props: ComposerProps) {
                           }}
                           title={
                             editable()
-                              ? "Edit queued input"
+                              ? t("composer.queueEditTitle")
                               : item.attachmentsKnown === false
-                                ? "Attachment metadata is still syncing; promote to steer or remove."
-                                : "Text edit unavailable after reload because media bytes are held on host; promote to steer or remove."
+                                ? t("composer.queueEditSyncingTitle")
+                                : t("composer.queueEditReloadTitle")
                           }
-                          aria-label="Edit queued input"
+                          aria-label={t("composer.queueEditButtonAria")}
                         >
                           <Pencil size={12} aria-hidden="true" />
                         </button>
@@ -1063,8 +1083,8 @@ export function Composer(props: ComposerProps) {
                       type="button"
                       class="btn btn-ghost btn-sm btn-icon-sm"
                       onClick={() => void commitQueueEdit(queueId())}
-                      title="Save queued edit"
-                      aria-label="Save queued edit"
+                      title={t("composer.queueSaveTitle")}
+                      aria-label={t("composer.queueSaveAria")}
                     >
                       <Check size={13} aria-hidden="true" />
                     </button>
@@ -1073,8 +1093,12 @@ export function Composer(props: ComposerProps) {
                     type="button"
                     class="btn btn-ghost btn-sm btn-icon-sm"
                     onClick={() => props.onDeleteQueued(queueId())}
-                    title="Remove queued input"
-                    aria-label={item.text ? `Remove queued input: ${item.text}` : "Remove queued input"}
+                    title={t("composer.queueRemoveTitle")}
+                    aria-label={
+                      item.text
+                        ? t("composer.queueRemoveItemAria", { text: item.text })
+                        : t("composer.queueRemoveAria")
+                    }
                   >
                     <X size={13} aria-hidden="true" />
                   </button>
@@ -1086,7 +1110,12 @@ export function Composer(props: ComposerProps) {
       </Show>
 
       <Show when={matchingCommands().length > 0}>
-        <div id="composer-slash-listbox" class="slash-popup" role="listbox" aria-label="Slash commands">
+        <div
+          id="composer-slash-listbox"
+          class="slash-popup"
+          role="listbox"
+          aria-label={t("composer.slashCommandsAria")}
+        >
           <For each={matchingCommands()}>
             {(cmd, idx) => (
               <button
@@ -1149,9 +1178,9 @@ export function Composer(props: ComposerProps) {
           <div class="composer-shell-bar" data-component="shell-mode-indicator">
             <span class="inline-flex items-center gap-1.5 font-medium">
               <Terminal size={13} aria-hidden="true" />
-              <span>Shell prefix (! / !!)</span>
+              <span>{t("composer.shellPrefixLabel")}</span>
             </span>
-            <span class="text-muted-foreground">Not supported in web client (blocked from model)</span>
+            <span class="text-muted-foreground">{t("composer.shellPrefixUnsupported")}</span>
           </div>
         </Show>
 
@@ -1175,7 +1204,7 @@ export function Composer(props: ComposerProps) {
                   <button
                     type="button"
                     class="btn btn-ghost btn-sm composer-attachment-remove"
-                    aria-label={`Remove attachment ${stripBidiControls(att.name)}`}
+                    aria-label={t("composer.removeAttachmentAria", { name: stripBidiControls(att.name) })}
                     onClick={() => removeAttachment(att.id)}
                   >
                     <X size={13} />
@@ -1191,7 +1220,7 @@ export function Composer(props: ComposerProps) {
           id="composer-input"
           class="composer-textarea"
           role="combobox"
-          aria-label="Message input"
+          aria-label={t("composer.messageInputAria")}
           aria-autocomplete="list"
           aria-controls="composer-slash-listbox"
           aria-expanded={matchingCommands().length > 0 || Boolean(tokenPopup())}
@@ -1204,10 +1233,10 @@ export function Composer(props: ComposerProps) {
           }
           placeholder={
             props.disabled
-              ? "Connect to mare to send messages…"
+              ? t("composer.placeholderDisconnected")
               : props.busy
-                ? props.editorConfig?.busy_placeholder || "Type to queue follow-up or steer…"
-                : props.editorConfig?.placeholder || "Message mare…"
+                ? props.editorConfig?.busy_placeholder || t("composer.placeholderBusy")
+                : props.editorConfig?.placeholder || t("composer.placeholderIdle")
           }
           disabled={props.disabled}
           value={text()}
@@ -1239,7 +1268,7 @@ export function Composer(props: ComposerProps) {
           multiple
           tabIndex={-1}
           class="sr-only"
-          aria-label="Attach files or images"
+          aria-label={t("composer.attachInputAria")}
           onChange={(e) => {
             if (e.currentTarget.files) {
               void ingestFiles(e.currentTarget.files);

@@ -24,7 +24,16 @@ import type {
   PluginsListResult,
   PluginUpdateCheck,
 } from "../rpc/types";
-import { attentionStrings } from "../lib/strings/attention";
+import {
+  hostLocale,
+  localeLabel,
+  localeOverride,
+  navigatorLocale,
+  setLocaleOverride,
+  supportedHostLocale,
+  t,
+  type SupportedLocale,
+} from "../i18n";
 import {
   enableBrowserNotifications,
   notifyUnavailableReason,
@@ -1000,6 +1009,16 @@ export function SettingsView(props: {
   );
   const [notifyReason, setNotifyReason] = createSignal<string | null>(null);
   const displayedNotifyReason = () => notifyReason() ?? notifyUnavailableReason();
+  const followOptionLabel = () => {
+    const hostSupported = supportedHostLocale();
+    if (hostSupported) {
+      return t("language.followHostKnown", { label: localeLabel(hostSupported) });
+    }
+    if (hostLocale()) {
+      return t("language.followBrowser", { label: localeLabel(navigatorLocale()) });
+    }
+    return t("language.followHost");
+  };
   const activeSessionId = createMemo(() => props.store.activeSession()?.session_id);
   let loadGen = 0;
 
@@ -1173,15 +1192,41 @@ export function SettingsView(props: {
       </div>
 
       <section class="flex flex-col gap-2" data-component="settings-browser-section">
-        <h2 class="text-[13px] font-semibold text-foreground">{attentionStrings.thisBrowserHeading}</h2>
+        <h2 class="text-[13px] font-semibold text-foreground">{t("attention.thisBrowserHeading")}</h2>
         <div class="mgmt-card-list">
+          <div class="mgmt-option-row" data-option-key="mare:web:locale">
+            <div class="mgmt-option-info">
+              <div class="text-[13px] font-medium text-foreground">
+                {t("language.label")}
+              </div>
+              <div class="text-[12px] text-muted-foreground mt-0.5">
+                {t("language.description")}
+              </div>
+            </div>
+            <div class="mgmt-option-control">
+              <select
+                class="input input-sm"
+                aria-label={t("language.label")}
+                value={localeOverride() ?? ""}
+                onChange={(e) => {
+                  const val = e.currentTarget.value;
+                  setLocaleOverride(val === "" ? null : (val as SupportedLocale));
+                }}
+              >
+                <option value="">{followOptionLabel()}</option>
+                <option value="en">{t("language.optionEn")}</option>
+                <option value="zh-CN">{t("language.optionZhCN")}</option>
+                <option value="ja">{t("language.optionJa")}</option>
+              </select>
+            </div>
+          </div>
           <div class="mgmt-option-row" data-option-key="mare:web:notify">
             <div class="mgmt-option-info">
               <div class="text-[13px] font-medium text-foreground">
-                {attentionStrings.notifyToggleLabel}
+                {t("attention.notifyToggleLabel")}
               </div>
               <div class="text-[12px] text-muted-foreground mt-0.5">
-                {attentionStrings.notifyToggleDescription}
+                {t("attention.notifyToggleDescription")}
               </div>
               <Show when={displayedNotifyReason()}>
                 {(reason) => (
@@ -1199,11 +1244,11 @@ export function SettingsView(props: {
               <Button
                 size="sm"
                 variant={notifyEnabled() ? "primary" : "ghost"}
-                aria-label={attentionStrings.notifyToggleLabel}
+                aria-label={t("attention.notifyToggleLabel")}
                 aria-pressed={notifyEnabled()}
                 onClick={toggleBrowserNotifications}
               >
-                {notifyEnabled() ? attentionStrings.notifyOn : attentionStrings.notifyOff}
+                {notifyEnabled() ? t("attention.notifyOn") : t("attention.notifyOff")}
               </Button>
             </div>
           </div>

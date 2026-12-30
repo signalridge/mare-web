@@ -9242,6 +9242,175 @@ describe("session switching, close-if-unused, overlays, and queued-turn fixes", 
     }
   });
 
+  test("retireSessionAndSelectNext prefers parent over empty New thread and retries concurrent session_already_loading past 3 attempts", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    const child = {
+      session_id: "s-child",
+      parent_session_id: "s-parent",
+      session_epoch: "ep-c1",
+      name: "Parent (fork)",
+      cwd: "/repo",
+      loaded: true,
+      archived: false,
+      leaf_entry_id: "leaf-c",
+      created_at_ms: 20,
+      updated_at_ms: 30,
+    };
+    const emptyNew = {
+      session_id: "s-empty-new",
+      session_epoch: "ep-e1",
+      cwd: "/repo",
+      loaded: true,
+      archived: false,
+      created_at_ms: 40,
+      updated_at_ms: 50,
+    };
+    const otherSaved = {
+      session_id: "s-other",
+      session_epoch: "ep-o1",
+      name: "Other saved",
+      cwd: "/repo",
+      loaded: false,
+      archived: false,
+      leaf_entry_id: "leaf-o",
+      created_at_ms: 15,
+      updated_at_ms: 25,
+    };
+    const parent = {
+      session_id: "s-parent",
+      session_epoch: "ep-p1",
+      name: "Renamed From Tab1",
+      cwd: "/repo",
+      loaded: false,
+      archived: false,
+      leaf_entry_id: "leaf-p",
+      created_at_ms: 10,
+      updated_at_ms: 20,
+    };
+
+    let sessionsList: Array<Record<string, unknown>> = [child, parent];
+    let createdCount = 0;
+    let loadAttempts = 0;
+    let ws!: SessionMockWs;
+
+    const { store, cleanup } = createRoot((dispose) => {
+      const s = createMareStore({
+        url: "ws://localhost/rpc",
+        socketFactory: () => (ws = new SessionMockWs()),
+        persistTabSession: true,
+      });
+      return { store: s, cleanup: dispose };
+    });
+
+    try {
+      store.start();
+      await Bun.sleep(0);
+      ws.onSend = (msg, emit) => {
+        if (msg.method === "initialize") {
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocol_version: "3.3",
+                server: { name: "mare", version: "1.3.0" },
+                capabilities: {
+                  methods: ["session.list", "session.load", "session.create", "events.subscribe", "ui.attach", "commands.run"],
+                  callbacks: { callbacks: false, ui: true, approvals: true, elicitation: true },
+                },
+                session: child,
+              },
+            }),
+          );
+        } else if (msg.method === "session.list") {
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { data: msg.params?.archived ? [] : sessionsList },
+            }),
+          );
+        } else if (msg.method === "session.load") {
+          loadAttempts += 1;
+          // Force 4 consecutive concurrent-load collisions (exceeds the old 3-retry / 510ms limit).
+          if (msg.params?.session_id === "s-parent" && loadAttempts <= 4) {
+            queueMicrotask(() =>
+              emit({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32000, message: "session is already loading: s-parent" },
+              }),
+            );
+            return;
+          }
+          const found = sessionsList.find((x) => x.session_id === msg.params?.session_id) ?? parent;
+          queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result: { ...found, loaded: true } }));
+        } else if (msg.method === "session.create") {
+          createdCount += 1;
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: "s-spurious", session_epoch: "ep-s1", cwd: "/repo", loaded: true },
+            }),
+          );
+        } else if (msg.method === "events.subscribe") {
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { mode: "live", session_epoch: msg.params?.expected_epoch ?? "ep-c1", seq: 1 },
+            }),
+          );
+        } else if (msg.method === "ui.attach") {
+          queueMicrotask(() =>
+            emit({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { session_id: msg.params?.session_id, responder: true, takeover: [], snapshot: { widgets: [], statuses: [], overlays: [] } },
+            }),
+          );
+        } else {
+          queueMicrotask(() => emit({ jsonrpc: "2.0", id: msg.id, result: { data: [] } }));
+        }
+      };
+
+      ws.open();
+      for (let i = 0; i < 60 && store.activeSession()?.session_id !== "s-child"; i += 1) {
+        await Bun.sleep(10);
+      }
+      expect(store.activeSession()?.session_id).toBe("s-child");
+
+      // After /archive, server lists an empty unnamed replacement thread FIRST,
+      // another saved thread second, and the fork's parent last.
+      sessionsList = [emptyNew, otherSaved, parent];
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "mare:web:session-sync-event",
+          newValue: JSON.stringify({
+            kind: "session-archived",
+            sessionId: "s-child",
+            sourceTabId: "other-tab",
+            at: Date.now(),
+          }),
+        }),
+      );
+
+      for (let i = 0; i < 250 && store.activeSession()?.session_id !== "s-parent"; i += 1) {
+        await Bun.sleep(10);
+      }
+      expect(loadAttempts).toBe(5);
+      expect(createdCount).toBe(0);
+      expect(store.activeSession()?.session_id).toBe("s-parent");
+    } finally {
+      store.stop();
+      cleanup();
+      localStorage.clear();
+      sessionStorage.clear();
+    }
+  });
+
   test("toast dedup/queue/auto-expire, compact events, web slash fallbacks, /retry llm.get_model coalescing, and helpers", async () => {
     localStorage.clear();
     sessionStorage.clear();
