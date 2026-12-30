@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createSignal, Show } from "solid-js";
+import { batch, createSignal, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { mountMarePanel, type MountedMarePanel, type SanitizedThemeSnapshot } from "@mare-web/panel-sdk";
 import type { ThemeSnapshot } from "@mare-web/node-renderer";
@@ -11,6 +11,13 @@ import { PanelIcon } from "../src/components/PanelProvenance";
 import type { WebSocketLike } from "../src/rpc/client";
 import type { PanelView, WebAssetInfo } from "../src/rpc/types";
 import { createMareStore } from "../src/state/store";
+import {
+  LOCALE_STORAGE_KEY,
+  loadLocaleCatalog,
+  locale,
+  resetI18nState,
+  setLocaleOverride,
+} from "../src/i18n";
 import { addMockListener, removeMockListener, type MockListenerMap } from "./mock-listeners";
 
 const ORIGIN = "https://mare.local:7432";
@@ -1714,6 +1721,7 @@ describe("InspectorPane & App panel provenance/gating UI", () => {
                 state: "handshaking",
                 ready: Promise.resolve(),
                 updateTheme: () => false,
+                updateLocale: () => false,
                 dispose: async (reason = "disposed") => {
                   opts.onCloseInstance?.({
                     instanceId: opts.binding.instance_id,
@@ -2659,6 +2667,7 @@ describe("Dynamic services.list panel RPC routing", () => {
                 state: "ready",
                 ready: Promise.resolve(),
                 updateTheme: () => false,
+                updateLocale: () => false,
                 dispose: async () => {
                   mountLog.push(`dispose:${opts.methods.join(",")}`);
                 },
@@ -2787,6 +2796,107 @@ describe("Dynamic services.list panel RPC routing", () => {
       for (const c of mountedClients) c.dispose();
       store.stop();
       window.location.href = prevUrl;
+    }
+  });
+
+  test("updating locale prop and active interface language calls updateLocale without remounting PanelHost", async () => {
+    const prevStoredLocale = localStorage.getItem(LOCALE_STORAGE_KEY);
+    localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    resetI18nState();
+    const [explicitLocale, setExplicitLocale] = createSignal<string | undefined>(undefined);
+    let openCalls = 0;
+    let closeCalls = 0;
+    let bridgeCalls = 0;
+    const initialLocales: Array<string | null | undefined> = [];
+    const updateLocaleCalls: string[] = [];
+
+    const panel = makePanel({
+      plugin: "locale-ui",
+      panel_id: "status",
+      slot: "main",
+      scope: "host",
+      asset_epoch: "mg-locale",
+      dist_digest: DIGEST_A,
+    });
+
+    try {
+      mount(() => (
+        <PanelHost
+          panel={panel}
+          theme={null}
+          locale={explicitLocale() ?? locale()}
+          connectionGeneration={1}
+          exactParentOrigin={ORIGIN}
+          openPanel={async (p) => {
+            openCalls += 1;
+            return {
+              instance_id: `inst-${openCalls}`,
+              mount_generation: p.asset_epoch ?? "mg-locale",
+              entry_url: `${ORIGIN}/panels/locale.html`,
+              dist_digest: p.dist_digest,
+              methods: [],
+            };
+          }}
+          closePanel={() => {
+            closeCalls += 1;
+          }}
+          createBridge={(opts) => {
+            bridgeCalls += 1;
+            initialLocales.push(opts.locale);
+            return {
+              iframe: document.createElement("iframe"),
+              contentWindow: null,
+              instanceId: opts.binding.instance_id,
+              mountGeneration: opts.binding.mount_generation,
+              connectionGeneration: opts.connectionGeneration,
+              viewGeneration: opts.viewGeneration,
+              state: "ready",
+              ready: Promise.resolve(),
+              updateTheme: () => false,
+              updateLocale: (next) => {
+                updateLocaleCalls.push(next);
+                return true;
+              },
+              dispose: async () => {},
+            };
+          }}
+        />
+      ));
+
+      await Bun.sleep(20);
+      expect(openCalls).toBe(1);
+      expect(closeCalls).toBe(0);
+      expect(bridgeCalls).toBe(1);
+      expect(initialLocales).toEqual(["en"]);
+      expect(updateLocaleCalls).toEqual(["en"]);
+
+      // Direct locale prop change updates in place without remounting
+      setExplicitLocale("zh-CN");
+      await Bun.sleep(10);
+      expect(updateLocaleCalls).toEqual(["en", "zh-CN"]);
+      expect(openCalls).toBe(1);
+      expect(closeCalls).toBe(0);
+      expect(bridgeCalls).toBe(1);
+
+      // Active interface language change updates in place without remounting
+      await loadLocaleCatalog("ja");
+      batch(() => {
+        setExplicitLocale(undefined);
+        setLocaleOverride("ja");
+      });
+      await Bun.sleep(10);
+      expect(locale()).toBe("ja");
+      expect(updateLocaleCalls).toEqual(["en", "zh-CN", "ja"]);
+      expect(openCalls).toBe(1);
+      expect(closeCalls).toBe(0);
+      expect(bridgeCalls).toBe(1);
+    } finally {
+      if (prevStoredLocale === null) {
+        localStorage.removeItem(LOCALE_STORAGE_KEY);
+      } else {
+        localStorage.setItem(LOCALE_STORAGE_KEY, prevStoredLocale);
+      }
+      resetI18nState();
     }
   });
 });

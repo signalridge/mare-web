@@ -6,6 +6,7 @@ import {
   getOwner,
   onCleanup,
   Show,
+  untrack,
   type Accessor,
   type JSX,
   type Owner,
@@ -14,6 +15,12 @@ import { insert } from "solid-js/web";
 import { marked, type Token, type Tokens } from "marked";
 import type { ThemedToken } from "shiki/core";
 import { appendBidiBalancedText, useSearchHighlight } from "./BidiText";
+import {
+  NodeRendererLabelsProvider,
+  formatNodeLabel,
+  useNodeRendererLabels,
+  type NodeRendererLabels,
+} from "./labels";
 import {
   copyCodeToClipboard,
   highlightCodeTokens,
@@ -120,14 +127,20 @@ export function CodeBlock(props: {
   deferHighlight?: boolean;
   appearance?: ThemeAppearance;
   highlightQuery?: string;
+  labels?: Partial<NodeRendererLabels>;
 }) {
   const themeAppearance = useThemeAppearance();
   const ctxHighlight = useSearchHighlight();
+  const labels = useNodeRendererLabels(() => props.labels);
   const highlightQuery = () => props.highlightQuery ?? ctxHighlight();
   const [tokens, setTokens] = createSignal<ThemedToken[][]>(
     props.code.split("\n").map((line) => [{ content: line, offset: 0 }]),
   );
   const [copied, setCopied] = createSignal(false);
+  const copiedAnnouncement = createMemo(() => {
+    const isCopied = copied();
+    return untrack(() => (isCopied ? labels().codeCopiedAnnouncement : ""));
+  });
   const [scrollable, setScrollable] = createSignal(false);
   let preRef: HTMLPreElement | undefined;
   let codeRef: HTMLElement | undefined;
@@ -189,16 +202,20 @@ export function CodeBlock(props: {
           class="btn btn-ghost btn-sm"
           onClick={() => copyCodeToClipboard(() => props.code, setCopied)}
         >
-          {copied() ? "Copied" : "Copy"}
+          {copied() ? labels().copied : labels().copy}
         </button>
       </div>
       <span class="sr-only" role="status" aria-live="polite">
-        {copied() ? "Code copied to clipboard" : ""}
+        {copiedAnnouncement()}
       </span>
       <pre
         ref={preRef}
         tabIndex={scrollable() ? 0 : undefined}
-        aria-label={scrollable() ? `${props.lang || "code"} block` : undefined}
+        aria-label={
+          scrollable()
+            ? formatNodeLabel(labels().codeBlockAria, { lang: props.lang || "code" })
+            : undefined
+        }
       >
         <code ref={codeRef} />
       </pre>
@@ -1202,6 +1219,25 @@ function stripIncompleteStreamingTableSeparator(text: string): string {
  * matching UTF-8 byte offsets with `presented_markdown` child Nodes.
  */
 export function Markdown(props: {
+  text: string;
+  streaming?: boolean;
+  appearance?: ThemeAppearance;
+  highlightQuery?: string;
+  presentedBlocks?: PresentedMarkdownBlock[] | Record<string, WireNode>;
+  renderNode?: (node: WireNode) => JSX.Element;
+  renderCodeBlock?: (code: string, lang: string | undefined, defer: boolean) => JSX.Element | undefined;
+  labels?: Partial<NodeRendererLabels>;
+}) {
+  return props.labels ? (
+    <NodeRendererLabelsProvider labels={() => props.labels}>
+      <MarkdownInner {...props} />
+    </NodeRendererLabelsProvider>
+  ) : (
+    <MarkdownInner {...props} />
+  );
+}
+
+function MarkdownInner(props: {
   text: string;
   streaming?: boolean;
   appearance?: ThemeAppearance;

@@ -617,6 +617,14 @@ export function formatError(err: unknown): string {
   return String(err);
 }
 
+export function applyPanelLocaleToDocument(
+  locale: string | null | undefined,
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): void {
+  if (!doc?.documentElement || typeof locale !== "string" || !locale.trim()) return;
+  doc.documentElement.lang = locale.trim();
+}
+
 export function setupPanelLifecycle(
   ctx: MarePanelContext,
   refreshFn: () => Promise<void> | void,
@@ -624,8 +632,12 @@ export function setupPanelLifecycle(
 ): () => void {
   ensureBaseStyles();
   applyPanelThemeToDocument(ctx.theme);
+  applyPanelLocaleToDocument(ctx.locale);
   const unsubTheme = ctx.onThemeChange((theme) => {
     applyPanelThemeToDocument(theme);
+  });
+  const unsubLocale = ctx.onLocaleChange((locale) => {
+    applyPanelLocaleToDocument(locale);
   });
 
   const onKeyDown = (ev: KeyboardEvent): void => {
@@ -657,6 +669,7 @@ export function setupPanelLifecycle(
     }
     document.removeEventListener("keydown", onKeyDown);
     unsubTheme();
+    unsubLocale();
   };
 }
 

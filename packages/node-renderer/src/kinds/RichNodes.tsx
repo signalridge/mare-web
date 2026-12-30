@@ -1,4 +1,5 @@
 import { Show, type JSX } from "solid-js";
+import { formatNodeLabel, useNodeRendererLabels } from "../labels";
 import type {
   PresentedMarkdownBlock,
   ThemeAppearance,
@@ -96,6 +97,7 @@ export function ImageNodeView(props: {
   node: WireImageNode;
   renderNode: (n: WireNode) => JSX.Element;
 }) {
+  const labels = useNodeRendererLabels();
   const maxWidth = () => (props.node.max_cols ? `${props.node.max_cols}ch` : "100%");
   const maxHeight = () => (props.node.max_rows ? `${props.node.max_rows * 1.4}em` : "320px");
 
@@ -108,7 +110,9 @@ export function ImageNodeView(props: {
             when={props.node.fallback !== undefined && props.node.fallback !== null}
             fallback={
               <span class="mare-node-image-fallback">
-                [image{props.node.resource?.key ? `: ${props.node.resource.key}` : ""}]
+                {props.node.resource?.key
+                  ? formatNodeLabel(labels().imageFallbackKeyed, { key: props.node.resource.key })
+                  : labels().imageFallback}
               </span>
             }
           >
@@ -118,7 +122,11 @@ export function ImageNodeView(props: {
       >
         <img
           src={`data:image/png;base64,${props.node.data}`}
-          alt={props.node.image_id ? `image ${props.node.image_id}` : "mare image"}
+          alt={
+            props.node.image_id
+              ? formatNodeLabel(labels().imageAltId, { id: props.node.image_id })
+              : labels().imageAlt
+          }
           style={{ "max-width": maxWidth(), "max-height": maxHeight() }}
         />
       </Show>

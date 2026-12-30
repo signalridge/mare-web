@@ -3,6 +3,7 @@ import { X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "../components/ui/button";
 import { AppDialog, AppDialogBody, AppDialogHeader, AppDialogTitle } from "../components/ui/dialog";
+import { t } from "../i18n";
 import { focusElementSafely, isComposingKeyEvent, isUsableFocusElement } from "../lib/utils";
 
 export interface PaletteItem {
@@ -11,7 +12,24 @@ export interface PaletteItem {
   title: string;
   subtitle?: string;
   shortcut?: string;
+  /** Non-rendered searchable aliases (e.g. original English title/category) for bilingual matching. */
+  searchText?: string;
   run: () => void | Promise<void>;
+}
+
+function paletteCategoryLabel(category: PaletteItem["category"]): string {
+  switch (category) {
+    case "Action":
+      return t("palette.catAction");
+    case "Panel":
+      return t("palette.catPanel");
+    case "Command":
+      return t("palette.catCommand");
+    case "Session":
+      return t("palette.catSession");
+    case "Shortcut":
+      return t("palette.catShortcut");
+  }
 }
 
 export interface CommandPaletteProps {
@@ -40,7 +58,9 @@ export function CommandPalette(props: CommandPaletteProps) {
         item.category === "Command" && title.startsWith("/") ? title.slice(1).split(/\s+/)[0]! : "";
       const subtitle = (item.subtitle ?? "").toLowerCase();
       const category = item.category.toLowerCase();
+      const displayCategory = paletteCategoryLabel(item.category).toLowerCase();
       const shortcut = (item.shortcut ?? "").toLowerCase();
+      const searchText = (item.searchText ?? "").toLowerCase();
       let score = -1;
       if (title === q) {
         score = 0;
@@ -48,7 +68,9 @@ export function CommandPalette(props: CommandPaletteProps) {
         score = 1;
       } else if (title.includes(q)) {
         score = item.category === "Command" && !(bareCmd !== "" && bareCmd.startsWith(q)) ? 2.5 : 2;
-      } else if (shortcut.includes(q) || category.includes(q)) {
+      } else if (searchText.includes(q)) {
+        score = 2.5;
+      } else if (shortcut.includes(q) || category.includes(q) || displayCategory.includes(q)) {
         score = 3;
       } else if (subtitle.includes(q)) {
         score = 4;
@@ -178,12 +200,12 @@ export function CommandPalette(props: CommandPaletteProps) {
       onKeyDown={handleKeyDown}
     >
       <AppDialogHeader>
-        <AppDialogTitle>Command palette & shortcuts</AppDialogTitle>
+        <AppDialogTitle>{t("palette.title")}</AppDialogTitle>
         <Button
           variant="ghost"
           size="sm"
           class="btn-icon-sm"
-          aria-label="Close command palette"
+          aria-label={t("palette.closeAria")}
           onClick={props.onClose}
         >
           <X size={14} aria-hidden="true" />
@@ -195,12 +217,12 @@ export function CommandPalette(props: CommandPaletteProps) {
           type="text"
           class="sidebar-search"
           role="combobox"
-          aria-label="Filter commands, actions, shortcuts, and sessions"
+          aria-label={t("palette.filterAria")}
           aria-autocomplete="list"
           aria-expanded={filtered().length > 0}
           aria-controls="cmd-palette-listbox"
           aria-activedescendant={filtered().length > 0 ? `cmd-palette-opt-${selectedIdx()}` : undefined}
-          placeholder="Type a command, action, shortcut, or session…"
+          placeholder={t("palette.placeholder")}
           value={query()}
           onInput={(e) => {
             setQuery(e.currentTarget.value);
@@ -213,11 +235,11 @@ export function CommandPalette(props: CommandPaletteProps) {
           when={filtered().length > 0}
           fallback={
             <div class="p-3 text-dim-foreground text-[13px]">
-              No matching commands or actions
+              {t("palette.noMatches")}
             </div>
           }
         >
-          <div id="cmd-palette-listbox" role="listbox" aria-label="Palette results" class="flex flex-col gap-0.5">
+          <div id="cmd-palette-listbox" role="listbox" aria-label={t("palette.resultsAria")} class="flex flex-col gap-0.5">
             <For each={filtered()}>
               {(item, idx) => (
                 <button
@@ -230,7 +252,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                   onClick={() => execute(item)}
                 >
                   <div class="cmd-palette-item-main">
-                    <span class="cmd-palette-cat">{item.category}</span>
+                    <span class="cmd-palette-cat">{paletteCategoryLabel(item.category)}</span>
                     <span class="cmd-palette-title"><BidiLabel text={item.title} /></span>
                     <Show when={item.subtitle}>
                       <span class="slash-desc"><BidiLabel text={item.subtitle!} /></span>

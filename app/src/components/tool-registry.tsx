@@ -1,4 +1,5 @@
 import type { Component } from "solid-js";
+import { t, tCount } from "../i18n";
 import {
   applyUnifiedPatch,
   countDiffLines,
@@ -344,12 +345,12 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
   todo_write: {
     summarize: (tool) => {
       const n = Array.isArray(tool.arguments?.todos) ? tool.arguments.todos.length : 0;
-      return `Todo(${n} ${n === 1 ? "item" : "items"})`;
+      return tCount(n, "tool.summaryTodoOne", "tool.summaryTodoOther");
     },
     bodyComponent: TodoToolView,
   },
   exit_plan_mode: {
-    summarize: () => "Plan review",
+    summarize: () => t("tool.summaryPlanReview"),
     bodyComponent: PlanToolView,
   },
   get_goal: GOAL_PRESENTER,
@@ -363,11 +364,11 @@ const TOOL_PRESENTERS: Record<string, ToolPresenter> = {
     bodyComponent: AskUserQuestionView,
   },
   mermaid: {
-    summarize: () => "Mermaid diagram",
+    summarize: () => t("tool.summaryMermaid"),
     bodyComponent: MermaidToolView,
   },
   codemode: {
-    summarize: () => "Codemode (Lua)",
+    summarize: () => t("tool.summaryCodemode"),
     bodyComponent: CodemodeToolView,
   },
   codemode_wait: {

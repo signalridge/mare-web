@@ -69,7 +69,7 @@ The browser UI ships with typed English (`en`), Simplified Chinese (`zh-CN`), an
 3. `navigator.languages` (full tag, then primary subtag).
 4. English (`en`).
 
-The first host locale value seen records the baseline without clearing a local override; a later change to a different host locale value clears the local override and removes `mare:locale-override` so browsers stay aligned with `/language` in the host. Host-supplied notices, model replies, command names, option keys, and tool names are never translated on the client. To add a language, create `app/src/i18n/<code>.ts` satisfying `Messages`, register it in `SUPPORTED_LOCALES`, `LOCALE_LABELS`, `CATALOG_LOADERS`, and `matchSupportedLocale` in `app/src/i18n/index.ts`, and add an `<option>` in `SettingsView`.
+The first host locale value seen records the baseline without clearing a local override; a later change to a different host locale value clears the local override and removes `mare:locale-override` so browsers stay aligned with `/language` in the host. Host-supplied notices, model replies, command names, option keys, and tool names are never translated on the client. Sandboxed plugin panels receive only the active resolved locale via `@mare-web/panel-sdk` (`ctx.locale` / `ctx.onLocaleChange`); see [`packages/panel-sdk/README.md`](packages/panel-sdk/README.md). To add a language, create `app/src/i18n/<code>.ts` satisfying `Messages`, register it in `SUPPORTED_LOCALES`, `LOCALE_LABELS`, `CATALOG_LOADERS`, and `matchSupportedLocale` in `app/src/i18n/index.ts`, and add an `<option>` in `SettingsView`.
 
 ## License
 

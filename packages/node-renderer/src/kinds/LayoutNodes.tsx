@@ -16,6 +16,7 @@ import {
   type WireSplitNode,
 } from "../core";
 import { BidiLabel, BidiText } from "../BidiText";
+import { formatNodeLabel, useNodeRendererLabels } from "../labels";
 import { LineView, SpanList } from "./TextNodes";
 
 function prefersReducedMotion(): boolean {
@@ -193,6 +194,7 @@ function estimateNodeLines(node: WireNode, depth = 0): number {
 }
 
 export function ClipView(props: { node: WireClipNode; renderNode: (n: WireNode) => JSX.Element }) {
+  const labels = useNodeRendererLabels();
   const [expanded, setExpanded] = createSignal(false);
   const [boxClipped, setBoxClipped] = createSignal(false);
   let boxRef: HTMLDivElement | undefined;
@@ -309,15 +311,23 @@ export function ClipView(props: { node: WireClipNode; renderNode: (n: WireNode) 
           onClick={() => setExpanded((v) => !v)}
         >
           {expanded()
-            ? "Show fewer lines"
+            ? labels().showFewerLines
             : clippedInfo().arrayBacked
-              ? `… ${clippedInfo().hiddenCount} more ${clippedInfo().hiddenCount === 1 ? "line" : "lines"}`
-              : "… Show more"}
+              ? formatNodeLabel(
+                  clippedInfo().hiddenCount === 1
+                    ? labels().moreLinesOne
+                    : labels().moreLinesOther,
+                  { count: clippedInfo().hiddenCount },
+                )
+              : labels().showMore}
         </button>
       </Show>
       <Show when={omittedCount() > 0}>
         <div class="mare-node-clip-omitted">
-          … {omittedCount()} output {omittedCount() === 1 ? "line" : "lines"} omitted
+          {formatNodeLabel(
+            omittedCount() === 1 ? labels().omittedLinesOne : labels().omittedLinesOther,
+            { count: omittedCount() },
+          )}
         </div>
       </Show>
     </div>

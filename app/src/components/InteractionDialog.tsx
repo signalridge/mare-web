@@ -19,6 +19,14 @@ import type {
   UiSelectParams,
 } from "../rpc/types";
 import { focusElementSafely, isComposingKeyEvent, isUsableFocusElement } from "../lib/utils";
+import { t } from "../i18n";
+import {
+  formatElicitBoundError,
+  formatElicitItemsError,
+  formatElicitJsonError,
+  formatElicitLengthError,
+  formatElicitTypeError,
+} from "./interaction-dialog-helpers";
 import type { PendingDialog } from "../state/store";
 import { Button } from "./ui/button";
 import {
@@ -770,8 +778,10 @@ export function InteractionDialog(props: InteractionDialogProps) {
       const draft = questionAnswers()[key] ?? { selected: [], custom: "", skipped: false };
       const custom = draft.custom.trim();
       if (!allowSkip && (draft.skipped || (draft.selected.length === 0 && custom.length === 0))) {
-        const label = stripBidiControls(q.header || q.question || `Question ${idx + 1}`);
-        setQuestionsError(`Please answer "${label}" before submitting.`);
+        const label = stripBidiControls(
+          q.header || q.question || t("dialog.questionFallback", { index: idx + 1 }),
+        );
+        setQuestionsError(t("dialog.requiredQuestionError", { label }));
         return;
       }
       if (draft.skipped) {
@@ -821,7 +831,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
     const el = elicitationDialog();
     if (!el) return;
     if (isUnsafeElicitationUrl()) {
-      setElicitError("Blocked unsafe elicitation URL.");
+      setElicitError(t("dialog.unsafeElicitationUrl"));
       return;
     }
     const content: Record<string, unknown> = {};
@@ -843,23 +853,23 @@ export function InteractionDialog(props: InteractionDialogProps) {
         if (trimmed !== "" && trimmed !== undefined && trimmed !== null) {
           const num = Number(trimmed);
           if (!Number.isFinite(num) || (prop.type === "integer" && !Number.isInteger(num))) {
-            setElicitError(`"${label}" must be a valid ${prop.type}.`);
+            setElicitError(formatElicitTypeError(label, prop.type));
             return;
           }
           if (typeof prop.minimum === "number" && num < prop.minimum) {
-            setElicitError(`"${label}" must be >= ${prop.minimum}.`);
+            setElicitError(formatElicitBoundError(label, "min", prop.minimum));
             return;
           }
           if (typeof prop.exclusiveMinimum === "number" && num <= prop.exclusiveMinimum) {
-            setElicitError(`"${label}" must be > ${prop.exclusiveMinimum}.`);
+            setElicitError(formatElicitBoundError(label, "gt", prop.exclusiveMinimum));
             return;
           }
           if (typeof prop.maximum === "number" && num > prop.maximum) {
-            setElicitError(`"${label}" must be <= ${prop.maximum}.`);
+            setElicitError(formatElicitBoundError(label, "max", prop.maximum));
             return;
           }
           if (typeof prop.exclusiveMaximum === "number" && num >= prop.exclusiveMaximum) {
-            setElicitError(`"${label}" must be < ${prop.exclusiveMaximum}.`);
+            setElicitError(formatElicitBoundError(label, "lt", prop.exclusiveMaximum));
             return;
           }
           content[key] = num;
@@ -881,11 +891,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
           continue;
         }
         if (typeof prop.minItems === "number" && chosen.length < prop.minItems) {
-          setElicitError(`"${label}" requires at least ${prop.minItems} item(s).`);
+          setElicitError(formatElicitItemsError(label, "min", prop.minItems));
           return;
         }
         if (typeof prop.maxItems === "number" && chosen.length > prop.maxItems) {
-          setElicitError(`"${label}" allows at most ${prop.maxItems} item(s).`);
+          setElicitError(formatElicitItemsError(label, "max", prop.maxItems));
           return;
         }
         content[key] = chosen;
@@ -896,20 +906,20 @@ export function InteractionDialog(props: InteractionDialogProps) {
           try {
             parsed = JSON.parse(rawStr);
           } catch {
-            setElicitError(`"${label}" must be valid JSON.`);
+            setElicitError(formatElicitJsonError(label, "json"));
             return;
           }
           if (prop.type === "array") {
             if (!Array.isArray(parsed)) {
-              setElicitError(`"${label}" must be a JSON array.`);
+              setElicitError(formatElicitJsonError(label, "array"));
               return;
             }
             if (typeof prop.minItems === "number" && parsed.length < prop.minItems) {
-              setElicitError(`"${label}" requires at least ${prop.minItems} item(s).`);
+              setElicitError(formatElicitItemsError(label, "min", prop.minItems));
               return;
             }
             if (typeof prop.maxItems === "number" && parsed.length > prop.maxItems) {
-              setElicitError(`"${label}" allows at most ${prop.maxItems} item(s).`);
+              setElicitError(formatElicitItemsError(label, "max", prop.maxItems));
               return;
             }
           }
@@ -917,7 +927,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
             prop.type === "object" &&
             (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
           ) {
-            setElicitError(`"${label}" must be a JSON object.`);
+            setElicitError(formatElicitJsonError(label, "object"));
             return;
           }
           content[key] = parsed;
@@ -926,11 +936,11 @@ export function InteractionDialog(props: InteractionDialogProps) {
         if (raw.trim() !== "") {
           const codePointLen = [...raw].length;
           if (typeof prop.minLength === "number" && codePointLen < prop.minLength) {
-            setElicitError(`"${label}" must be at least ${prop.minLength} characters.`);
+            setElicitError(formatElicitLengthError(label, "min", prop.minLength));
             return;
           }
           if (typeof prop.maxLength === "number" && codePointLen > prop.maxLength) {
-            setElicitError(`"${label}" must be at most ${prop.maxLength} characters.`);
+            setElicitError(formatElicitLengthError(label, "max", prop.maxLength));
             return;
           }
           content[key] = raw;
@@ -940,7 +950,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
       }
 
       if ("const" in prop && content[key] !== undefined && !deepEqual(content[key], prop.const)) {
-        setElicitError(`"${label}" must equal ${JSON.stringify(prop.const)}.`);
+        setElicitError(t("dialog.elicitMustEqual", { label, value: JSON.stringify(prop.const) }));
         return;
       }
       if (
@@ -948,7 +958,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
         (content[key] === undefined ||
           (typeof content[key] === "string" && (content[key] as string).trim() === ""))
       ) {
-        setElicitError(`"${label}" is required.`);
+        setElicitError(t("dialog.elicitRequired", { label }));
         return;
       }
     }
@@ -1213,7 +1223,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                   data-component="dialog-provenance"
                 >
                   <span>
-                    From another session: <code><BidiLabel text={prov().sessionLabel} /></code>
+                    {t("dialog.fromOtherSession")} <code><BidiLabel text={prov().sessionLabel} /></code>
                   </span>
                   <Show when={props.onSwitchSession}>
                     <Button
@@ -1221,7 +1231,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       data-action="switch-dialog-session"
                       onClick={() => props.onSwitchSession?.(prov().sessionId)}
                     >
-                      Switch to session
+                      {t("dialog.switchToSession")}
                     </Button>
                   </Show>
                 </div>
@@ -1231,18 +1241,20 @@ export function InteractionDialog(props: InteractionDialogProps) {
             <Match when={props.dialog?.kind === "confirm"}>
               <>
                 <AppDialogHeader>
-                  <AppDialogTitle>Confirmation</AppDialogTitle>
+                  <AppDialogTitle>{t("dialog.confirmTitle")}</AppDialogTitle>
                 </AppDialogHeader>
                 <AppDialogBody>
                   <BidiText text={confirmDialog()?.params.prompt ?? ""} />
                 </AppDialogBody>
                 <AppDialogFooter>
-                  <Button onClick={() => confirmDialog()?.resolve({ confirmed: false })}>No</Button>
+                  <Button onClick={() => confirmDialog()?.resolve({ confirmed: false })}>
+                    {t("dialog.no")}
+                  </Button>
                   <Button
                     variant="primary"
                     onClick={() => confirmDialog()?.resolve({ confirmed: true })}
                   >
-                    Yes
+                    {t("dialog.yes")}
                   </Button>
                 </AppDialogFooter>
               </>
@@ -1255,7 +1267,9 @@ export function InteractionDialog(props: InteractionDialogProps) {
                     <BidiLabel
                       text={
                         textDialog()?.params.title ||
-                        (textDialog()?.kind === "editor" ? "Edit text" : "Input")
+                        (textDialog()?.kind === "editor"
+                          ? t("dialog.editTextTitle")
+                          : t("dialog.inputTitle"))
                       }
                     />
                   </AppDialogTitle>
@@ -1273,7 +1287,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           return p?.kind === "input" && p.params.secret ? "password" : "text";
                         })()}
                         class="sidebar-search"
-                        aria-label={stripBidiControls(textDialog()?.params.title || "Input")}
+                        aria-label={stripBidiControls(textDialog()?.params.title || t("dialog.inputTitle"))}
                         style={{ padding: "8px 10px", "font-size": "13.5px" }}
                         placeholder={(() => {
                           const p = textDialog();
@@ -1293,7 +1307,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         primaryFieldRef = el;
                       }}
                       class="sidebar-search"
-                      aria-label={stripBidiControls(textDialog()?.params.title || "Edit text")}
+                      aria-label={stripBidiControls(textDialog()?.params.title || t("dialog.editTextTitle"))}
                       rows={10}
                       style={{ "font-family": "var(--font-mono)", resize: "vertical" }}
                       value={textValue()}
@@ -1314,7 +1328,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                       data-component="editor-discard-confirm"
                       role="alert"
                     >
-                      <span>Discard unsaved edits?</span>
+                      <span>{t("dialog.discardUnsaved")}</span>
                       <div class="flex items-center gap-2">
                         <Button
                           ref={(el: HTMLButtonElement) => {
@@ -1326,22 +1340,22 @@ export function InteractionDialog(props: InteractionDialogProps) {
                             queueMicrotask(() => focusElementSafely(primaryFieldRef));
                           }}
                         >
-                          Keep editing
+                          {t("dialog.keepEditing")}
                         </Button>
                         <Button size="sm" variant="danger" onClick={cancel}>
-                          Discard
+                          {t("dialog.discard")}
                         </Button>
                       </div>
                     </div>
                   </Show>
                 </AppDialogBody>
                 <AppDialogFooter>
-                  <Button onClick={requestDialogCancel}>Cancel</Button>
+                  <Button onClick={requestDialogCancel}>{t("dialog.cancel")}</Button>
                   <Button
                     variant="primary"
                     onClick={() => textDialog()?.resolve({ text: textValue() })}
                   >
-                    Submit
+                    {t("dialog.submit")}
                   </Button>
                 </AppDialogFooter>
               </>
@@ -1366,7 +1380,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                 return (
                   <>
                     <AppDialogHeader>
-                      <AppDialogTitle><BidiLabel text={selectDialog()?.params.title || "Select"} /></AppDialogTitle>
+                      <AppDialogTitle><BidiLabel text={selectDialog()?.params.title || t("dialog.selectTitle")} /></AppDialogTitle>
                       <Show
                         when={
                           selectDialog()?.params.title_right !== undefined &&
@@ -1400,7 +1414,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         <div
                           class="select-tabs"
                           role="tablist"
-                          aria-label="Categories"
+                          aria-label={t("dialog.categoriesAria")}
                           onKeyDown={onTabKeyDown}
                         >
                           <For each={selectDialog()?.params.tabs}>
@@ -1448,7 +1462,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           type="text"
                           class="sidebar-search"
                           role={selectDialog()?.params.multi ? undefined : "combobox"}
-                          aria-label="Filter options"
+                          aria-label={t("dialog.filterOptionsAria")}
                           aria-controls={selectDialog()?.params.multi ? undefined : "select-options-list"}
                           aria-expanded={
                             selectDialog()?.params.multi ? undefined : filteredSelectItems().length > 0
@@ -1460,10 +1474,10 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           }
                           placeholder={
                             selectHasPlainKey()
-                              ? "Press / to filter options…"
+                              ? t("dialog.filterPressSlash")
                               : selectDialog()?.params.multi
-                                ? "Filter options… (Ctrl+Space to toggle)"
-                                : "Filter options…"
+                                ? t("dialog.filterMultiPlaceholder")
+                                : t("dialog.filterPlaceholder")
                           }
                           value={filterText()}
                           onFocus={() => {
@@ -1481,7 +1495,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           id="select-options-list"
                           role={selectDialog()?.params.multi ? "group" : "listbox"}
                           tabIndex={-1}
-                          aria-label={selectDialog()?.params.title || "Options"}
+                          aria-label={selectDialog()?.params.title || t("dialog.optionsAria")}
                           style={{ display: "flex", "flex-direction": "column", gap: "4px" }}
                           onFocus={() => {
                             lastFocusWasInSelectList = true;
@@ -1514,8 +1528,8 @@ export function InteractionDialog(props: InteractionDialogProps) {
                             fallback={
                               <div class="select-empty-state" role="status">
                                 {filterText().trim()
-                                  ? `No matching options for "${filterText().trim()}"`
-                                  : "No options available"}
+                                  ? t("dialog.noMatchingOptions", { query: filterText().trim() })
+                                  : t("dialog.noOptionsAvailable")}
                               </div>
                             }
                           >
@@ -1624,10 +1638,10 @@ export function InteractionDialog(props: InteractionDialogProps) {
                     <AppDialogFooter>
                       <Show when={selectDialog()?.params.multi}>
                         <span class="text-[12px] text-dim-foreground mr-auto">
-                          Space / Ctrl+Space to toggle · Enter to confirm
+                          {t("dialog.multiHint")}
                         </span>
                       </Show>
-                      <Button onClick={cancel}>Cancel</Button>
+                      <Button onClick={cancel}>{t("dialog.cancel")}</Button>
                       <For each={selectDialog()?.params.keys ?? []}>
                         {(k) => (
                           <Button
@@ -1658,7 +1672,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                           }}
                         >
                           {selectDialog()?.params.accept_label ||
-                            (selectDialog()?.params.multi ? "Confirm" : "Select")}
+                            (selectDialog()?.params.multi ? t("dialog.confirm") : t("dialog.select"))}
                         </Button>
                       </Show>
                     </AppDialogFooter>
@@ -1670,7 +1684,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
             <Match when={props.dialog?.kind === "questions"}>
               <>
                 <AppDialogHeader>
-                  <AppDialogTitle><BidiLabel text={questionsDialog()?.params.title || "Questions"} /></AppDialogTitle>
+                  <AppDialogTitle><BidiLabel text={questionsDialog()?.params.title || t("dialog.questionsTitle")} /></AppDialogTitle>
                 </AppDialogHeader>
                 <AppDialogBody>
                   <For each={questionsDialog()?.params.questions}>
@@ -1725,7 +1739,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                     })
                                   }
                                 >
-                                  {draft().skipped ? "Skipped" : "Skip"}
+                                  {draft().skipped ? t("dialog.skipped") : t("dialog.skip")}
                                 </Button>
                               </Show>
                             </div>
@@ -1789,7 +1803,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                                           );
                                         })()}
                                         <Show when={opt.recommended}>
-                                          <span class="rich-chip ml-1.5">Recommended</span>
+                                          <span class="rich-chip ml-1.5">{t("dialog.recommended")}</span>
                                         </Show>
                                       </div>
                                       <Show when={opt.description}>
@@ -1811,10 +1825,14 @@ export function InteractionDialog(props: InteractionDialogProps) {
                               type="text"
                               class="sidebar-search"
                               aria-label={stripBidiControls(
-                                q.options?.length ? `${q.question} (custom answer)` : q.question,
+                                q.options?.length
+                                  ? t("dialog.customAnswerSuffix", { question: q.question })
+                                  : q.question,
                               )}
                               placeholder={
-                                q.options?.length ? "Or enter custom answer…" : "Type your answer…"
+                                q.options?.length
+                                  ? t("dialog.customAnswerPlaceholder")
+                                  : t("dialog.typeAnswerPlaceholder")
                               }
                               value={draft().custom}
                               onInput={(e) => {
@@ -1844,9 +1862,9 @@ export function InteractionDialog(props: InteractionDialogProps) {
                   </Show>
                 </AppDialogBody>
                 <AppDialogFooter>
-                  <Button onClick={cancel}>Cancel</Button>
+                  <Button onClick={cancel}>{t("dialog.cancel")}</Button>
                   <Button variant="primary" onClick={submitQuestions}>
-                    Submit
+                    {t("dialog.submit")}
                   </Button>
                 </AppDialogFooter>
               </>
@@ -1856,7 +1874,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
               <>
                 <AppDialogHeader>
                   <AppDialogTitle>
-                    MCP Request · <BidiLabel text={elicitationDialog()?.params.server ?? ""} />
+                    {t("dialog.mcpRequestTitle")} <BidiLabel text={elicitationDialog()?.params.server ?? ""} />
                   </AppDialogTitle>
                 </AppDialogHeader>
                 <AppDialogBody>
@@ -1869,7 +1887,7 @@ export function InteractionDialog(props: InteractionDialogProps) {
                         when={parseSafeHttpUrl(rawUrl())}
                         fallback={
                           <div class="notice-card error" data-component="unsafe-url-warning">
-                            <strong>Blocked unsafe URL:</strong> <code><BidiLabel text={rawUrl()} /></code>
+                            <strong>{t("dialog.blockedUnsafeUrl")}</strong> <code><BidiLabel text={rawUrl()} /></code>
                           </div>
                         }
                       >
@@ -2102,14 +2120,14 @@ export function InteractionDialog(props: InteractionDialogProps) {
                 </AppDialogBody>
                 <AppDialogFooter>
                   <Button onClick={() => elicitationDialog()?.resolve({ action: "decline" })}>
-                    Decline
+                    {t("dialog.decline")}
                   </Button>
                   <Button
                     variant="primary"
                     disabled={isUnsafeElicitationUrl()}
                     onClick={submitElicitation}
                   >
-                    Accept
+                    {t("dialog.accept")}
                   </Button>
                 </AppDialogFooter>
               </>

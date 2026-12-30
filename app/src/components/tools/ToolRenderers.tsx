@@ -1,6 +1,8 @@
 import { BidiLabel, BidiText, stripBidiControls } from "@mare-web/node-renderer";
 import { FileCode2, FileDiff, FilePlus2, FileText, Terminal } from "lucide-solid";
 import { createMemo, For, Show, type JSX } from "solid-js";
+import { t, tCount } from "../../i18n";
+import { formatStatusLabel } from "../../i18n/format";
 import { asRecord, countDiffLines, formatWorkspaceRelativePath, getDiffLineTexts } from "../../lib/utils";
 import type { ToolCallView } from "../../state/timeline";
 import { DiffView, type DiffViewProps } from "../DiffView";
@@ -114,7 +116,11 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
         <div class="rich-tool-panel" data-rich-tool="todo">
           <div class="rich-tool-header">
             <span class="font-medium text-foreground tabular-nums">
-              Tasks · {m().doneCount}/{m().items.length} completed ({m().pct}%)
+              {t("tool.todoHeader", {
+                done: m().doneCount,
+                total: m().items.length,
+                pct: m().pct,
+              })}
             </span>
             <div class="todo-progress-track" aria-hidden="true">
               <div class="todo-progress-fill" style={{ transform: `scaleX(${m().pct / 100})` }} />
@@ -125,7 +131,7 @@ export function TodoToolView(props: { tool: ToolCallView }): JSX.Element | null 
           </Show>
           <Show
             when={m().items.length > 0}
-            fallback={<div class="text-[13px] text-dim-foreground">Checklist cleared.</div>}
+            fallback={<div class="text-[13px] text-dim-foreground">{t("tool.todoCleared")}</div>}
           >
             <ul class="rich-list m-0 p-0 list-none">
               <For each={m().items}>
@@ -182,9 +188,9 @@ export function PlanToolView(props: { tool: ToolCallView }): JSX.Element | null 
       {(m) => (
         <div class="rich-tool-panel" data-rich-tool="plan">
           <div class="rich-tool-header">
-            <span class="font-medium text-foreground">Implementation plan</span>
+            <span class="font-medium text-foreground">{t("tool.planTitle")}</span>
             <span class={`tool-meta-inline ${props.tool.isError ? "text-destructive" : "text-success"}`}>
-              {props.tool.isError ? "Needs revision" : props.tool.status}
+              {props.tool.isError ? t("tool.planNeedsRevision") : formatStatusLabel(props.tool.status)}
             </span>
           </div>
           <Show when={m().planText}>
@@ -242,28 +248,28 @@ export function GoalToolView(props: { tool: ToolCallView }): JSX.Element | null 
       {(m) => (
         <div class="rich-tool-panel" data-rich-tool="goal">
           <div class="rich-tool-header">
-            <span class="font-medium text-foreground"><BidiLabel text={m().objective || "Active goal"} /></span>
-            <span class="tool-meta-inline"><BidiLabel text={m().status} /></span>
+            <span class="font-medium text-foreground"><BidiLabel text={m().objective || t("tool.goalFallback")} /></span>
+            <span class="tool-meta-inline"><BidiLabel text={formatStatusLabel(m().status)} /></span>
           </div>
           <div class="flex flex-wrap gap-3 text-[13px] text-muted-foreground tabular-nums">
             <Show when={m().usedTokens !== undefined || m().budgetTokens !== undefined}>
               <span>
-                Tokens: {m().usedTokens ?? 0}
+                {t("tool.goalTokens")} {m().usedTokens ?? 0}
                 {m().budgetTokens !== undefined ? ` / ${m().budgetTokens}` : ""}
               </span>
             </Show>
             <Show when={m().rounds !== undefined || m().maxRounds !== undefined}>
               <span>
-                Rounds: {m().rounds ?? 0}
+                {t("tool.goalRounds")} {m().rounds ?? 0}
                 {m().maxRounds !== undefined ? ` / ${m().maxRounds}` : ""}
               </span>
             </Show>
             <Show when={m().timeSec !== undefined}>
-              <span>Elapsed: {m().timeSec!.toFixed(1)}s</span>
+              <span>{t("tool.goalElapsed", { secs: m().timeSec!.toFixed(1) })}</span>
             </Show>
           </div>
           <Show when={m().blockerMessage}>
-            {(msg) => <div class="text-[13px] text-warning">Blocker: <BidiText text={msg()} /></div>}
+            {(msg) => <div class="text-[13px] text-warning">{t("tool.goalBlocker")} <BidiText text={msg()} /></div>}
           </Show>
         </div>
       )}
@@ -293,7 +299,7 @@ function formatAskUserAnswerValue(value: unknown): string | undefined {
         ? rec.custom.trim()
         : undefined;
     const parts = [...selected, ...(custom ? [custom] : [])];
-    return parts.length > 0 ? parts.join(", ") : "Skipped";
+    return parts.length > 0 ? parts.join(", ") : t("tool.skipped");
   }
   return JSON.stringify(value);
 }
@@ -359,7 +365,7 @@ export function AskUserQuestionView(props: { tool: ToolCallView }): JSX.Element 
                 <Show when={answerFor(q, idx())}>
                   {(formatted) => (
                     <div class="text-[13px] text-foreground font-medium">
-                      Answer: <BidiText text={formatted()} />
+                      {t("tool.answerLabel")} <BidiText text={formatted()} />
                     </div>
                   )}
                 </Show>
@@ -394,7 +400,7 @@ export function MermaidToolView(props: { tool: ToolCallView }): JSX.Element | nu
                 <Show when={img.data}>
                   <img
                     src={`data:${img.mime};base64,${img.data}`}
-                    alt={img.path ? stripBidiControls(img.path) : "Mermaid artifact"}
+                    alt={img.path ? stripBidiControls(img.path) : t("tool.mermaidAlt")}
                     class="max-w-full rounded-sm border border-border"
                   />
                 </Show>
@@ -479,7 +485,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
                     </Show>
                     <Show when={s().exitCode !== undefined}>
                       <span class={`tool-meta-inline ${s().exitCode === 0 ? "text-success" : "text-destructive"}`}>
-                        exit {s().exitCode}
+                        {t("tool.exitCode", { code: s().exitCode! })}
                       </span>
                     </Show>
                   </div>
@@ -502,12 +508,12 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
           <div class="rich-tool-panel" data-rich-tool="terminal-list">
             <div class="rich-tool-header">
               <span class="font-medium text-foreground tabular-nums">
-                {rows().length} active item{rows().length === 1 ? "" : "s"}
+                {tCount(rows().length, "tool.activeItemsOne", "tool.activeItemsOther")}
               </span>
             </div>
             <Show
               when={rows().length > 0}
-              fallback={<div class="text-[13px] text-dim-foreground">No active terminals or jobs.</div>}
+              fallback={<div class="text-[13px] text-dim-foreground">{t("tool.noActiveTerminals")}</div>}
             >
               <ul class="rich-list m-0 p-0 list-none">
                 <For each={rows()}>
@@ -519,7 +525,7 @@ export function TerminalToolView(props: { tool: ToolCallView }): JSX.Element | n
                       <span class="text-[13px] text-muted-foreground truncate flex-1">
                         <BidiLabel text={String(r.cwd ?? r.command ?? "")} />
                       </span>
-                      <span class="tool-meta-inline">{String(r.status ?? r.state ?? "live")}</span>
+                      <span class="tool-meta-inline">{formatStatusLabel(String(r.status ?? r.state ?? "live"))}</span>
                     </li>
                   )}
                 </For>
@@ -551,8 +557,8 @@ export function CodemodeToolView(props: { tool: ToolCallView }): JSX.Element | n
           <Show when={m().cellId}>
             {(cellId) => (
               <div class="rich-tool-header">
-                <span class="font-mono text-[13px] text-muted-foreground">cell {cellId()}</span>
-                <span class="tool-meta-inline">{props.tool.status}</span>
+                <span class="font-mono text-[13px] text-muted-foreground">{t("tool.cellLabel", { id: cellId() })}</span>
+                <span class="tool-meta-inline">{formatStatusLabel(props.tool.status)}</span>
               </div>
             )}
           </Show>
@@ -562,7 +568,7 @@ export function CodemodeToolView(props: { tool: ToolCallView }): JSX.Element | n
           <Show when={m().out}>
             {(out) => (
               <div class="tool-section">
-                <div class="tool-section-label">Cell output</div>
+                <div class="tool-section-label">{t("tool.cellOutput")}</div>
                 <pre class="tool-pre"><BidiText text={out()} /></pre>
               </div>
             )}
@@ -617,10 +623,10 @@ export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | n
                       {(subagentId) => <span class="font-mono text-[13px] text-dim-foreground">{subagentId()}</span>}
                     </Show>
                   </div>
-                  <span class="tool-meta-inline">{s().status}</span>
+                  <span class="tool-meta-inline">{formatStatusLabel(s().status)}</span>
                 </div>
                 <Show when={s().prompt}>
-                  {(prompt) => <div class="text-[13px] text-muted-foreground">Prompt: <BidiText text={prompt()} /></div>}
+                  {(prompt) => <div class="text-[13px] text-muted-foreground">{t("tool.promptLabel")} <BidiText text={prompt()} /></div>}
                 </Show>
                 <Show when={s().text}>
                   {(text) => (
@@ -651,7 +657,7 @@ export function SubagentToolView(props: { tool: ToolCallView }): JSX.Element | n
                   <span class="text-[13px] text-muted-foreground flex-1 truncate">
                     {String(a.model ?? "")}
                   </span>
-                  <span class="tool-meta-inline">{String(a.status ?? "unknown")}</span>
+                  <span class="tool-meta-inline">{formatStatusLabel(String(a.status ?? "unknown"))}</span>
                 </div>
               )}
             </For>
@@ -767,7 +773,7 @@ export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Elemen
         <span class="font-medium text-foreground">
           {vm().query ? (
             <>
-              Query: “<BidiLabel text={vm().query!} />”
+              {t("tool.queryLabel")} “<BidiLabel text={vm().query!} />”
             </>
           ) : (
             props.tool.name
@@ -776,14 +782,14 @@ export function SessionSearchToolView(props: { tool: ToolCallView }): JSX.Elemen
         <Show when={vm().hits}>
           {(hits) => (
             <span class="tool-meta-inline tabular-nums">
-              {hits().length} {hits().length === 1 ? "match" : "matches"}
+              {tCount(hits().length, "tool.matchesOne", "tool.matchesOther")}
             </span>
           )}
         </Show>
       </div>
       <Show
         when={vm().hits && vm().hits!.length > 0}
-        fallback={<pre class="tool-pre"><BidiText text={vm().rawOut || "No matches returned"} /></pre>}
+        fallback={<pre class="tool-pre"><BidiText text={vm().rawOut || t("tool.noMatches")} /></pre>}
       >
         <ul class="rich-list m-0 p-0 list-none">
           <For each={vm().rows}>
@@ -827,7 +833,7 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
       <Show when={vm().action}>
         {(action) => (
           <div class="rich-tool-header">
-            <span class="font-medium text-foreground">Action: {action()}</span>
+            <span class="font-medium text-foreground">{t("tool.actionLabel", { action: action() })}</span>
             <Show when={vm().branch}>
               {(branch) => <span class="tool-meta-inline font-mono">{branch()}</span>}
             </Show>
@@ -849,7 +855,7 @@ export function WorktreeToolView(props: { tool: ToolCallView }): JSX.Element | n
                   <BidiLabel text={String(w.path ?? "")} />
                 </span>
                 <Show when={w.dirty}>
-                  <span class="tool-meta-inline text-warning">dirty</span>
+                  <span class="tool-meta-inline text-warning">{t("tool.dirty")}</span>
                 </Show>
               </li>
             )}
@@ -878,7 +884,7 @@ export function PeersToolView(props: { tool: ToolCallView }): JSX.Element | null
     <div class="rich-tool-panel" data-rich-tool="peers">
       <Show
         when={vm().peers && vm().peers!.length > 0}
-        fallback={<pre class="tool-pre"><BidiText text={vm().rawOut || "No active peers"} /></pre>}
+        fallback={<pre class="tool-pre"><BidiText text={vm().rawOut || t("tool.noActivePeers")} /></pre>}
       >
         <ul class="rich-list m-0 p-0 list-none">
           <For each={vm().peers ?? []}>
@@ -890,7 +896,7 @@ export function PeersToolView(props: { tool: ToolCallView }): JSX.Element | null
                 <span class="text-[13px] text-muted-foreground truncate flex-1">
                   <BidiLabel text={String(p.cwd ?? "")} />
                 </span>
-                <span class="tool-meta-inline">{String(p.status ?? p.state ?? "online")}</span>
+                <span class="tool-meta-inline">{formatStatusLabel(String(p.status ?? p.state ?? "online"))}</span>
               </li>
             )}
           </For>
@@ -922,19 +928,19 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
   return (
     <div class="rich-tool-panel" data-rich-tool="schedule">
       <Show when={vm().single}>
-        {(t) => (
+        {(task) => (
           <div class="rich-qa-row">
             <div class="flex items-center justify-between gap-2">
-              <span class="font-medium text-foreground"><BidiLabel text={String(t().title ?? "Scheduled job")} /></span>
-              <Show when={typeof t().active === "boolean"}>
-                <span class={`tool-meta-inline ${t().active ? "text-success" : "text-dim-foreground"}`}>
-                  {t().active ? "active" : "paused"}
+              <span class="font-medium text-foreground"><BidiLabel text={String(task().title ?? t("tool.scheduledJob"))} /></span>
+              <Show when={typeof task().active === "boolean"}>
+                <span class={`tool-meta-inline ${task().active ? "text-success" : "text-dim-foreground"}`}>
+                  {formatStatusLabel(task().active ? "active" : "paused")}
                 </span>
               </Show>
             </div>
-            <Show when={typeof (t().rrule ?? asRecord(t().timing)?.rrule) === "string"}>
+            <Show when={typeof (task().rrule ?? asRecord(task().timing)?.rrule) === "string"}>
               <code class="font-mono text-[13px] text-muted-foreground">
-                {String(t().rrule ?? asRecord(t().timing)?.rrule)}
+                {String(task().rrule ?? asRecord(task().timing)?.rrule)}
               </code>
             </Show>
           </div>
@@ -943,12 +949,12 @@ export function ScheduleToolView(props: { tool: ToolCallView }): JSX.Element | n
       <Show when={vm().tasks && vm().tasks!.length > 0}>
         <ul class="rich-list m-0 p-0 list-none">
           <For each={vm().tasks ?? []}>
-            {(t) => (
+            {(task) => (
               <li class="rich-list-row">
                 <span class="font-medium text-foreground truncate flex-1">
-                  <BidiLabel text={String(t.title ?? t.id ?? "task")} />
+                  <BidiLabel text={String(task.title ?? task.id ?? "task")} />
                 </span>
-                <span class="tool-meta-inline">{t.active === false ? "paused" : "active"}</span>
+                <span class="tool-meta-inline">{formatStatusLabel(task.active === false ? "paused" : "active")}</span>
               </li>
             )}
           </For>
@@ -1113,7 +1119,7 @@ export function SpillToolView(props: { tool: ToolCallView }): JSX.Element | null
             <code class="font-mono text-[13px] text-foreground font-medium"><BidiLabel text={m().handle || "spill"} /></code>
             <Show when={m().offset !== undefined}>
               <span class="tool-meta-inline tabular-nums">
-                offset {String(m().offset)} · limit {String(m().limit ?? "")}
+                {t("tool.offsetLimit", { offset: String(m().offset), limit: String(m().limit ?? "") })}
               </span>
             </Show>
           </div>
@@ -1197,8 +1203,8 @@ export function getRichToolHighlightTexts(
     const status = typeof goal?.status === "string" ? goal.status : String(tool.arguments?.status ?? "active");
     const blocker = asRecord(goal?.blocker);
     return [
-      objective || "Active goal",
-      status,
+      objective || t("tool.goalFallback"),
+      formatStatusLabel(status),
       ...(blocker && typeof blocker.message === "string" ? [blocker.message] : []),
     ];
   }
@@ -1291,7 +1297,7 @@ export function getRichToolHighlightTexts(
         if (typeof snippet === "string") out.push(snippet);
       }
     } else {
-      out.push(rawOutputText(tool) || "No matches returned");
+      out.push(rawOutputText(tool) || t("tool.noMatches"));
     }
     return out;
   }
@@ -1324,7 +1330,7 @@ export function getRichToolHighlightTexts(
       }
       return out;
     }
-    return [rawOutputText(tool) || "No active peers"];
+    return [rawOutputText(tool) || t("tool.noActivePeers")];
   }
 
   if (n.startsWith("schedule_")) {
@@ -1340,7 +1346,7 @@ export function getRichToolHighlightTexts(
         ? { ...tool.arguments, ...payload }
         : null);
     const out: string[] = [];
-    if (single) out.push(String(single.title ?? "Scheduled job"));
+    if (single) out.push(String(single.title ?? t("tool.scheduledJob")));
     if (tasks && tasks.length > 0) {
       for (const t of tasks.map((x) => asRecord(x)).filter((x): x is Record<string, unknown> => Boolean(x))) {
         out.push(String(t.title ?? t.id ?? "task"));

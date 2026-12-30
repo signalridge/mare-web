@@ -15,8 +15,10 @@ import {
   BidiLabel,
   BidiText,
   MareThemeProvider,
+  NodeRendererLabelsProvider,
   resolveThemeAppearance,
   stripBidiControls,
+  type NodeRendererLabels,
 } from "@mare-web/node-renderer";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
@@ -48,7 +50,8 @@ import {
   summarizeFileChangeTotals,
 } from "./components/tool-registry";
 import { titleFor } from "./state/attention";
-import { t } from "./i18n";
+import { locale, t, tCount } from "./i18n";
+import { createStableAnnouncement } from "./i18n/format";
 import { hasOlder } from "./state/historyWindow";
 import { resolveSessionDisplayTitle } from "./state/composerDrafts";
 import { createMareStore, type MareStore, type ModelTargetScope } from "./state/store";
@@ -690,7 +693,7 @@ export function App(props: AppProps) {
   const stepEffort = (delta: -1 | 1) => {
     const efforts = store.currentModel()?.efforts ?? [];
     if (efforts.length === 0) {
-      store.notify("Current model does not support reasoning effort levels.", "info");
+      store.notify(t("app.noReasoningEffortNotice"), "info");
       return;
     }
     const cur = store.currentEffort();
@@ -709,7 +712,8 @@ export function App(props: AppProps) {
       {
         id: "action:new-session",
         category: "Action",
-        title: "New session",
+        title: t("palette.newSession"),
+        searchText: "New session",
         shortcut: "Ctrl+Shift+O",
         run: () => {
           sidebarApi?.clearFilter?.();
@@ -719,65 +723,87 @@ export function App(props: AppProps) {
       {
         id: "action:toggle-sidebar",
         category: "Action",
-        title: "Toggle sessions sidebar",
+        title: t("palette.toggleSidebar"),
+        searchText: "Toggle sessions sidebar",
         shortcut: "Ctrl+B",
         run: () => toggleSidebar(),
       },
       {
         id: "action:toggle-inspector",
         category: "Action",
-        title: "Toggle workbench inspector",
+        title: t("palette.toggleInspector"),
+        searchText: "Toggle workbench inspector",
         shortcut: "Ctrl+I",
         run: () => toggleInspector(),
       },
       {
         id: "action:inspector-changes",
         category: "Action",
-        title: "Inspect modified files & diffs",
+        title: t("palette.inspectorChanges"),
+        searchText: "Inspect modified files & diffs",
         run: () => openInspectorTab("changes"),
       },
       {
         id: "action:inspector-tasks",
         category: "Action",
-        title: "Inspect tasks & subagents",
+        title: t("palette.inspectorTasks"),
+        searchText: "Inspect tasks & subagents",
         run: () => openInspectorTab("tasks"),
       },
       {
         id: "action:inspector-runtime",
         category: "Action",
-        title: "Inspect runtime, rate limits & provenance",
+        title: t("palette.inspectorRuntime"),
+        searchText: "Inspect runtime, rate limits & provenance",
         run: () => openInspectorTab("runtime"),
       },
       {
         id: "action:search-transcript",
         category: "Action",
-        title: "Search conversation transcript",
+        title: t("palette.searchTranscript"),
+        searchText: "Search conversation transcript",
         shortcut: "Ctrl+F",
         run: () => openSearch(),
       },
       {
         id: "action:toggle-appearance",
         category: "Action",
-        title: `Switch to ${effectiveAppearance() === "dark" ? "light" : "dark"} appearance`,
+        title:
+          effectiveAppearance() === "dark"
+            ? t("palette.switchToLight")
+            : t("palette.switchToDark"),
+        searchText:
+          effectiveAppearance() === "dark"
+            ? "Switch to light appearance"
+            : "Switch to dark appearance",
         run: () => toggleAppearance(),
       },
       {
         id: "action:toggle-shell-theme",
         category: "Action",
-        title: `Switch web shell to ${shellTheme() === "studio" ? "TUI" : "Studio"} theme`,
+        title:
+          shellTheme() === "studio"
+            ? t("palette.switchToTuiTheme")
+            : t("palette.switchToStudioTheme"),
+        searchText:
+          shellTheme() === "studio"
+            ? "Switch web shell to TUI theme"
+            : "Switch web shell to Studio theme",
         run: () => toggleShellTheme(),
       },
       {
         id: "action:model-picker",
         category: "Action",
-        title: "Select model & reasoning effort",
+        title: t("palette.modelPicker"),
+        searchText: "Select model & reasoning effort",
         shortcut: "Alt+P",
         run: () => statusTriggers?.openModel(),
       },
       {
         id: "action:cycle-model",
         category: "Action",
-        title: "Cycle ready model",
+        title: t("palette.cycleModel"),
+        searchText: "Cycle ready model",
         shortcut: "Alt+M",
         run: () => cycleModel(),
       },
@@ -786,14 +812,16 @@ export function App(props: AppProps) {
             {
               id: "action:effort-up",
               category: "Action" as const,
-              title: "Raise reasoning effort",
+              title: t("palette.effortUp"),
+              searchText: "Raise reasoning effort",
               shortcut: "Alt+.",
               run: () => stepEffort(1),
             },
             {
               id: "action:effort-down",
               category: "Action" as const,
-              title: "Lower reasoning effort",
+              title: t("palette.effortDown"),
+              searchText: "Lower reasoning effort",
               shortcut: "Alt+,",
               run: () => stepEffort(-1),
             },
@@ -802,38 +830,44 @@ export function App(props: AppProps) {
       {
         id: "action:permission-picker",
         category: "Action",
-        title: "Switch permission preset",
+        title: t("palette.permissionPicker"),
+        searchText: "Switch permission preset",
         run: () => statusTriggers?.openPermission(),
       },
       {
         id: "action:toggle-expand",
         category: "Action",
-        title: "Expand / collapse reasoning & tool cards",
+        title: t("palette.toggleExpand"),
+        searchText: "Expand / collapse reasoning & tool cards",
         shortcut: "Ctrl+O",
         run: () => toggleExpandAll(),
       },
       {
         id: "action:open-plugins",
         category: "Action",
-        title: "Open Plugins manager",
+        title: t("palette.openPlugins"),
+        searchText: "Open Plugins manager",
         run: () => navigateView("plugins"),
       },
       {
         id: "action:open-mcp",
         category: "Action",
-        title: "Open MCP Servers",
+        title: t("palette.openMcp"),
+        searchText: "Open MCP Servers",
         run: () => navigateView("mcp"),
       },
       {
         id: "action:open-settings",
         category: "Action",
-        title: "Open Settings & runtime options",
+        title: t("palette.openSettings"),
+        searchText: "Open Settings & runtime options",
         run: () => navigateView("settings"),
       },
       {
         id: "action:focus-composer",
         category: "Action",
-        title: "Focus message input",
+        title: t("palette.focusComposer"),
+        searchText: "Focus message input",
         run: () => {
           requestViewChange("thread", () => queueMicrotask(() => composerApi?.focus()));
         },
@@ -843,7 +877,8 @@ export function App(props: AppProps) {
       items.unshift({
         id: "action:cancel-turn",
         category: "Action",
-        title: "Cancel active turn",
+        title: t("palette.cancelTurn"),
+        searchText: "Cancel active turn",
         shortcut: "Esc",
         run: () => void store.cancelTurn(),
       });
@@ -868,8 +903,9 @@ export function App(props: AppProps) {
       items.push({
         id: `panel:${panel.plugin}:${panel.panel_id}`,
         category: "Panel",
-        title: `Open panel: ${panel.title}`,
-        subtitle: `${panel.plugin}/${panel.panel_id} · ${panel.scope} · ${panel.slot}${panel.ready ? "" : " (unavailable)"}`,
+        title: t("palette.openPanelTitle", { title: panel.title }),
+        searchText: `Open panel: ${panel.title}`,
+        subtitle: `${panel.plugin}/${panel.panel_id} · ${panel.scope} · ${panel.slot}${panel.ready ? "" : t("palette.panelUnavailableSuffix")}`,
         run: () => {
           if (panel.slot === "main") {
             requestViewChange("thread", () => {
@@ -903,7 +939,8 @@ export function App(props: AppProps) {
       items.push({
         id: "action:archive-session",
         category: "Action",
-        title: "Archive current session",
+        title: t("palette.archiveSession"),
+        searchText: "Archive current session",
         run: () => {
           const sid = store.activeSession()?.session_id;
           if (!sid) return;
@@ -917,7 +954,8 @@ export function App(props: AppProps) {
     items.push({
       id: "action:view-archived-sessions",
       category: "Action",
-      title: "View archived sessions",
+      title: t("palette.viewArchived"),
+      searchText: "View archived sessions",
       run: () => {
         setSidebarOpen(true);
         sidebarApi?.openArchived();
@@ -927,21 +965,24 @@ export function App(props: AppProps) {
       {
         id: "shortcut:palette",
         category: "Shortcut",
-        title: "Command palette / shortcut help",
+        title: t("palette.shortcutPalette"),
+        searchText: "Command palette / shortcut help",
         shortcut: "Ctrl+K / ?",
         run: () => void setPaletteOpen(true),
       },
       {
         id: "shortcut:steer",
         category: "Shortcut",
-        title: "Steer running turn (in composer)",
+        title: t("palette.shortcutSteer"),
+        searchText: "Steer running turn (in composer)",
         shortcut: "Ctrl+S",
         run: () => composerApi?.focus(),
       },
       {
         id: "shortcut:followup",
         category: "Shortcut",
-        title: "Queue follow-up while running (in composer)",
+        title: t("palette.shortcutFollowup"),
+        searchText: "Queue follow-up while running (in composer)",
         shortcut: "Alt+Enter",
         run: () => composerApi?.focus(),
       },
@@ -1223,9 +1264,42 @@ export function App(props: AppProps) {
 
   const sessionTitleTooltip = () => {
     const s = store.activeSession();
-    if (!s) return "Click to rename thread";
-    return `${sessionTitle()} (${s.session_id.slice(0, 8)}) · ${stripBidiControls(s.cwd)}\nClick to rename`;
+    if (!s) return t("app.renameSessionTitle");
+    return `${sessionTitle()} (${s.session_id.slice(0, 8)}) · ${stripBidiControls(s.cwd)}\n${t("app.renameSessionTooltip")}`;
   };
+
+  const liveStatusAnnouncement = createStableAnnouncement(
+    () =>
+      store.busy()
+        ? "working"
+        : `${store.connectionState()}\u0000${store.activeSession()?.session_id ?? ""}\u0000${store.activeSession()?.name ?? ""}`,
+    () =>
+      store.busy() ? t("connection.assistantWorking") : `${connLabel()} · ${sessionTitle()}`,
+  );
+
+  const rendererLabels = createMemo<Partial<NodeRendererLabels>>(() => ({
+    copy: t("renderer.copy"),
+    copied: t("renderer.copied"),
+    codeCopiedAnnouncement: t("renderer.codeCopiedAnnouncement"),
+    codeBlockAria: t("renderer.codeBlockAria"),
+    markReviewed: t("renderer.markReviewed"),
+    diffLinesAria: t("renderer.diffLinesAria"),
+    showAllLines: t("renderer.showAllLines"),
+    showFewerLines: t("renderer.showFewerLines"),
+    moreLinesOne: t("renderer.moreLinesOne"),
+    moreLinesOther: t("renderer.moreLinesOther"),
+    showMore: t("renderer.showMore"),
+    omittedLinesOne: t("renderer.omittedLinesOne"),
+    omittedLinesOther: t("renderer.omittedLinesOther"),
+    checklistDone: t("renderer.checklistDone"),
+    checklistActive: t("renderer.checklistActive"),
+    checklistPending: t("renderer.checklistPending"),
+    unsupportedNode: t("renderer.unsupportedNode"),
+    imageFallback: t("renderer.imageFallback"),
+    imageFallbackKeyed: t("renderer.imageFallbackKeyed"),
+    imageAlt: t("renderer.imageAlt"),
+    imageAltId: t("renderer.imageAltId"),
+  }));
 
   createEffect(() => {
     store.setAttentionClickHandler((kind) => {
@@ -1373,6 +1447,7 @@ export function App(props: AppProps) {
 
   return (
     <MareThemeProvider theme={store.theme()} appearanceOverride={resolvedAppearanceOverride()}>
+      <NodeRendererLabelsProvider labels={rendererLabels}>
       <div
         class="app-layout"
         data-component="mare-app"
@@ -1384,10 +1459,10 @@ export function App(props: AppProps) {
         data-inspector-open={inspectorOpen() && !narrowViewport() ? "true" : undefined}
       >
         <a href="#main-timeline" class="skip-link">
-          Skip to conversation
+          {t("app.skipToConversation")}
         </a>
         <a href="#composer-input" class="skip-link">
-          Skip to message input
+          {t("app.skipToComposer")}
         </a>
         <Show when={sidebarOpen() && isNarrowViewport()}>
           <div
@@ -1471,10 +1546,10 @@ export function App(props: AppProps) {
                   type="button"
                   class="icon-btn btn-icon-sm"
                   onClick={toggleSidebar}
-                  aria-label="Toggle sessions sidebar"
+                  aria-label={t("app.toggleSidebar")}
                   aria-expanded={sidebarOpen()}
                   aria-controls="sessions-sidebar"
-                  title="Toggle sessions sidebar (Ctrl+B)"
+                  title={t("app.toggleSidebarTitle")}
                 >
                   <PanelLeft size={16} aria-hidden="true" />
                 </button>
@@ -1500,7 +1575,7 @@ export function App(props: AppProps) {
                       });
                     }}
                     type="text"
-                    aria-label="Rename session"
+                    aria-label={t("app.renameSessionAria")}
                     class="sidebar-search"
                     style={{ width: "clamp(120px, 32vw, 220px)" }}
                     disabled={store.sessionLoading()}
@@ -1527,7 +1602,7 @@ export function App(props: AppProps) {
                   ref={sessionTitleBtnRef}
                   type="button"
                   class="session-title-btn"
-                  aria-label={`${sessionTitle()}, rename session`}
+                  aria-label={t("app.sessionTitleRenameAria", { title: sessionTitle() })}
                   disabled={store.sessionLoading()}
                   onClick={startRename}
                   title={sessionTitleTooltip()}
@@ -1567,9 +1642,9 @@ export function App(props: AppProps) {
               <button
                 type="button"
                 class={`icon-btn btn-icon-sm ${searchOpen() ? "is-active" : ""}`}
-                aria-label="Search transcript"
+                aria-label={t("app.searchTranscriptAria")}
                 aria-pressed={searchOpen()}
-                title="Search conversation (Ctrl+F)"
+                title={t("app.searchTranscriptTitle")}
                 onClick={() => {
                   if (searchOpen()) closeSearch(true);
                   else openSearch();
@@ -1581,8 +1656,12 @@ export function App(props: AppProps) {
               <button
                 type="button"
                 class="icon-btn btn-icon-sm"
-                aria-label={`Switch to ${effectiveAppearance() === "dark" ? "light" : "dark"} mode`}
-                title="Toggle appearance"
+                aria-label={
+                  effectiveAppearance() === "dark"
+                    ? t("app.switchToLightAria")
+                    : t("app.switchToDarkAria")
+                }
+                title={t("app.toggleAppearanceTitle")}
                 onClick={toggleAppearance}
               >
                 {effectiveAppearance() === "dark" ? (
@@ -1595,8 +1674,8 @@ export function App(props: AppProps) {
               <button
                 type="button"
                 class="icon-btn btn-icon-sm"
-                aria-label="Open command palette"
-                title="Command palette & shortcuts (Ctrl+K or ?)"
+                aria-label={t("app.openPaletteAria")}
+                title={t("app.openPaletteTitle")}
                 onClick={() => setPaletteOpen(true)}
               >
                 <Command size={15} aria-hidden="true" />
@@ -1607,10 +1686,10 @@ export function App(props: AppProps) {
                 type="button"
                 class={`icon-btn btn-icon-sm ${inspectorOpen() ? "is-active" : ""}`}
                 onClick={toggleInspector}
-                aria-label="Toggle workbench inspector"
+                aria-label={t("app.toggleInspectorAria")}
                 aria-expanded={inspectorOpen()}
                 aria-controls="workbench-inspector"
-                title="Toggle workbench inspector (Ctrl+I)"
+                title={t("app.toggleInspectorTitle")}
               >
                 <PanelRight size={16} aria-hidden="true" />
                 <Show when={inspectorActivityCount() > 0}>
@@ -1726,9 +1805,9 @@ export function App(props: AppProps) {
                 <Show
                   when={store.selectedMainPanel()}
                   fallback={
-                    <main id="main-timeline" class="timeline-main" aria-label="Conversation" tabIndex={-1}>
+                    <main id="main-timeline" class="timeline-main" aria-label={t("app.conversationLandmark")} tabIndex={-1}>
                       <Show when={store.timeline().length > 0}>
-                        <h1 class="sr-only">Conversation · {sessionTitle()}</h1>
+                        <h1 class="sr-only">{t("app.conversationHeading", { title: sessionTitle() })}</h1>
                       </Show>
                       <Timeline
                         entries={store.timeline()}
@@ -1812,7 +1891,7 @@ export function App(props: AppProps) {
                             }}
                           >
                             <X size={13} />
-                            <span>Back to conversation</span>
+                            <span>{t("app.backToConversation")}</span>
                           </button>
                         </div>
                         <div class="main-panel-slot-body">
@@ -1821,6 +1900,7 @@ export function App(props: AppProps) {
                             sessionId={store.activeSession()?.session_id}
                             sessionEpoch={store.activeSession()?.session_epoch}
                             theme={effectivePanelTheme()}
+                            locale={locale()}
                             connectionGeneration={store.connectionGeneration()}
                             triggerElement={mainPanelTriggerEl()}
                             openPanel={(p, sig) => store.openPanel(p, sig)}
@@ -1836,9 +1916,7 @@ export function App(props: AppProps) {
                 </Show>
 
                 <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-                  {store.busy()
-                    ? t("connection.assistantWorking")
-                    : `${connLabel()} · ${sessionTitle()}`}
+                  {liveStatusAnnouncement()}
                 </div>
 
                 <Show when={!elevatedApproval() && visibleApproval()}>
@@ -1983,6 +2061,7 @@ export function App(props: AppProps) {
               activeInspectorPanel={store.activeInspectorPanel()}
               selectedInspectorPanel={store.selectedInspectorPanel()}
               theme={effectivePanelTheme()}
+              locale={locale()}
               connectionGeneration={store.connectionGeneration()}
               onOpenPanel={(panel, triggerEl) => {
                 if (panel.slot === "main") {
@@ -2144,10 +2223,9 @@ export function App(props: AppProps) {
           dataComponent="unsaved-settings-dialog"
         >
           <AppDialogHeader>
-            <AppDialogTitle>Discard unsaved settings overrides?</AppDialogTitle>
+            <AppDialogTitle>{t("app.unsavedSettingsTitle")}</AppDialogTitle>
             <AppDialogDescription>
-              You have {settingsPendingEdits()} unapplied runtime{" "}
-              {settingsPendingEdits() === 1 ? "override" : "overrides"} in Settings. Leaving this view will discard those edits.
+              {tCount(settingsPendingEdits(), "app.unsavedSettingsBodyOne", "app.unsavedSettingsBodyOther")}
             </AppDialogDescription>
           </AppDialogHeader>
           <AppDialogFooter>
@@ -2166,7 +2244,7 @@ export function App(props: AppProps) {
                 });
               }}
             >
-              Keep editing
+              {t("app.keepEditing")}
             </Button>
             <Button
               variant="danger"
@@ -2178,7 +2256,7 @@ export function App(props: AppProps) {
                 p?.execute();
               }}
             >
-              Discard changes
+              {t("app.discardChanges")}
             </Button>
           </AppDialogFooter>
         </AppDialog>
@@ -2189,6 +2267,7 @@ export function App(props: AppProps) {
           items={paletteItems()}
         />
       </div>
+      </NodeRendererLabelsProvider>
     </MareThemeProvider>
   );
 }

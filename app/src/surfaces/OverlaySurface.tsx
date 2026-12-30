@@ -3,6 +3,7 @@ import { X } from "lucide-solid";
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
 import { BidiLabel, NodeView, type WireNode } from "@mare-web/node-renderer";
 import { Button } from "../components/ui/button";
+import { t } from "../i18n";
 import type { KeymapActionInfo, KeymapSnapshot, UiOverlayParams } from "../rpc/types";
 import { overlayMatchesTarget } from "../state/storeHelpers";
 import { keyboardEventToMareKey } from "./keymap";
@@ -304,15 +305,15 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
     <>
       <div class="overlay-header">
         {useDialogTitle ? (
-          <Dialog.Title id={titleId} class="overlay-title"><BidiLabel text={ov.title || "Overlay"} /></Dialog.Title>
+          <Dialog.Title id={titleId} class="overlay-title"><BidiLabel text={ov.title || t("dialog.overlayFallbackTitle")} /></Dialog.Title>
         ) : (
-          <h2 id={titleId} class="overlay-title"><BidiLabel text={ov.title || "Overlay"} /></h2>
+          <h2 id={titleId} class="overlay-title"><BidiLabel text={ov.title || t("dialog.overlayFallbackTitle")} /></h2>
         )}
         <Button
           variant="ghost"
           size="sm"
           class="btn-icon-sm"
-          aria-label="Close overlay"
+          aria-label={t("dialog.closeOverlayAria")}
           onClick={() => requestClose()}
         >
           <X size={14} aria-hidden="true" />
@@ -323,7 +324,11 @@ export function OverlaySurface(props: OverlaySurfaceProps) {
         class="overlay-body"
         tabIndex={bodyScrollable() ? 0 : undefined}
         role={bodyScrollable() ? "region" : undefined}
-        aria-label={bodyScrollable() ? `${ov.title || "Overlay"} content` : undefined}
+        aria-label={
+          bodyScrollable()
+            ? t("dialog.overlayContentAria", { title: ov.title || t("dialog.overlayFallbackTitle") })
+            : undefined
+        }
       >
         <NodeView node={ov.node as WireNode} widthCols={props.widthCols} />
       </div>

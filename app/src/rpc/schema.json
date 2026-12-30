@@ -24153,6 +24153,36 @@
       },
       "example": null
     },
+    "compact/queued": {
+      "name": "compact/queued",
+      "mode": "emit",
+      "scope": "session",
+      "delivery": "required",
+      "ignorable": false,
+      "retain": false,
+      "on_error": "continue",
+      "public": true,
+      "doc": "A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started.",
+      "data_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "focus": {
+            "type": "string"
+          },
+          "queued": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "type": "object"
+      },
+      "example": {
+        "focus": "keep migration ids",
+        "queued": true
+      }
+    },
     "compact/stage": {
       "name": "compact/stage",
       "mode": "emit",

@@ -2,6 +2,8 @@ import type { SanitizedThemeSnapshot } from "./theme";
 
 export const MARE_PANEL_PROTOCOL = "mare.panel/1" as const;
 export const MARE_PANEL_VERSION = 1 as const;
+/** Default locale exposed to panels when an older host omits `INIT.locale`. */
+export const DEFAULT_PANEL_LOCALE = "en" as const;
 
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const DEFAULT_DISPOSE_ACK_TIMEOUT_MS = 500;
@@ -48,6 +50,8 @@ export interface PanelInitMessage {
   binding: PanelBinding;
   methods: string[];
   theme: SanitizedThemeSnapshot | null;
+  /** Active resolved UI locale (optional for older hosts; defaults to `"en"`). */
+  locale?: string;
 }
 
 export interface PanelResultMessage {
@@ -71,6 +75,13 @@ export interface PanelThemeMessage {
   v: typeof MARE_PANEL_VERSION;
   type: "THEME";
   theme: SanitizedThemeSnapshot;
+}
+
+export interface PanelLocaleMessage {
+  protocol: typeof MARE_PANEL_PROTOCOL;
+  v: typeof MARE_PANEL_VERSION;
+  type: "LOCALE";
+  locale: string;
 }
 
 export interface PanelDisposeMessage {
@@ -128,6 +139,7 @@ export type HostToPanelPortMessage =
   | PanelResultMessage
   | PanelPortErrorMessage
   | PanelThemeMessage
+  | PanelLocaleMessage
   | PanelDisposeMessage;
 
 export type PanelToHostPortMessage =
@@ -147,6 +159,19 @@ export class PanelSdkError extends Error {
   ) {
     super(message);
   }
+}
+
+const SAFE_LOCALE_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+
+/**
+ * Validate a BCP 47-style UI locale tag forwarded over `mare.panel/1`.
+ * Returns the trimmed tag, or `null` when missing or malformed.
+ */
+export function sanitizePanelLocale(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 35 || !SAFE_LOCALE_RE.test(trimmed)) return null;
+  return trimmed;
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {

@@ -151,9 +151,13 @@ function classifyUnavailableCodeFromProse(raw: string): string {
 
 export function formatUnavailableReason(
   raw: string | PanelUnavailableReason | undefined,
-): { code: string; detail: string } {
+): { code: string; detail: string; isDefaultDetail?: boolean } {
   if (!raw) {
-    return { code: "unavailable", detail: "Panel is currently unavailable" };
+    return {
+      code: "unavailable",
+      detail: "Panel is currently unavailable",
+      isDefaultDetail: true,
+    };
   }
   if (typeof raw === "string") {
     return { code: classifyUnavailableCodeFromProse(raw), detail: raw };
@@ -171,19 +175,31 @@ export function formatUnavailableReason(
   }
   switch (code) {
     case "service_missing":
-      return { code, detail: "Required service is not active in this scope" };
+      return {
+        code,
+        detail: "Required service is not active in this scope",
+        isDefaultDetail: true,
+      };
     case "method_unavailable":
-      return { code, detail: "Required service method is unavailable" };
+      return { code, detail: "Required service method is unavailable", isDefaultDetail: true };
     case "capability_missing":
-      return { code, detail: "Required service capability is missing" };
+      return { code, detail: "Required service capability is missing", isDefaultDetail: true };
     case "permission_denied":
-      return { code, detail: "Caller lacks permission for this panel" };
+      return { code, detail: "Caller lacks permission for this panel", isDefaultDetail: true };
     case "assets_missing":
-      return { code, detail: "Panel static assets are missing or unbuilt" };
+      return {
+        code,
+        detail: "Panel static assets are missing or unbuilt",
+        isDefaultDetail: true,
+      };
     case "integrity_failed":
-      return { code, detail: "Panel asset integrity verification failed" };
+      return {
+        code,
+        detail: "Panel asset integrity verification failed",
+        isDefaultDetail: true,
+      };
     case "reloading":
-      return { code, detail: "Plugin is reloading" };
+      return { code, detail: "Plugin is reloading", isDefaultDetail: true };
     default:
       return { code, detail: code };
   }
