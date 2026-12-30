@@ -24,6 +24,13 @@ import type {
   PluginsListResult,
   PluginUpdateCheck,
 } from "../rpc/types";
+import { attentionStrings } from "../lib/strings/attention";
+import {
+  enableBrowserNotifications,
+  notifyUnavailableReason,
+  readNotifyPreference,
+  writeNotifyPreference,
+} from "../state/attention";
 import type { MareStore } from "../state/store";
 import { Button } from "./ui/button";
 
@@ -988,8 +995,26 @@ export function SettingsView(props: {
   const [saving, setSaving] = createSignal(false);
   const [failure, setFailure] = createSignal<{ kind: "denied" | "missing" | "error"; message: string } | null>(null);
   const [saveBanner, setSaveBanner] = createSignal<{ level: "success" | "error" | "info"; text: string } | null>(null);
+  const [notifyEnabled, setNotifyEnabled] = createSignal(
+    readNotifyPreference() && notifyUnavailableReason() === null,
+  );
+  const [notifyReason, setNotifyReason] = createSignal<string | null>(null);
+  const displayedNotifyReason = () => notifyReason() ?? notifyUnavailableReason();
   const activeSessionId = createMemo(() => props.store.activeSession()?.session_id);
   let loadGen = 0;
+
+  const toggleBrowserNotifications = () => {
+    if (notifyEnabled()) {
+      writeNotifyPreference(false);
+      setNotifyEnabled(false);
+      setNotifyReason(null);
+      return;
+    }
+    void enableBrowserNotifications().then((res) => {
+      setNotifyEnabled(res.enabled);
+      setNotifyReason(res.reason);
+    });
+  };
 
   const canSetOptions = () =>
     Boolean(activeSessionId()) && props.store.hasMethod("options.set");
@@ -1138,6 +1163,44 @@ export function SettingsView(props: {
       <div class="mgmt-banner">
         Runtime overrides apply immediately to the selected session (and, when applied to the default session, become runtime defaults for newly created sessions until /reload or /reload config). Secrets and redacted credentials are read-only; persistent configuration files live in your host setup.
       </div>
+
+      <section class="flex flex-col gap-2" data-component="settings-browser-section">
+        <h2 class="text-[13px] font-semibold text-foreground">{attentionStrings.thisBrowserHeading}</h2>
+        <div class="mgmt-card-list">
+          <div class="mgmt-option-row" data-option-key="mare:web:notify">
+            <div class="mgmt-option-info">
+              <div class="text-[13px] font-medium text-foreground">
+                {attentionStrings.notifyToggleLabel}
+              </div>
+              <div class="text-[12px] text-muted-foreground mt-0.5">
+                {attentionStrings.notifyToggleDescription}
+              </div>
+              <Show when={displayedNotifyReason()}>
+                {(reason) => (
+                  <div
+                    class="text-[11px] text-muted-foreground mt-1"
+                    data-component="notify-unavailable-reason"
+                    role="status"
+                  >
+                    {reason()}
+                  </div>
+                )}
+              </Show>
+            </div>
+            <div class="mgmt-option-control">
+              <Button
+                size="sm"
+                variant={notifyEnabled() ? "primary" : "ghost"}
+                aria-label={attentionStrings.notifyToggleLabel}
+                aria-pressed={notifyEnabled()}
+                onClick={toggleBrowserNotifications}
+              >
+                {notifyEnabled() ? attentionStrings.notifyOn : attentionStrings.notifyOff}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <Show when={(described()?.warnings?.length ?? 0) > 0}>
         <div class="mgmt-notice" data-component="settings-warnings" role="status">

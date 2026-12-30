@@ -1187,6 +1187,7 @@ export function Timeline(props: {
   searchFocusSeq?: number;
   onCloseSearch?: () => void;
   expandSignal?: { seq: number; expanded: boolean };
+  onRegisterApi?: (api: { scrollToBottom: () => void }) => void;
 }) {
   let scrollRef!: HTMLDivElement;
   let innerRef: HTMLDivElement | undefined;
@@ -1553,6 +1554,10 @@ export function Timeline(props: {
     scrollRef.scrollTop = scrollRef.scrollHeight;
     setStickBottom(true);
   };
+
+  createEffect(() => {
+    props.onRegisterApi?.({ scrollToBottom });
+  });
 
   createEffect(() => {
     const el = scrollRef;

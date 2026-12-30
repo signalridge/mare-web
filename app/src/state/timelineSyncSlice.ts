@@ -11,7 +11,7 @@ import type {
   StatusSnapshot,
   WebCatalogChangedEvent,
 } from "../rpc/types";
-import { clearDone, onTurn } from "./attention";
+import { clearDone, onTurn, type AttentionStep } from "./attention";
 import {
   applyLateResults,
   dropReplayedCopies,
@@ -669,7 +669,14 @@ export function createTimelineSyncSlice(ctx: StoreContext) {
   ): void {
     const data = ev.data ?? {};
     if (ev.type === "turn/started" || ev.type === "turn/completed") {
-      setAttentionState((s) => onTurn(s, ev, opts?.live ?? true).next);
+      let step: AttentionStep | null = null;
+      setAttentionState((s) => {
+        step = onTurn(s, ev, opts?.live ?? true);
+        return step.next;
+      });
+      if (step!.notify) {
+        actions.notifyAttention(step!.next.attention);
+      }
     }
     if (ev.type === "turn/started") {
       runtime.agentTurnSeq += 1;

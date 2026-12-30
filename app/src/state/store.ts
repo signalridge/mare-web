@@ -25,10 +25,20 @@ import type {
   WebAssetInfo,
 } from "../rpc/types";
 import { sortPanelsDeterministic } from "../lib/panel-helpers";
-import { clearDone, initialAttentionState, onStatus, type AttentionState } from "./attention";
+import {
+  clearDone,
+  createAttentionNotifier,
+  initialAttentionState,
+  onStatus,
+  type Attention,
+  type AttentionState,
+  type AttentionStep,
+} from "./attention";
+import { attentionStrings } from "../lib/strings/attention";
 import { measureViewport } from "../lib/viewport";
 import {
   loadPersistedSessionPreviews,
+  resolveSessionDisplayTitle,
   type SessionComposerDraft,
 } from "./composerDrafts";
 import { createManagementSlice } from "./managementSlice";
@@ -123,10 +133,29 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const [permissionPresets, setPermissionPresets] = createSignal<PermissionPresetEntry[]>([]);
   const [hostStatus, writeHostStatus] = createSignal<StatusSnapshot | null>(null);
   const [attentionState, setAttentionState] = createSignal<AttentionState>(initialAttentionState());
+  let attentionClickHandler: ((kind: "needs_you" | "done") => void) | null = null;
+  const attentionNotifier = createAttentionNotifier((kind) => attentionClickHandler?.(kind));
+  const notifyAttention = (attention: Attention) => {
+    const s = activeSession();
+    const title = s ? resolveSessionDisplayTitle(s, sessionPreviews()) : attentionStrings.appName;
+    attentionNotifier.notify(attention, s?.session_id, title);
+  };
   // Every write of the current status (live event, snapshot, status.get) also folds the attention.
   const setHostStatus = ((value: Parameters<Setter<StatusSnapshot | null>>[0]) => {
     const next = writeHostStatus(value);
-    setAttentionState((s) => onStatus(s, next).next);
+    let prevKind: NonNullable<Attention>["kind"] | null = null;
+    let step: AttentionStep = { next: initialAttentionState(), notify: false };
+    setAttentionState((s) => {
+      prevKind = s.attention?.kind ?? null;
+      step = onStatus(s, next);
+      return step.next;
+    });
+    if (prevKind === "needs_you" && step.next.attention?.kind !== "needs_you") {
+      attentionNotifier.closeNeeds();
+    }
+    if (step.notify) {
+      notifyAttention(step.next.attention);
+    }
     return next;
   }) as Setter<StatusSnapshot | null>;
   const [theme, setTheme] = createSignal<ThemeSnapshot | null>(null);
@@ -408,6 +437,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
   const actions = {
     hasMethod,
     methodExplicitlyMissing,
+    notifyAttention,
   } as StoreActions;
 
   const rpc = new MareRpcClient({
@@ -667,6 +697,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       setCreatingSession(false);
       runtime.activePanelInstances.clear();
       toastSlice.clearAllToastTimers();
+      attentionNotifier.closeNeeds();
       setSessionLoading(false);
       setConnectionGeneration((g) => g + 1);
       rpc.stop();
@@ -691,6 +722,9 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     reconnect: () => rpc.reconnect(),
     probeOrReconnect: () => rpc.probeOrReconnect(),
     dismissDoneAttention: () => setAttentionState(clearDone),
+    setAttentionClickHandler: (handler: ((kind: "needs_you" | "done") => void) | null) => {
+      attentionClickHandler = handler;
+    },
     setNetworkAvailable: (ok: boolean) => rpc.setNetworkAvailable(ok),
     refreshSessions: sessionsSlice.refreshSessions,
     refreshArchivedSessions: sessionsSlice.refreshArchivedSessions,

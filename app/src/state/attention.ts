@@ -110,6 +110,148 @@ export function titleFor(a: Attention, sessionTitle: string): string {
   return base;
 }
 
+export const NOTIFY_STORAGE_KEY = "mare:web:notify";
+
+export interface NotifyToggleResult {
+  enabled: boolean;
+  reason: string | null;
+}
+
+export function readNotifyPreference(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return false;
+    return localStorage.getItem(NOTIFY_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeNotifyPreference(enabled: boolean): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (enabled) localStorage.setItem(NOTIFY_STORAGE_KEY, "1");
+    else localStorage.removeItem(NOTIFY_STORAGE_KEY);
+  } catch {
+    // Ignore storage access failures.
+  }
+}
+
+export function notifyUnavailableReason(): string | null {
+  if (typeof window !== "undefined" && window.isSecureContext === false) {
+    return attentionStrings.notifyInsecureContext;
+  }
+  if (typeof Notification === "undefined") {
+    return attentionStrings.notifyUnsupported;
+  }
+  if (Notification.permission === "denied") {
+    return attentionStrings.notifyPermissionDenied;
+  }
+  return null;
+}
+
+/** Enable browser notifications from a click handler; leaves the setting off if unavailable or denied. */
+export async function enableBrowserNotifications(): Promise<NotifyToggleResult> {
+  if (typeof window !== "undefined" && window.isSecureContext === false) {
+    writeNotifyPreference(false);
+    return { enabled: false, reason: attentionStrings.notifyInsecureContext };
+  }
+  if (
+    typeof Notification === "undefined" ||
+    typeof Notification.requestPermission !== "function"
+  ) {
+    writeNotifyPreference(false);
+    return { enabled: false, reason: attentionStrings.notifyUnsupported };
+  }
+  if (Notification.permission === "denied") {
+    writeNotifyPreference(false);
+    return { enabled: false, reason: attentionStrings.notifyPermissionDenied };
+  }
+  try {
+    const permission =
+      Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
+    if (permission !== "granted") {
+      writeNotifyPreference(false);
+      return { enabled: false, reason: attentionStrings.notifyPermissionDenied };
+    }
+    writeNotifyPreference(true);
+    return { enabled: true, reason: null };
+  } catch {
+    writeNotifyPreference(false);
+    return { enabled: false, reason: attentionStrings.notifyUnsupported };
+  }
+}
+
+export function isTabUnfocused(): boolean {
+  if (typeof document === "undefined") return false;
+  const hidden = document.visibilityState === "hidden" || Boolean(document.hidden);
+  const focused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+  return hidden || !focused;
+}
+
+export function notificationTag(
+  sessionId: string,
+  kind: "needs_you" | "done",
+): string {
+  return `mare-${sessionId}-${kind === "needs_you" ? "needs" : "done"}`;
+}
+
+export interface AttentionNotifier {
+  notify: (
+    attention: Attention,
+    sessionId: string | undefined,
+    sessionTitle: string,
+  ) => void;
+  closeNeeds: () => void;
+}
+
+export function createAttentionNotifier(
+  onClick?: (kind: "needs_you" | "done") => void,
+): AttentionNotifier {
+  let activeNeeds: Notification | null = null;
+
+  return {
+    notify(attention, sessionId, sessionTitle) {
+      if (!attention || !sessionId) return;
+      if (!readNotifyPreference()) return;
+      if (!isTabUnfocused()) return;
+      if (typeof window !== "undefined" && window.isSecureContext === false) return;
+      if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+        return;
+      }
+      const tag = notificationTag(sessionId, attention.kind);
+      const title =
+        attention.kind === "needs_you"
+          ? `${sessionTitle} · ${attentionStrings.appName}`
+          : `${attentionStrings.done} · ${attentionStrings.appName}`;
+      // Only reuse text that the tab title already exposes.
+      const body = attention.kind === "needs_you" ? attention.message : sessionTitle;
+      try {
+        const notification = new Notification(title, { body, tag });
+        notification.onclick = () => {
+          if (typeof window !== "undefined") window.focus?.();
+          notification.close?.();
+          onClick?.(attention.kind);
+        };
+        if (attention.kind === "needs_you") {
+          activeNeeds = notification;
+        }
+      } catch {
+        // Ignore browser notification construction failures.
+      }
+    },
+    closeNeeds() {
+      try {
+        activeNeeds?.close?.();
+      } catch {
+        // Ignore close failures on detached notifications.
+      }
+      activeNeeds = null;
+    },
+  };
+}
+
 function errorText(err: unknown): string | undefined {
   if (typeof err === "string") return err.trim() || undefined;
   if (err && typeof err === "object") {
