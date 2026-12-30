@@ -80,6 +80,7 @@ export const en = {
   "approval.subagentLabel": "subagent:",
   "approval.parentSessionLabel": "parent session:",
   "approval.taskLabel": "task:",
+  "approval.environmentLabel": "Environment:",
   "approval.cwdLabel": "cwd:",
   "approval.commandSection": "Command",
   "approval.reviewDiffNotice": "Review the full diff (scroll to end or click “Mark reviewed”) before approving.",

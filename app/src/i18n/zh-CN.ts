@@ -79,6 +79,7 @@ export const zhCN: Messages = {
   "approval.subagentLabel": "子代理：",
   "approval.parentSessionLabel": "父会话：",
   "approval.taskLabel": "任务：",
+  "approval.environmentLabel": "环境：",
   "approval.cwdLabel": "工作目录：",
   "approval.commandSection": "命令",
   "approval.reviewDiffNotice": "批准前请先审阅完整差异（滚动到底部或点击“标记为已审阅”）。",

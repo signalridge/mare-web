@@ -342,6 +342,7 @@ export type ApprovalRequestParams = {
   diff?: string | null;
   host?: string | null;
   cwd: string;
+  environment?: string | null;
   reason?: string | null;
   side_effect?: string | null;
   unconfined?: boolean;
@@ -5382,6 +5383,7 @@ export interface RpcCallbacks {
     diff?: string | null;
     host?: string | null;
     cwd: string;
+    environment?: string | null;
     reason?: string | null;
     side_effect?: string | null;
     unconfined?: boolean;
