@@ -1,10 +1,12 @@
 import type { Page } from "@playwright/test";
+import WebSocket from "ws";
 import {
   attachBrowserErrorCollector,
   expect,
   startMockWebUiServer,
   test,
   waitForConnected,
+  withMareHarness,
 } from "./fixtures";
 
 type Item = { item_id: string; entry_id: string; type: string; message: unknown };
@@ -246,4 +248,98 @@ test("a window shorter than the viewport loads earlier pages until it is filled"
   } finally {
     await server.close();
   }
+});
+
+test("real mare: prompt_history=memory keeps composer recall in memory and out of browser storage across live switches and two tabs", async ({
+  context,
+}) => {
+  await withMareHarness({ set: ["prompt_history=memory"] }, async (harness) => {
+    const authRes = await fetch(`${harness.baseUrl}/?token=${encodeURIComponent(harness.token)}`, {
+      redirect: "manual",
+    });
+    const cookiePair = authRes.headers.get("set-cookie")!.split(";")[0]!;
+    const page1 = await context.newPage();
+    await page1.goto(`${harness.baseUrl}/?token=${encodeURIComponent(harness.token)}`);
+    await waitForConnected(page1, { requireLiveSync: true });
+
+    const ta1 = page1.locator("textarea#composer-input");
+    const secret1 = "mem-only-startup-secret-42";
+    await ta1.fill(secret1);
+    await ta1.press("Enter");
+    await expect(page1.locator(".entry-row", { hasText: secret1 }).first()).toBeVisible();
+
+    await ta1.press("ArrowUp");
+    await expect(ta1).toHaveValue(secret1);
+
+    const dumpStorage = async (p: Page) =>
+      p.evaluate(() => ({
+        local: Object.entries(localStorage),
+        session: Object.entries(sessionStorage),
+      }));
+
+    const s1 = await dumpStorage(page1);
+    expect(JSON.stringify(s1)).not.toContain(secret1);
+
+    // Reload: in-memory history is gone.
+    await page1.reload();
+    await waitForConnected(page1, { requireLiveSync: true });
+    await ta1.press("ArrowUp");
+    await expect(ta1).toHaveValue("");
+
+    // Open a second tab and switch prompt_history save -> memory live over RPC.
+    const page2 = await context.newPage();
+    await page2.goto(`${harness.baseUrl}/ui/`);
+    await waitForConnected(page2, { requireLiveSync: true });
+
+    const ws = new WebSocket(`ws://127.0.0.1:${harness.port}/rpc`, { headers: { Cookie: cookiePair } });
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    let rpcId = 1;
+    const call = (method: string, params?: unknown) =>
+      new Promise<any>((resolve, reject) => {
+        const id = rpcId++;
+        const onMsg = (raw: WebSocket.RawData) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.id === id) {
+            ws.off("message", onMsg);
+            if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+            else resolve(msg.result);
+          }
+        };
+        ws.on("message", onMsg);
+        ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      });
+    try {
+      await call("initialize", { protocol_version: "3.0", client: { name: "e2e-history", version: "0.1.0" }, capabilities: {} });
+      const list = await call("session.list", {});
+      const sid = list.data[0].session_id;
+
+      await call("options.set", { session_id: sid, values: { prompt_history: "save" } });
+      await page1.waitForTimeout(200);
+      const savedWord = "live-switch-saved-entry";
+      await ta1.fill(savedWord);
+      await ta1.press("Enter");
+      await expect(page1.locator(".entry-row", { hasText: savedWord }).first()).toBeVisible();
+      await expect.poll(async () => JSON.stringify(await dumpStorage(page1))).toContain(savedWord);
+
+      await call("options.set", { session_id: sid, values: { prompt_history: "memory" } });
+      await page1.waitForTimeout(200);
+      const secret2 = "live-switch-tab2-secret-99";
+      const ta2 = page2.locator("textarea#composer-input");
+      await ta2.fill(secret2);
+      await ta2.press("Enter");
+      await expect(page2.locator(".entry-row", { hasText: secret2 }).first()).toBeVisible();
+      await ta2.press("ArrowUp");
+      await expect(ta2).toHaveValue(secret2);
+
+      const s2 = await dumpStorage(page2);
+      expect(JSON.stringify(s2)).not.toContain(secret2);
+    } finally {
+      ws.close();
+      await page1.close();
+      await page2.close();
+    }
+  });
 });

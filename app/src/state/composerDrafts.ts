@@ -15,7 +15,10 @@ const MAX_STORED_PREVIEWS = 100;
 const MAX_STORED_ATTACHMENT_DATA_CHARS = 512 * 1024;
 const MAX_HISTORY_ENTRIES = 50;
 
-interface StoredDraftEntry extends SessionComposerDraft {
+interface StoredDraftEntry {
+  text: string;
+  attachments: ComposerAttachment[];
+  history?: string[];
   updatedAt: number;
   droppedLargeAttachments?: string[];
   /** Attachments dropped because browser storage quota could not hold them (not the per-file cap). */
@@ -144,7 +147,7 @@ function sanitizeAttachmentForStorage(att: ComposerAttachment): ComposerAttachme
   return hasUsableAttachmentPayload(copy) ? copy : null;
 }
 
-function normalizeDraft(draft: SessionComposerDraft): SessionComposerDraft {
+function normalizeDraft(draft: Omit<SessionComposerDraft, "history"> & { history?: string[] }): SessionComposerDraft {
   return {
     text: typeof draft.text === "string" ? draft.text : "",
     attachments: Array.isArray(draft.attachments)
@@ -182,7 +185,11 @@ export function consumeDroppedLargeAttachmentNames(sessionId: string): string[] 
   return consumeDroppedDraftAttachments(sessionId).tooLarge;
 }
 
-export function consumeDroppedDraftAttachments(sessionId: string): DroppedDraftAttachments {
+export function consumeDroppedDraftAttachments(
+  sessionId: string,
+  opts?: { persistHistory?: boolean },
+): DroppedDraftAttachments {
+  const persistHistory = opts?.persistHistory !== false;
   const map = readJsonRecord<StoredDraftEntry>(DRAFTS_STORAGE_KEY);
   const entry = map[sessionId];
   const dropped = {
@@ -193,13 +200,14 @@ export function consumeDroppedDraftAttachments(sessionId: string): DroppedDraftA
     return { tooLarge: [], quota: [] };
   }
   const norm = normalizeDraft(entry);
-  if (isDraftEmpty(norm)) {
+  const history = persistHistory ? norm.history : [];
+  if (norm.text.length === 0 && norm.attachments.length === 0 && history.length === 0) {
     delete map[sessionId];
   } else {
     map[sessionId] = {
       text: norm.text,
       attachments: norm.attachments,
-      history: norm.history,
+      ...(persistHistory ? { history } : {}),
       updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
     };
   }
@@ -207,9 +215,15 @@ export function consumeDroppedDraftAttachments(sessionId: string): DroppedDraftA
   return dropped;
 }
 
-export function savePersistedComposerDraft(sessionId: string, draft: SessionComposerDraft): void {
+export function savePersistedComposerDraft(
+  sessionId: string,
+  draft: SessionComposerDraft,
+  opts?: { persistHistory?: boolean },
+): void {
+  const persistHistory = opts?.persistHistory !== false;
   const map = readJsonRecord<StoredDraftEntry>(DRAFTS_STORAGE_KEY);
   const norm = normalizeDraft(draft);
+  const history = persistHistory ? norm.history : [];
   const persistedAttachments: ComposerAttachment[] = [];
   const droppedLargeAttachments: string[] = [];
   for (const att of norm.attachments) {
@@ -223,7 +237,7 @@ export function savePersistedComposerDraft(sessionId: string, draft: SessionComp
   if (
     norm.text.length === 0 &&
     persistedAttachments.length === 0 &&
-    norm.history.length === 0 &&
+    history.length === 0 &&
     droppedLargeAttachments.length === 0
   ) {
     if (sessionId in map) {
@@ -235,7 +249,7 @@ export function savePersistedComposerDraft(sessionId: string, draft: SessionComp
   map[sessionId] = {
     text: norm.text,
     attachments: persistedAttachments,
-    history: norm.history,
+    ...(persistHistory ? { history } : {}),
     ...(droppedLargeAttachments.length > 0 ? { droppedLargeAttachments } : {}),
     updatedAt: Date.now(),
   };

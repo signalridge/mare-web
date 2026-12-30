@@ -110,7 +110,9 @@ export function createSessionsSlice(ctx: StoreContext) {
     if (mem) return mem;
     if (!persistTabSession) return null;
     const loaded = loadPersistedComposerDraft(sid);
-    const dropped = consumeDroppedDraftAttachments(sid);
+    const dropped = consumeDroppedDraftAttachments(sid, {
+      persistHistory: runtime.promptHistoryMode !== "memory",
+    });
     const describe = (names: string[]) =>
       `Unsent attachment${names.length > 1 ? "s" : ""} (${names.slice(0, 3).join(", ")}${
         names.length > 3 ? ` (+${names.length - 3})` : ""
@@ -137,9 +139,16 @@ export function createSessionsSlice(ctx: StoreContext) {
     const sid = nonEmptyStr(sessionId);
     if (!sid || runtime.recentlyDeletedSessionIds.has(sid)) return;
     runtime.composerDraftsMap.set(sid, draft);
-    if (persistTabSession) {
-      savePersistedComposerDraft(sid, draft);
+    if (!persistTabSession) return;
+    if (runtime.promptHistoryMode === "memory") {
+      // Composer writes both keystrokes and ArrowUp-recalled entries into draft.text,
+      // so skip persisting the draft under "memory" to keep typed/recalled text out of storage.
+      if (draft.text.length === 0 && draft.attachments.length === 0) {
+        removePersistedComposerDraft(sid);
+      }
+      return;
     }
+    savePersistedComposerDraft(sid, draft);
   }
 
   function recordSessionPreview(sessionId: string | null | undefined, rawText: string): void {
@@ -151,7 +160,7 @@ export function createSessionsSlice(ctx: StoreContext) {
       if (prev[sid] === formatted) return prev;
       return { ...prev, [sid]: formatted };
     });
-    if (persistTabSession) {
+    if (persistTabSession && runtime.promptHistoryMode !== "memory") {
       savePersistedSessionPreview(sid, formatted);
     }
   }
@@ -232,6 +241,7 @@ export function createSessionsSlice(ctx: StoreContext) {
     extra?: { name?: string; preview?: string },
   ): void {
     if (!persistTabSession || typeof window === "undefined") return;
+    if (kind === "preview-updated" && runtime.promptHistoryMode === "memory") return;
     const payload: SessionSyncMessage = {
       sourceTabId: tabId,
       kind,

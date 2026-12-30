@@ -398,6 +398,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
     queueSyncGen: 0,
     agentTurnSeq: 0,
     effortChangeSeq: 0,
+    promptHistoryMode: "save",
+    promptHistorySeq: 0,
     pendingSwitchSessionId: null,
     panelsFetchGenHost: 0,
     panelsFetchGenSession: 0,
@@ -495,6 +497,7 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.queueSyncGen += 1;
       runtime.agentTurnSeq += 1;
       runtime.effortChangeSeq += 1;
+      runtime.promptHistorySeq += 1;
       runtime.pendingSwitchSessionId = null;
       runtime.inflightSwitch = null;
       runtime.archivedFetchGen += 1;
@@ -693,6 +696,8 @@ export function createMareStore(clientOptions: MareStoreOptions = {}) {
       runtime.assetsFetchGen += 1;
       runtime.agentTurnSeq += 1;
       runtime.effortChangeSeq += 1;
+      runtime.promptHistoryMode = "save";
+      runtime.promptHistorySeq += 1;
       runtime.inflightServicesByTarget.clear();
       runtime.serviceCatalogs.clear();
       runtime.recentlyDeletedSessionIds.clear();
