@@ -729,6 +729,7 @@ export const en = {
   "mgmt.enabled": "Enabled",
   "mgmt.disabled": "Disabled",
   "mgmt.unset": "Unset",
+  "mgmt.unsetAction": "Unset",
   "mgmt.kindBoolean": "Boolean",
   "mgmt.kindInteger": "Integer",
   "mgmt.kindNumber": "Number",
@@ -792,7 +793,6 @@ export const en = {
   "tool.noActivePeers": "No active peers",
   "tool.scheduledJob": "Scheduled job",
   "tool.offsetLimit": "offset {offset} · limit {limit}",
-  "tool.defaultFileName": "file",
 
   // Mermaid diagram card
   "mermaid.viewModeAria": "Mermaid view mode",

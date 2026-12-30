@@ -160,7 +160,7 @@ export function PanelMetadataBadges(props: {
           class={`panel-pill ${isSupportedPanelSlot(props.panel.slot) ? "panel-pill-muted" : "panel-pill-warn"}`}
           data-panel-slot-badge={props.panel.slot}
         >
-          {props.panel.slot}
+          slot:{props.panel.slot}
           {isSupportedPanelSlot(props.panel.slot) ? "" : t("panel.unsupportedSuffix")}
         </span>
       </Show>

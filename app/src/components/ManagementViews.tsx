@@ -1512,7 +1512,7 @@ export function SettingsView(props: {
                                             value: raw,
                                             rawText: raw,
                                             variant: kind,
-                                            error: t("mgmt.errRequiresType", { key, type: optionKindLabel(kind) }),
+                                            error: t("mgmt.errRequiresType", { key, type: kind }),
                                           });
                                         }
                                         return;
@@ -1583,7 +1583,7 @@ export function SettingsView(props: {
                                     aria-label={t("mgmt.resetToNullAria", { key })}
                                     onClick={() => updateDraft({ value: null, rawText: "" })}
                                   >
-                                    {t("mgmt.unset")}
+                                    {t("mgmt.unsetAction")}
                                   </Button>
                                 </Show>
                               </div>
@@ -1616,7 +1616,7 @@ export function SettingsView(props: {
                                     aria-label={t("mgmt.resetToNullAria", { key })}
                                     onClick={() => updateDraft({ value: null })}
                                   >
-                                    {t("mgmt.unset")}
+                                    {t("mgmt.unsetAction")}
                                   </Button>
                                 </Show>
                               </div>
