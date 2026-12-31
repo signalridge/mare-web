@@ -163,6 +163,7 @@ export type ModelInfo = {
   edit_tool?: "apply_patch" | "replace";
   efforts: Array<string>;
   images: boolean;
+  input?: Array<string>;
   max_output?: number;
   model_id: string;
   name?: string;
@@ -2588,6 +2589,7 @@ export interface RpcMethods {
     edit_tool?: "apply_patch" | "replace";
     efforts: Array<string>;
     images: boolean;
+    input?: Array<string>;
     max_output?: number;
     model_id: string;
     name?: string;
@@ -2645,6 +2647,7 @@ export interface RpcMethods {
       edit_tool?: "apply_patch" | "replace";
       efforts: Array<string>;
       images: boolean;
+      input?: Array<string>;
       max_output?: number;
       model_id: string;
       name?: string;
@@ -2798,6 +2801,7 @@ export interface RpcMethods {
     edit_tool?: "apply_patch" | "replace";
     efforts: Array<string>;
     images: boolean;
+    input?: Array<string>;
     max_output?: number;
     model_id: string;
     name?: string;
