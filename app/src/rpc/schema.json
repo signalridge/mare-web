@@ -4703,6 +4703,12 @@
           "images": {
             "type": "boolean"
           },
+          "input": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "max_output": {
             "type": "integer"
           },
@@ -4905,6 +4911,12 @@
                 },
                 "images": {
                   "type": "boolean"
+                },
+                "input": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "max_output": {
                   "type": "integer"
@@ -5516,6 +5528,12 @@
           },
           "images": {
             "type": "boolean"
+          },
+          "input": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "max_output": {
             "type": "integer"
